@@ -1,11 +1,13 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FourDigitNumber, isSweepDay } from '../shell/DigitBox.jsx';
 import { FOURD_SEED_DRAWS } from './seedDraws.js';
 import { permCount } from '../engines/fourd/betMath.js';
 import { NUMBER_SPACE } from '../engines/fourd/constants.js';
 import {
   slipSummary, slipReplay, legNotOffered, legEmpty, legCostPerDraw,
-  legPayoutTable, LEG_TYPES,
+  legPayoutTable, LEG_TYPES, normalizeStake,
+  createBetGrid, toggleBetType, setBetStake, selectedLegsFromGrid,
+  rebalanceBetGrid, applyAddIbet,
 } from '../engines/fourd/slip.js';
 import { digitFrequencies, chiSquareByPosition } from '../engines/fourd/drawStats.js';
 import { validateReport, verdictCopy, liftCopy } from '../engines/fourd/signalLab.js';
@@ -167,6 +169,54 @@ function DigitInputs({ digits, setDigits }) {
   );
 }
 
+// One Big/Small stake input for a revealed bet-type row. Holding a focus-only
+// draft string lets $0 clear to placeholder "0" on focus/backspace so typing 5
+// never produces "05"; external updates (e.g. Budget check) invalidate the
+// draft immediately; focus-within ring keeps keyboard focus visible.
+function StakeInput({ type, pool, value, onChange }) {
+  const [draft, setDraft] = useState(null);
+  const lastSentRef = useRef(value);
+  useEffect(() => {
+    if (value !== lastSentRef.current) {
+      lastSentRef.current = value;
+      setDraft(null);
+    }
+  }, [value]);
+  const cap = pool === 'big' ? 'Big' : 'Small';
+  const accent = pool === 'big' ? 'border-l-sky-400' : 'border-l-pink-400';
+  const labelCls = pool === 'big' ? 'text-sky-300' : 'text-pink-300';
+  const shown = draft !== null ? draft : String(value);
+  return (
+    <label className={`block border border-slate-800 border-l-[3px] ${accent} rounded-lg px-2 py-1.5 bg-slate-950 min-w-0 transition focus-within:border-emerald-500 focus-within:ring-2 focus-within:ring-emerald-500/70`}>
+      <span className={`block text-[10px] font-extrabold tracking-wider uppercase ${labelCls}`}>{cap} $</span>
+      <input
+        type="number"
+        min="0"
+        step="1"
+        inputMode="numeric"
+        autoComplete="off"
+        placeholder="0"
+        value={shown}
+        aria-label={`${BET_TYPE_LABELS[type]} ${cap} amount`}
+        onFocus={(e) => {
+          lastSentRef.current = value;
+          setDraft(value === 0 ? '' : String(value));
+          if (value > 0) e.target.select();
+        }}
+        onChange={(e) => {
+          const raw = e.target.value;
+          const nextVal = normalizeStake(raw);
+          lastSentRef.current = nextVal;
+          setDraft(raw === '' ? '' : String(nextVal));
+          onChange(raw);
+        }}
+        onBlur={() => setDraft(null)}
+        className={`w-full bg-transparent outline-none text-base font-extrabold placeholder:text-slate-400 ${value > 0 ? 'text-slate-100' : 'text-slate-400'}`}
+      />
+    </label>
+  );
+}
+
 // Next draw-day from the 4D cadence (Wed/Sat/Sun — matches the archive's
 // dates). Deliberately NO cut-off time: the exact sales cut-off is not
 // hardcoded anywhere in this app, so "today on a draw day" simply says today.
@@ -188,79 +238,77 @@ function nextDrawDate(from = new Date()) {
 function PlannerTab({ draws }) {
   const [digits, setDigits] = useState(['8', '8', '8', '5']);
   const [days, setDays] = useState(1);
-  const [legs, setLegs] = useState([
-    { type: 'ordinary', big: 2, small: 1 },
-    { type: 'ibet', big: 1, small: 0 },
-  ]);
+  // Canonical bet-type grid (slip.js createBetGrid): starts on 8885 · 1 draw,
+  // all four types unselected at $0. Remembered stakes survive toggle-offs.
+  const [betGrid, setBetGrid] = useState(createBetGrid);
   const [budgetNote, setBudgetNote] = useState('');
-  const [addIbetAmt, setAddIbetAmt] = useState(null); // null = button hidden
+  const [addIbetOffer, setAddIbetOffer] = useState(null); // { amt, number, gridKey } | null
 
   // Partial input reads as its left-aligned digits (typing 8·8·8 prices 8880 —
   // the mockup's pad-right behaviour); a hint says how many digits are missing.
   const n = digits.map(d => d || '0').join('');
   const missingDigits = digits.filter(d => d === '').length;
 
-  const legsKey = JSON.stringify(legs);
+  // Canonical lowering: the SELECTED rows only, fixed LEG_TYPES order — the
+  // legs array that feeds slipSummary / slipReplay / the payout tables.
+  const gridKey = JSON.stringify(betGrid);
+  const legs = useMemo(
+    () => selectedLegsFromGrid(betGrid),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [gridKey],
+  );
+  const selectedTypes = LEG_TYPES.filter(t => betGrid[t]?.selected);
   const summary = useMemo(
     () => slipSummary({ number: n, legs, days }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [n, days, legsKey],
+    [n, days, gridKey],
   );
   const activeLegs = legs.filter(l => !legNotOffered(l, n) && !legEmpty(l));
   const replayResult = useMemo(
     () => slipReplay({ number: n, legs, draws }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [n, legsKey, draws],
+    [n, gridKey, draws],
   );
   const next = nextDrawDate();
 
-  // A raised add-iBet offer was priced for the number it was raised on — drop
-  // it when the digits change (on a one-perm number the offer is unplaceable).
-  useEffect(() => { setAddIbetAmt(null); }, [n]);
+  // Bind any raised "Select iBet at $X" offer to the exact (number, gridKey)
+  // it was priced for so mismatches hide synchronously during render (zero
+  // stale-action window) and clean up after commit.
+  const activeOffer = addIbetOffer && addIbetOffer.number === n && addIbetOffer.gridKey === gridKey
+    ? addIbetOffer
+    : null;
+  useEffect(() => { setAddIbetOffer(null); }, [n, gridKey]);
 
-  const setPool = (i, pool, raw) => setLegs(ls => ls.map((l, j) => j === i
-    ? { ...l, [pool]: Math.max(0, Math.floor(Number(raw) || 0)) }
-    : l));
-  const removeLeg = (i) => setLegs(ls => ls.filter((_, j) => j !== i));
-  const addLeg = () => setLegs(ls => {
-    const have = new Set(ls.map(l => l.type));
-    return [...ls, { type: LEG_TYPES.find(t => !have.has(t)) || 'ordinary', big: 1, small: 0 }];
-  });
+  const setStake = (type, pool, raw) => setBetGrid(g => setBetStake(g, type, pool, raw));
 
-  // Budget rebalance — moves the SAME money across the legs' Big/Small pools;
-  // bet types are never changed (ratified points 4 + 7: no silent switching).
+  // Budget rebalance — the money movement itself is the pure grid adapter
+  // (rebalanceBetGrid); the UI only routes its status to copy. Rows are
+  // reshaped/zeroed in place; bet types are never switched for you and
+  // deselected rows keep their remembered stakes (ratified points 4 + 7).
   const rebalance = (mode) => {
-    setAddIbetAmt(null);
-    const active = legs.filter(l => !legNotOffered(l, n) && !legEmpty(l));
-    const total = active.reduce((a, l) => a + (Number(l.big) || 0) + (Number(l.small) || 0), 0);
-    if (total === 0) { setBudgetNote('No money to rebalance — set an amount on a bet first.'); return; }
-    setBudgetNote('');
-    if (mode === 'odds') {
-      const ibet = legs.find(l => l.type === 'ibet' && !legNotOffered(l, n));
-      if (!ibet && legNotOffered({ type: 'ibet' }, n)) {
-        setBudgetNote(`iBet isn't offered on ${n} (rule 2.5 — one arrangement). Your bets stay as they are.`);
-      } else if (!ibet) {
-        setAddIbetAmt(total);
-        setBudgetNote(`Your ${money(total)} covers the most prize places as iBet — it sweeps every arrangement of ${n} in one bet. Add it below, or keep your current bets.`);
-      } else {
-        setLegs(ls => {
-          const ibetIdx = ls.findIndex(l => l.type === 'ibet' && !legNotOffered(l, n));
-          return ls.map((l, j) => (j === ibetIdx ? { ...l, big: total, small: 0 } : { ...l, big: 0, small: 0 }));
-        });
-        setBudgetNote(`Moved all ${money(total)} into the iBet bet — most prize places per dollar. Other bets zeroed (not removed).`);
-      }
+    const { grid, status, total } = rebalanceBetGrid(betGrid, mode, n);
+    if (status === 'offer_ibet') {
+      setAddIbetOffer({ amt: total, number: n, gridKey });
+      setBudgetNote('');
+      return;
+    }
+    setAddIbetOffer(null);
+    if (status === 'empty') {
+      setBudgetNote('No money to rebalance — set an amount on a bet first.');
+      return;
+    }
+    if (status === 'not_offered') {
+      setBudgetNote(`iBet isn't offered on ${n} (rule 2.5 — one arrangement). Your bets stay as they are.`);
+      return;
+    }
+    setBetGrid(grid);
+    if (status === 'moved_to_ibet') {
+      setBudgetNote(`Moved all ${money(total)} into the iBet bet — most prize places per dollar. Other bets zeroed (still selected).`);
     } else if (mode === 'swing') {
-      setLegs(ls => ls.map(l => ({ ...l, big: 0, small: (Number(l.big) || 0) + (Number(l.small) || 0) })));
       setBudgetNote(`All ${money(total)} moved to Small — top-3 only, biggest prizes, highest swing.`);
     } else if (mode === 'smooth') {
-      setLegs(ls => ls.map(l => ({ ...l, big: (Number(l.big) || 0) + (Number(l.small) || 0), small: 0 })));
       setBudgetNote(`All ${money(total)} moved to Big — 23 prize places, small wins land more often.`);
     } else {
-      setLegs(ls => ls.map(l => {
-        const t = (Number(l.big) || 0) + (Number(l.small) || 0);
-        const b = Math.round(t * 2 / 3);
-        return { ...l, big: b, small: t - b };
-      }));
       setBudgetNote('Split 2:1 Big:Small within each bet — frequent places plus a bigger top-3.');
     }
   };
@@ -287,9 +335,9 @@ function PlannerTab({ draws }) {
         </span>
         <h1 className="text-2xl font-extrabold text-white mt-2">One number · every bet on it</h1>
         <p className="text-slate-400 text-sm leading-relaxed mt-1">
-          Stack as many bet types as you like on the same 4 digits — <b className="text-sky-300">Big</b> and{' '}
-          <b className="text-pink-300">Small</b> amounts per bet. Everything below is computed from the{' '}
-          <b>combined slip</b>, and the budget mirrors your bets live.
+          Select any mix of bet types on the same 4 digits — each with its own{' '}
+          <b className="text-sky-300">Big</b> and <b className="text-pink-300">Small</b> amount. Everything below is
+          computed from the <b>combined slip</b>, and the budget mirrors your bets live.
         </p>
       </div>
 
@@ -310,71 +358,78 @@ function PlannerTab({ draws }) {
         </div>
       </div>
 
-      {/* THE BETS (legs) */}
+      {/* BET TYPES (2x2 multi-select grid) */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-xl">
-        <h2 className="text-base font-bold text-white">Bets on this number</h2>
+        <h2 className="text-base font-bold text-white">Bet Types</h2>
         <p className="text-slate-500 text-xs leading-relaxed mt-0.5">
-          Mix bet types freely — e.g. $1 Big Ordinary <i>and</i> $1 Big iBet. Each bet's cost adds up; the
-          chances below combine without double-counting.
+          Select any mix — every selected type gets its own <b className="text-sky-300">Big</b> and{' '}
+          <b className="text-pink-300">Small</b> amount below. Costs add up; the chances combine without double-counting.
         </p>
 
-        <div className="space-y-2.5 mt-3">
-          {legs.map((leg, i) => {
-            const notOffered = legNotOffered(leg, n);
-            const empty = legEmpty(leg);
-            const perms = permCount(n);
-            let note;
-            if (notOffered) {
-              note = <span>Not offered — <b className="text-slate-200">{n}</b> has one arrangement (rule 2.5). Costs $0 until you switch this bet to Ordinary or Roll.</span>;
-            } else if (empty) {
-              note = <span>Empty — set a Big or Small amount, or remove this bet.</span>;
-            } else if (leg.type === 'system') {
-              note = <span>Plays <b className="text-slate-200">all {perms} arrangements</b> at the Ordinary table · cost ×{perms}.</span>;
-            } else if (leg.type === 'ibet') {
-              note = <span>One bet covers <b className="text-slate-200">all {perms} arrangements</b> · published {perms}-perm group prizes.</span>;
-            } else if (leg.type === 'roll') {
-              note = <span>Covers <b className="text-slate-200">10 numbers</b> (rolling 4th digit) · each plays the Ordinary table.</span>;
-            } else {
-              note = <span>Straight bet on <b className="text-slate-200">{n}</b> · Big pays 23 places, Small the top 3.</span>;
-            }
+        <div className="grid grid-cols-2 gap-2.5 mt-3">
+          {LEG_TYPES.map(type => {
+            const isSelected = !!betGrid[type]?.selected;
             return (
-              <div key={i}
-                className={`border rounded-xl p-3 bg-slate-950/50 ${i === 0 ? 'border-emerald-800' : 'border-slate-800'} ${notOffered ? 'border-amber-700' : ''}`}>
-                <div className="flex items-center gap-2">
-                  <select value={leg.type} aria-label={`Bet ${i + 1} type`}
-                    onChange={(e) => setLegs(ls => ls.map((l, j) => j === i ? { ...l, type: e.target.value } : l))}
-                    className="bg-slate-900 border border-slate-700 text-slate-100 text-xs font-extrabold px-2 py-1.5 rounded-lg focus:outline-none focus:border-emerald-500">
-                    {LEG_TYPES.map(t => <option key={t} value={t}>{BET_TYPE_LABELS[t]}</option>)}
-                  </select>
-                  {legs.length > 1 && (
-                    <button onClick={() => removeLeg(i)} title="Remove bet" aria-label={`Remove bet ${i + 1}`}
-                      className="ml-auto text-slate-500 hover:text-rose-400 text-sm px-1.5 py-0.5 transition">✕</button>
-                  )}
-                </div>
-                <div className="grid grid-cols-2 gap-2 mt-2">
-                  <div className="border border-slate-800 border-l-[3px] border-l-sky-400 rounded-lg px-2.5 py-2">
-                    <div className="text-[10px] font-extrabold tracking-wider uppercase text-sky-300">Big $</div>
-                    <input type="number" min="0" step="1" value={leg.big} aria-label={`Bet ${i + 1} Big amount`}
-                      onChange={(e) => setPool(i, 'big', e.target.value)}
-                      className="w-full bg-slate-950 border-[1.5px] border-slate-700 rounded-md text-slate-100 text-base font-extrabold px-1.5 py-1 mt-1 outline-none focus:border-emerald-500" />
-                  </div>
-                  <div className="border border-slate-800 border-l-[3px] border-l-pink-400 rounded-lg px-2.5 py-2">
-                    <div className="text-[10px] font-extrabold tracking-wider uppercase text-pink-300">Small $</div>
-                    <input type="number" min="0" step="1" value={leg.small} aria-label={`Bet ${i + 1} Small amount`}
-                      onChange={(e) => setPool(i, 'small', e.target.value)}
-                      className="w-full bg-slate-950 border-[1.5px] border-slate-700 rounded-md text-slate-100 text-base font-extrabold px-1.5 py-1 mt-1 outline-none focus:border-emerald-500" />
-                  </div>
-                </div>
-                <p className={`text-[11px] leading-relaxed mt-2 ${notOffered ? 'text-amber-300' : empty ? 'text-slate-400' : 'text-slate-300'}`}>
-                  {note}
-                </p>
-              </div>
+              <button key={type} type="button" aria-pressed={isSelected}
+                onClick={() => setBetGrid(g => toggleBetType(g, type))}
+                className={`relative rounded-xl border-[1.5px] px-3 py-2.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${isSelected
+                  ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
+                  : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white'}`}>
+                <span className="block text-sm font-extrabold">{BET_TYPE_LABELS[type]}</span>
+                {legNotOffered({ type }, n) && (
+                  <span title={`Rule 2.5 — ${n} has one arrangement, so this bet type isn't sold on it`}
+                    className="mt-1.5 inline-block text-[10px] font-bold uppercase tracking-wider text-amber-300 bg-amber-500/10 border border-amber-700/50 rounded-full px-1.5 py-0.5">
+                    not offered
+                  </span>
+                )}
+              </button>
             );
           })}
         </div>
-        <div className="mt-3">
-          <Chip add onClick={addLeg}>＋ add a bet type</Chip>
-        </div>
+
+        {selectedTypes.length === 0 ? (
+          <p className="text-xs text-slate-500 mt-3">Select one or more bet types above to enter Big and Small amounts.</p>
+        ) : (
+          <div className="space-y-2.5 mt-3">
+            {selectedTypes.map(type => {
+              const stake = betGrid[type];
+              const notOffered = legNotOffered({ type }, n);
+              const empty = legEmpty(stake);
+              const perms = permCount(n);
+              let note;
+              if (notOffered) {
+                note = <span>Not offered on <b className="text-slate-200">{n}</b> (rule 2.5) — costs $0; amounts saved.</span>;
+              } else if (empty) {
+                note = <span>Empty — set a Big or Small amount.</span>;
+              } else if (type === 'system') {
+                note = <span>Plays <b className="text-slate-200">all {perms} arrangements</b> at the Ordinary table · cost ×{perms}.</span>;
+              } else if (type === 'ibet') {
+                note = <span>One bet covers <b className="text-slate-200">all {perms} arrangements</b> · published {perms}-perm group prizes.</span>;
+              } else if (type === 'roll') {
+                note = <span>Covers <b className="text-slate-200">10 numbers</b> (rolling 4th digit) · each plays the Ordinary table.</span>;
+              } else {
+                note = <span>Straight bet on <b className="text-slate-200">{n}</b> · Big pays 23 places, Small the top 3.</span>;
+              }
+              return (
+                <div key={type}
+                  className={`border rounded-xl p-2.5 sm:p-3 bg-slate-950/50 ${notOffered ? 'border-amber-700' : 'border-slate-800'}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-slate-200 w-[5rem] sm:w-28 shrink-0 leading-tight">{BET_TYPE_LABELS[type]}</span>
+                    <div className="grid grid-cols-2 gap-1.5 sm:gap-2 flex-1 min-w-0 sm:max-w-[16rem]">
+                      <StakeInput type={type} pool="big" value={stake.big}
+                        onChange={(raw) => setStake(type, 'big', raw)} />
+                      <StakeInput type={type} pool="small" value={stake.small}
+                        onChange={(raw) => setStake(type, 'small', raw)} />
+                    </div>
+                  </div>
+                  <p className={`text-[11px] leading-snug mt-1.5 ${notOffered ? 'text-amber-300' : empty ? 'text-slate-400' : 'text-slate-300'}`}>
+                    {note}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* COMBINED SUMMARY (merged: price + up-to + next draw + honest line) */}
@@ -419,19 +474,19 @@ function PlannerTab({ draws }) {
           What each bet pays <span className="text-slate-500 font-semibold text-xs">— per draw, if the number places</span>
         </h2>
         {activeLegs.length === 0 ? (
-          <p className="text-xs text-slate-500 mt-3">No active bets — add an amount above.</p>
+          <p className="text-xs text-slate-500 mt-3">No active bets — select a bet type and enter an amount above.</p>
         ) : (
           <div className="mt-1">
-            {legs.map((leg, i) => {
+            {legs.map(leg => {
               if (legNotOffered(leg, n) || legEmpty(leg)) return null;
               const rows = legPayoutTable(leg, n);
               const cost = legCostPerDraw(leg, n);
               const suffix = leg.type === 'system' ? ` · ×${permCount(n)} arrangements`
                 : leg.type === 'roll' ? ' · ×10 numbers' : '';
               return (
-                <div key={i} className="mt-4 first:mt-2">
+                <div key={leg.type} className="mt-4 first:mt-2">
                   <h3 className="text-sm font-bold text-slate-200">
-                    Bet {i + 1} · {BET_TYPE_LABELS[leg.type]}{' '}
+                    {BET_TYPE_LABELS[leg.type]}{' '}
                     <span className="text-slate-500 font-semibold">· {money(cost)} per draw{suffix}</span>
                   </h3>
                   <table className="w-full text-xs mt-1.5">
@@ -525,13 +580,25 @@ function PlannerTab({ draws }) {
             <Chip key={c.id} onClick={() => rebalance(c.id)}>{c.label}</Chip>
           ))}
         </div>
-        {budgetNote && <p className="text-xs text-slate-400 leading-relaxed mt-3">{budgetNote}</p>}
-        {addIbetAmt != null && (
-          <button
-            onClick={() => { setLegs(ls => [...ls, { type: 'ibet', big: addIbetAmt, small: 0 }]); setAddIbetAmt(null); setBudgetNote('iBet bet added — amounts updated above.'); }}
-            className="mt-3 text-xs font-bold text-emerald-300 border border-dashed border-emerald-800 bg-slate-950/60 hover:bg-emerald-900/30 px-3 py-1.5 rounded-full transition">
-            ＋ add an iBet bet at ${addIbetAmt}
-          </button>
+        {activeOffer != null ? (
+          <>
+            <p className="text-xs text-slate-400 leading-relaxed mt-3">
+              Your {money(activeOffer.amt)} covers the most prize places as iBet — it sweeps every arrangement of {n} in one bet. Select it below, or keep your current bets.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                if (!addIbetOffer || addIbetOffer.number !== n || addIbetOffer.gridKey !== gridKey) return;
+                setBetGrid(g => applyAddIbet(g, n, activeOffer.amt));
+                setAddIbetOffer(null);
+                setBudgetNote(`iBet selected at ${money(activeOffer.amt)} — other bets zeroed (still selected), total spend unchanged.`);
+              }}
+              className="mt-3 text-xs font-bold text-emerald-300 border border-dashed border-emerald-800 bg-slate-950/60 hover:bg-emerald-900/30 px-3 py-1.5 rounded-full transition">
+              Select iBet at ${activeOffer.amt}
+            </button>
+          </>
+        ) : (
+          budgetNote && <p className="text-xs text-slate-400 leading-relaxed mt-3">{budgetNote}</p>
         )}
       </div>
 

@@ -18,6 +18,9 @@ import { replay } from '../src/engines/fourd/testBench.js';
 import {
   legNotOffered, legEmpty, legEntries, legCostPerDraw, legCoveredNumbers,
   legUpTo, legPayoutTable, slipSummary, slipReplay, LEG_TYPES, ROLL_POSITION,
+  MAX_STAKE, MAX_LEG_STAKE, normalizeStake,
+  createBetGrid, toggleBetType, setBetStake, selectedLegsFromGrid,
+  rebalanceBetGrid, applyAddIbet,
 } from '../src/engines/fourd/slip.js';
 import { validateReport } from '../src/engines/fourd/signalLab.js';
 import { FOURD_SEED_DRAWS } from '../src/fourd/seedDraws.js';
@@ -576,6 +579,263 @@ check('unknown leg type lowers to NOTHING (no free coverage / phantom pricing)',
 check('legEmpty floors fractional stakes (agrees with legEntries)',
   legEmpty({ big: 0.5, small: 0 }) === true && legEmpty({ big: 0, small: 0.9 }) === true
   && legEmpty({ big: 1, small: 0 }) === false);
+
+console.log('\n== slip.js — betGrid state transitions (button grid) ==');
+
+// -- createBetGrid / selectedLegsFromGrid: the initial all-off $0 state.
+const g0 = createBetGrid();
+check('createBetGrid: all 4 types off at $0, keyed in LEG_TYPES order',
+  JSON.stringify(g0) === JSON.stringify({
+    ordinary: { selected: false, big: 0, small: 0 },
+    system: { selected: false, big: 0, small: 0 },
+    ibet: { selected: false, big: 0, small: 0 },
+    roll: { selected: false, big: 0, small: 0 },
+  }), JSON.stringify(g0));
+check('selectedLegsFromGrid(initial grid) = [] (also for null)',
+  JSON.stringify(selectedLegsFromGrid(g0)) === '[]'
+  && JSON.stringify(selectedLegsFromGrid(null)) === '[]');
+
+// -- toggleBetType: stake memory across a deselect / re-select round trip.
+let g1 = toggleBetType(g0, 'roll');
+g1 = setBetStake(g1, 'roll', 'big', 2);
+g1 = setBetStake(g1, 'roll', 'small', 1);
+g1 = toggleBetType(g1, 'roll'); // off — stakes must be remembered
+check('toggle off preserves remembered { big, small } (row hidden but intact)',
+  g1.roll.selected === false && g1.roll.big === 2 && g1.roll.small === 1);
+g1 = toggleBetType(g1, 'roll'); // on again — stakes restored
+check('toggle back on restores the remembered stakes',
+  g1.roll.selected === true && g1.roll.big === 2 && g1.roll.small === 1);
+check('toggleBetType ignores unknown types (grid unchanged)',
+  toggleBetType(g1, 'nope') === g1);
+check('toggleBetType/setBetStake return new grids (input never mutated)',
+  g0 !== g1 && g0.roll.selected === false && g0.roll.big === 0 && g0.roll.small === 0);
+
+// -- Canonical order: toggling roll FIRST then ordinary must still lower in
+//    fixed LEG_TYPES order, never toggle order.
+let g2 = toggleBetType(g0, 'roll');
+g2 = setBetStake(g2, 'roll', 'big', 1);
+g2 = toggleBetType(g2, 'ordinary');
+g2 = setBetStake(g2, 'ordinary', 'big', 5);
+g2 = setBetStake(g2, 'ordinary', 'small', 2);
+check('selectedLegsFromGrid: canonical LEG_TYPES order regardless of toggle order',
+  JSON.stringify(selectedLegsFromGrid(g2)) === JSON.stringify([
+    { type: 'ordinary', big: 5, small: 2 },
+    { type: 'roll', big: 1, small: 0 },
+  ]), JSON.stringify(selectedLegsFromGrid(g2)));
+
+// -- Deselected rows with remembered stakes are fully excluded: $0 cost,
+//    0 coverage, 0 replay stakes/hits (remembered money never leaks in).
+const g3 = (() => {
+  let g = toggleBetType(g0, 'ordinary');
+  g = setBetStake(g, 'ordinary', 'big', 1);
+  g = toggleBetType(g, 'system');
+  g = setBetStake(g, 'system', 'big', 1); // $24/draw of cost when selected
+  g = toggleBetType(g, 'system'); // deselected, remembers $1
+  return g;
+})();
+check('deselected row keeps its remembered stake but is excluded from legs',
+  g3.system.selected === false && g3.system.big === 1
+  && JSON.stringify(selectedLegsFromGrid(g3)) === JSON.stringify([{ type: 'ordinary', big: 1, small: 0 }]));
+const ss3 = slipSummary({ number: '1234', legs: selectedLegsFromGrid(g3) });
+check('deselected rows contribute $0 cost and 0 coverage in slipSummary',
+  ss3.costPerDraw === 1 && ss3.distinctNumbers === 1,
+  JSON.stringify({ c: ss3.costPerDraw, d: ss3.distinctNumbers }));
+const sr3 = slipReplay({ number: '0715', legs: selectedLegsFromGrid(g3), draws: FOURD_SEED_DRAWS });
+check('deselected rows contribute 0 replay stakes/hits (ordinary-only anchor: $6 staked, $2000 won)',
+  sr3.staked === 6 && sr3.won === 2000 && sr3.hitCount === 1,
+  `staked ${sr3.staked} won ${sr3.won}`);
+const sr3With = slipReplay({
+  number: '0715',
+  legs: [...selectedLegsFromGrid(g3), { type: 'system', big: 1, small: 0 }],
+  draws: FOURD_SEED_DRAWS,
+});
+check('control: WITH system selected the same slip stakes $150 (24 perms × $1 × 6 + $6)',
+  sr3With.staked === 150, `staked ${sr3With.staked}`);
+
+// -- setBetStake sanitization: whole-dollar non-negative; junk is a no-op.
+let g4 = toggleBetType(g0, 'ordinary');
+g4 = setBetStake(g4, 'ordinary', 'big', -3);
+check('setBetStake negative -> $0', g4.ordinary.big === 0);
+g4 = setBetStake(g4, 'ordinary', 'big', 2.9);
+check('setBetStake fractional -> floored $2', g4.ordinary.big === 2);
+g4 = setBetStake(g4, 'ordinary', 'small', 'abc');
+check('setBetStake NaN/garbage -> $0', g4.ordinary.small === 0);
+g4 = setBetStake(g4, 'ordinary', 'small', '4');
+check('setBetStake numeric string -> $4', g4.ordinary.small === 4);
+check('setBetStake unknown type returns the grid unchanged', setBetStake(g4, 'nope', 'big', 5) === g4);
+check('setBetStake unknown pool returns the grid unchanged', setBetStake(g4, 'ordinary', 'mega', 5) === g4);
+
+// -- Rule 2.5 (one-perm number): 'odds' refuses FIRST — nothing moves, not
+//    even active ordinary stakes, while a selected iBet row keeps its stakes.
+const g5 = (() => {
+  let g = toggleBetType(g0, 'ordinary');
+  g = setBetStake(g, 'ordinary', 'big', 2);
+  g = setBetStake(g, 'ordinary', 'small', 1);
+  g = toggleBetType(g, 'ibet');
+  g = setBetStake(g, 'ibet', 'big', 9); // selected WITH stakes, prices $0 on 8888
+  return g;
+})();
+const r5 = rebalanceBetGrid(g5, 'odds', '8888');
+check("rebalance 'odds' on 8888 (iBet selected): 'not_offered' — ordinary stakes untouched, total $3",
+  r5.status === 'not_offered' && r5.total === 3 && r5.grid === g5
+  && r5.grid.ordinary.big === 2 && r5.grid.ordinary.small === 1 && r5.grid.ibet.big === 9,
+  JSON.stringify({ s: r5.status, t: r5.total }));
+check("rebalance 'odds' on 0000: also 'not_offered'",
+  rebalanceBetGrid(g5, 'odds', '0000').status === 'not_offered');
+const g5OnlyIbet = setBetStake(toggleBetType(g0, 'ibet'), 'ibet', 'big', 5);
+check("rebalance 'odds' on 8888 with ONLY funded iBet: 'not_offered' takes precedence over 'empty'",
+  rebalanceBetGrid(g5OnlyIbet, 'odds', '8888').status === 'not_offered');
+const rEmpty = rebalanceBetGrid(g0, 'odds', '8885');
+check("rebalance with no active money returns 'empty' / total 0, grid unchanged",
+  rEmpty.status === 'empty' && rEmpty.total === 0 && rEmpty.grid === g0);
+
+// -- swing / smooth / both on a Rule-2.5 number: reshape ONLY the selected,
+//    offered rows; not-offered and deselected rows keep their stakes.
+const g6 = (() => {
+  let g = toggleBetType(g0, 'ordinary');
+  g = setBetStake(g, 'ordinary', 'big', 1);
+  g = setBetStake(g, 'ordinary', 'small', 2);
+  g = toggleBetType(g, 'system'); // selected but NOT offered on 8888
+  g = setBetStake(g, 'system', 'big', 9);
+  g = toggleBetType(g, 'roll'); // deselected with remembered stake
+  g = setBetStake(g, 'roll', 'big', 7);
+  g = toggleBetType(g, 'roll');
+  return g;
+})();
+const r6s = rebalanceBetGrid(g6, 'swing', '8888');
+check("rebalance 'swing' on 8888: selected+offered money moves into Small; not-offered & deselected untouched",
+  r6s.status === 'rebalanced' && r6s.total === 3
+  && r6s.grid.ordinary.big === 0 && r6s.grid.ordinary.small === 3
+  && r6s.grid.system.selected === true && r6s.grid.system.big === 9
+  && r6s.grid.roll.selected === false && r6s.grid.roll.big === 7,
+  JSON.stringify(r6s.grid));
+const r6m = rebalanceBetGrid(g6, 'smooth', '8888');
+check("rebalance 'smooth' on 8888: money moves into Big; not-offered & deselected untouched",
+  r6m.status === 'rebalanced'
+  && r6m.grid.ordinary.big === 3 && r6m.grid.ordinary.small === 0
+  && r6m.grid.system.big === 9 && r6m.grid.roll.big === 7);
+const r6b = rebalanceBetGrid(g6, 'both', '8888');
+check("rebalance 'both' on 8888: $3 splits $2 Big / $1 Small; not-offered & deselected untouched",
+  r6b.status === 'rebalanced'
+  && r6b.grid.ordinary.big === 2 && r6b.grid.ordinary.small === 1
+  && r6b.grid.system.big === 9 && r6b.grid.roll.big === 7);
+const r10 = rebalanceBetGrid((() => {
+  let g = toggleBetType(g0, 'ordinary');
+  g = setBetStake(g, 'ordinary', 'big', 5);
+  g = setBetStake(g, 'ordinary', 'small', 2);
+  return g;
+})(), 'both', '8885');
+check("rebalance 'both' rounds Big at 2/3: $7 -> $5 Big / $2 Small",
+  r10.status === 'rebalanced' && r10.total === 7
+  && r10.grid.ordinary.big === 5 && r10.grid.ordinary.small === 2);
+check('rebalance never mutates the input grid',
+  g6.ordinary.big === 1 && g6.ordinary.small === 2 && g6.system.big === 9 && g6.roll.big === 7);
+
+// -- 'odds' on an OFFERED number: offer first (no mutation), move second.
+const g7 = (() => {
+  let g = toggleBetType(g0, 'ordinary');
+  g = setBetStake(g, 'ordinary', 'big', 2);
+  g = setBetStake(g, 'ordinary', 'small', 1);
+  return g;
+})();
+const r7 = rebalanceBetGrid(g7, 'odds', '8885');
+check("rebalance 'odds' on 8885 with iBet unselected: 'offer_ibet' with total — stakes untouched",
+  r7.status === 'offer_ibet' && r7.total === 3 && r7.grid === g7
+  && r7.grid.ordinary.big === 2 && r7.grid.ordinary.small === 1,
+  JSON.stringify({ s: r7.status, t: r7.total }));
+
+const g8 = (() => {
+  let g = toggleBetType(g0, 'ordinary');
+  g = setBetStake(g, 'ordinary', 'big', 2);
+  g = setBetStake(g, 'ordinary', 'small', 1);
+  g = toggleBetType(g, 'system');
+  g = setBetStake(g, 'system', 'big', 9); // then deselect — remembered stake
+  g = toggleBetType(g, 'system');
+  g = toggleBetType(g, 'roll');
+  g = setBetStake(g, 'roll', 'big', 4); // $40/draw priced cost (×10 numbers)
+  g = toggleBetType(g, 'ibet'); // selected but EMPTY — receives the money
+  return g;
+})();
+const g8BeforeCost = slipSummary({ number: '8885', legs: selectedLegsFromGrid(g8) }).costPerDraw;
+const r8 = rebalanceBetGrid(g8, 'odds', '8885');
+check("rebalance 'odds' on 8885 with iBet selected: priced total $43 ($3 + $40 Roll) moves into ibet.big",
+  g8BeforeCost === 43 && r8.status === 'moved_to_ibet' && r8.total === 43
+  && r8.grid.ibet.selected === true && r8.grid.ibet.big === 43 && r8.grid.ibet.small === 0);
+check('moved_to_ibet: other SELECTED rows zero out but stay selected; deselected system keeps remembered $9',
+  r8.grid.ordinary.selected === true && r8.grid.ordinary.big === 0 && r8.grid.ordinary.small === 0
+  && r8.grid.roll.selected === true && r8.grid.roll.big === 0 && r8.grid.roll.small === 0
+  && r8.grid.system.selected === false && r8.grid.system.big === 9);
+check('moved_to_ibet conserves priced spend: before === after ($43/draw)',
+  slipSummary({ number: '8885', legs: selectedLegsFromGrid(r8.grid) }).costPerDraw === g8BeforeCost);
+check('rebalance leaves the input grid unmutated',
+  g8.ordinary.big === 2 && g8.ordinary.small === 1 && g8.ibet.big === 0 && g8.system.big === 9);
+
+// -- System Entry + 4D Roll spend conservation across offer_ibet -> applyAddIbet
+const gSysRoll = (() => {
+  let g = toggleBetType(g0, 'system');
+  g = setBetStake(g, 'system', 'big', 1); // 24 perms on 1234 = $24/draw
+  g = toggleBetType(g, 'roll');
+  g = setBetStake(g, 'roll', 'big', 5); // 10 numbers = $50/draw
+  return g;
+})();
+const gSysRollBefore = slipSummary({ number: '1234', legs: selectedLegsFromGrid(gSysRoll), days: 3 });
+const rSysRoll = rebalanceBetGrid(gSysRoll, 'odds', '1234');
+const gSysRollAfter = applyAddIbet(gSysRoll, '1234', rSysRoll.total);
+const gSysRollAfterSummary = slipSummary({ number: '1234', legs: selectedLegsFromGrid(gSysRollAfter), days: 3 });
+check('offer_ibet + applyAddIbet on System Entry ($24) + 4D Roll ($50): total $74/draw, 3-day $222 conserved',
+  gSysRollBefore.costPerDraw === 74 && rSysRoll.status === 'offer_ibet' && rSysRoll.total === 74
+  && gSysRollAfterSummary.costPerDraw === gSysRollBefore.costPerDraw
+  && gSysRollAfterSummary.cost === gSysRollBefore.cost
+  && gSysRollAfter.ibet.selected === true && gSysRollAfter.ibet.big === 74
+  && gSysRollAfter.system.big === 0 && gSysRollAfter.roll.big === 0,
+  JSON.stringify({ before: gSysRollBefore.cost, after: gSysRollAfterSummary.cost, total: rSysRoll.total }));
+
+// -- Finite bounded stake normalization (prevents $Infinity / $NaN displays)
+check('normalizeStake rejects non-finite and bounds large finite values',
+  normalizeStake(Infinity) === 0 && normalizeStake(-Infinity) === 0 && normalizeStake(NaN) === 0
+  && normalizeStake(1e306) === MAX_STAKE && normalizeStake(1e306, MAX_LEG_STAKE) === MAX_LEG_STAKE);
+const gHuge = setBetStake(toggleBetType(g0, 'system'), 'system', 'big', 1e306);
+const ssHuge = slipSummary({ number: '1234', legs: selectedLegsFromGrid(gHuge), days: 5 });
+const srHuge = slipReplay({ number: '0715', legs: selectedLegsFromGrid(gHuge), draws: FOURD_SEED_DRAWS });
+check('large finite stake (1e306) clamps cleanly: summary & replay stay finite (no Infinity/NaN)',
+  gHuge.system.big === MAX_STAKE
+  && Number.isFinite(ssHuge.cost) && Number.isFinite(ssHuge.upTo) && Number.isFinite(ssHuge.expectedLoss)
+  && Number.isFinite(srHuge.staked) && Number.isFinite(srHuge.won) && Number.isFinite(srHuge.net));
+
+// -- applyAddIbet: explicit "Select iBet at $X" — spend stays $X, never
+//    doubles, even when iBet held a STALE remembered stake while deselected.
+const g9 = (() => {
+  let g = toggleBetType(g0, 'ibet');
+  g = setBetStake(g, 'ibet', 'big', 3); // STALE remembered stake while deselected
+  g = toggleBetType(g, 'ibet');
+  g = toggleBetType(g, 'system');
+  g = setBetStake(g, 'system', 'big', 9); // deselected-with-memory control
+  g = toggleBetType(g, 'system');
+  g = toggleBetType(g, 'ordinary');
+  g = setBetStake(g, 'ordinary', 'big', 5);
+  g = setBetStake(g, 'ordinary', 'small', 2);
+  return g;
+})();
+check('applyAddIbet on a one-perm number (0000) is a no-op (same grid)',
+  applyAddIbet(g9, '0000', 5) === g9);
+check('applyAddIbet with $0 / negative / missing amount is a no-op',
+  applyAddIbet(g9, '8885', 0) === g9 && applyAddIbet(g9, '8885', -2) === g9
+  && applyAddIbet(g9, '8885', undefined) === g9);
+const g9b = applyAddIbet(g9, '8885', 5);
+check('applyAddIbet 8885 $5: ibet selected at Big $5 / Small $0 (stale $3 replaced)',
+  g9b.ibet.selected === true && g9b.ibet.big === 5 && g9b.ibet.small === 0);
+check('applyAddIbet zeroes BOTH pools of every other SELECTED row',
+  g9b.ordinary.selected === true && g9b.ordinary.big === 0 && g9b.ordinary.small === 0);
+check('applyAddIbet leaves deselected rows (remembered stakes) untouched',
+  g9b.system.selected === false && g9b.system.big === 9
+  && g9b.roll.selected === false && g9b.roll.big === 0);
+check('applyAddIbet spend conservation: slipSummary costPerDraw = $5 (never doubles)',
+  slipSummary({ number: '8885', legs: selectedLegsFromGrid(g9b) }).costPerDraw === 5);
+check('applyAddIbet fractional amount floors to whole dollars',
+  applyAddIbet(g9, '8885', 5.9).ibet.big === 5);
+check('applyAddIbet leaves the input grid unmutated',
+  g9.ibet.selected === false && g9.ibet.big === 3
+  && g9.ordinary.big === 5 && g9.ordinary.small === 2);
 
 console.log('\n== signalLab report contract ==');
 const goodReport = {
