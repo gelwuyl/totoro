@@ -20,7 +20,7 @@ import {
   legUpTo, legPayoutTable, slipSummary, slipReplay, LEG_TYPES, ROLL_POSITION,
   MAX_STAKE, MAX_LEG_STAKE, normalizeStake,
   createBetGrid, toggleBetType, setBetStake, selectedLegsFromGrid,
-  rebalanceBetGrid, applyAddIbet,
+  rebalanceBetGrid, applyAddIbet, serializeBetGrid, draftForValue, offerForSlip,
 } from '../src/engines/fourd/slip.js';
 import { validateReport } from '../src/engines/fourd/signalLab.js';
 import { FOURD_SEED_DRAWS } from '../src/fourd/seedDraws.js';
@@ -801,6 +801,115 @@ check('large finite stake (1e306) clamps cleanly: summary & replay stay finite (
   gHuge.system.big === MAX_STAKE
   && Number.isFinite(ssHuge.cost) && Number.isFinite(ssHuge.upTo) && Number.isFinite(ssHuge.expectedLoss)
   && Number.isFinite(srHuge.staked) && Number.isFinite(srHuge.won) && Number.isFinite(srHuge.net));
+
+// -- Rejected non-finite Big stake must not skew slipSummary pAnyPrize to Big
+const ssInfBig = slipSummary({ number: '8885', legs: [{ type: 'ordinary', big: Infinity, small: 1 }] });
+check('slipSummary ignores rejected Infinity Big stake when computing pAnyPrize (uses Small)',
+  ssInfBig.costPerDraw === 1 && ssInfBig.pAnyPrize === pAnyPrize(1, 'small'),
+  JSON.stringify({ cost: ssInfBig.costPerDraw, p: ssInfBig.pAnyPrize, small: pAnyPrize(1, 'small') }));
+
+// -- Cumulative multi-round rebalance at the $100M MAX_LEG_STAKE boundary
+//    Round 1: System ($48M) + Roll ($20M) + Ordinary ($2M) = $70M -> offer_ibet -> applyAddIbet ($70M)
+//    Round 2: add System ($24M) -> $94M <= $100M -> moved_to_ibet conserves $94M
+//    Round 3: add System ($24M) -> $118M > $100M -> exceeds_cap, grid untouched ($118M conserved)
+const ONE_M = 1_000_000;
+const gCum1 = (() => {
+  let g = toggleBetType(g0, 'ordinary');
+  g = setBetStake(g, 'ordinary', 'big', ONE_M);
+  g = setBetStake(g, 'ordinary', 'small', ONE_M); // $2M
+  g = toggleBetType(g, 'system');
+  g = setBetStake(g, 'system', 'big', ONE_M);
+  g = setBetStake(g, 'system', 'small', ONE_M); // $48M on 1234
+  g = toggleBetType(g, 'roll');
+  g = setBetStake(g, 'roll', 'big', ONE_M);
+  g = setBetStake(g, 'roll', 'small', ONE_M); // $20M
+  return g;
+})();
+const rCum1 = rebalanceBetGrid(gCum1, 'odds', '1234');
+const gCum2 = applyAddIbet(gCum1, '1234', rCum1.total);
+check('cumulative round 1 ($70M <= $100M): offer_ibet -> applyAddIbet conserves $70M',
+  rCum1.status === 'offer_ibet' && rCum1.total === 70_000_000
+  && slipSummary({ number: '1234', legs: selectedLegsFromGrid(gCum2) }).costPerDraw === 70_000_000);
+
+const gCum2b = setBetStake(gCum2, 'system', 'big', ONE_M); // +$24M = $94M
+const rCum2 = rebalanceBetGrid(gCum2b, 'odds', '1234');
+check('cumulative round 2 ($94M <= $100M): moved_to_ibet conserves $94M',
+  rCum2.status === 'moved_to_ibet' && rCum2.total === 94_000_000
+  && rCum2.grid.ibet.big === 94_000_000 && rCum2.grid.system.big === 0
+  && slipSummary({ number: '1234', legs: selectedLegsFromGrid(rCum2.grid) }).costPerDraw === 94_000_000);
+
+const gCum3 = setBetStake(rCum2.grid, 'system', 'big', ONE_M); // $94M + $24M = $118M > $100M
+const rCum3 = rebalanceBetGrid(gCum3, 'odds', '1234');
+check('cumulative round 3 ($118M > $100M): exceeds_cap leaves grid untouched and conserves $118M',
+  rCum3.status === 'exceeds_cap' && rCum3.total === 118_000_000 && rCum3.grid === gCum3
+  && rCum3.grid.ibet.big === 94_000_000 && rCum3.grid.system.big === ONE_M
+  && slipSummary({ number: '1234', legs: selectedLegsFromGrid(rCum3.grid) }).costPerDraw === 118_000_000);
+
+// Stepping down a valid $100M rebalanced stake by $1 preserves $99,999,999 (never drops to $1M)
+const gAt100M = applyAddIbet(g0, '1234', MAX_LEG_STAKE);
+const gSteppedDown = setBetStake(gAt100M, 'ibet', 'big', MAX_LEG_STAKE - 1);
+check('stepping down a $100M rebalanced stake by $1 yields $99,999,999 (no silent drop)',
+  gAt100M.ibet.big === 100_000_000 && gSteppedDown.ibet.big === 99_999_999
+  && slipSummary({ number: '1234', legs: selectedLegsFromGrid(gSteppedDown) }).costPerDraw === 99_999_999);
+
+// Canonical lowering strictly requires selected === true (ignores truthy non-booleans)
+check('selectedLegsFromGrid ignores truthy non-boolean selected values',
+  selectedLegsFromGrid({
+    ordinary: { selected: 'false', big: 5, small: 0 },
+    system: { selected: 1, big: 2, small: 0 },
+    ibet: { selected: true, big: 3, small: 0 },
+  }).length === 1 && selectedLegsFromGrid({
+    ordinary: { selected: 'false', big: 5, small: 0 },
+  }).length === 0);
+
+// Synchronous render-time guards & canonical grid serialization
+check('serializeBetGrid is order-independent across LEG_TYPES keys',
+  serializeBetGrid(gCum1) === serializeBetGrid({
+    roll: gCum1.roll, ibet: gCum1.ibet, system: gCum1.system, ordinary: gCum1.ordinary,
+  }));
+check('draftForValue returns draft text only while baseValue matches external value',
+  draftForValue({ text: '5', baseValue: 5 }, 5) === '5'
+  && draftForValue({ text: '', baseValue: 0 }, 0) === ''
+  && draftForValue({ text: '5', baseValue: 5 }, 0) === null
+  && draftForValue(null, 5) === null);
+const k1 = serializeBetGrid(gCum1);
+const k2 = serializeBetGrid(gCum2);
+check('offerForSlip hides pending offer immediately when number or gridKey changes',
+  offerForSlip({ amt: 70_000_000, number: '1234', gridKey: k1 }, '1234', k1)?.amt === 70_000_000
+  && offerForSlip({ amt: 70_000_000, number: '1234', gridKey: k1 }, '8885', k1) === null
+  && offerForSlip({ amt: 70_000_000, number: '1234', gridKey: k1 }, '1234', k2) === null);
+
+// offer_ibet path also refuses > MAX_LEG_STAKE without offering or mutating
+const gCumOfferOver = {
+  ...gCum1,
+  ordinary: { selected: true, big: 40_000_000, small: 0 }, // $40M + $48M + $20M = $108M
+};
+const rCumOfferOver = rebalanceBetGrid(gCumOfferOver, 'odds', '1234');
+check('odds with iBet unselected and total $108M > $100M returns exceeds_cap (never offer_ibet)',
+  rCumOfferOver.status === 'exceeds_cap' && rCumOfferOver.total === 108_000_000 && rCumOfferOver.grid === gCumOfferOver);
+check('applyAddIbet rejects amounts > MAX_LEG_STAKE without zeroing other rows',
+  applyAddIbet(gCum1, '1234', MAX_LEG_STAKE + 1) === gCum1
+  && applyAddIbet(gCum1, '1234', 1e306) === gCum1);
+
+// swing / smooth / both also refuse when a row destination pool would exceed MAX_LEG_STAKE
+const gPoolOver = {
+  ...g0,
+  ordinary: { selected: true, big: 5, small: 5 },
+  roll: { selected: true, big: 60_000_000, small: 60_000_000 }, // combined $120M per unit
+};
+const rPoolSwing = rebalanceBetGrid(gPoolOver, 'swing', '1234');
+const rPoolSmooth = rebalanceBetGrid(gPoolOver, 'smooth', '1234');
+const rPoolBoth = rebalanceBetGrid(gPoolOver, 'both', '1234');
+check('swing/smooth refuse atomically when combined row stake > MAX_LEG_STAKE (ordinary untouched)',
+  rPoolSwing.status === 'exceeds_cap' && rPoolSwing.grid === gPoolOver
+  && rPoolSmooth.status === 'exceeds_cap' && rPoolSmooth.grid === gPoolOver
+  && rPoolBoth.status === 'rebalanced' && rPoolBoth.grid.roll.big === 80_000_000 && rPoolBoth.grid.roll.small === 40_000_000);
+const gPoolBothOver = {
+  ...g0,
+  roll: { selected: true, big: 100_000_000, small: 100_000_000 }, // 2/3 = 133,333,333 > MAX_LEG_STAKE
+};
+check('both refuses when 2/3 destination pool > MAX_LEG_STAKE',
+  rebalanceBetGrid(gPoolBothOver, 'both', '1234').status === 'exceeds_cap');
 
 // -- applyAddIbet: explicit "Select iBet at $X" — spend stays $X, never
 //    doubles, even when iBet held a STALE remembered stake while deselected.

@@ -34,11 +34,11 @@ export function legEmpty(leg) {
   return legStakes(leg).big + legStakes(leg).small === 0;
 }
 
-// Whole-dollar stake bounds: UI inputs cap at $1,000,000 per $1 unit; lowered
-// legs and iBet conversions allow up to $100,000,000 so maxed-out System/Roll
-// slips conserve spend without overflowing payouts or archive replay totals.
-export const MAX_STAKE = 1_000_000;
-export const MAX_LEG_STAKE = 100_000_000;
+// Whole-dollar stake bound shared across UI inputs, lowered legs, and iBet
+// conversions ($100,000,000) so rebalanced stakes remain editable without
+// truncation and payouts/archive replay totals stay exact safe integers.
+export const MAX_STAKE = 100_000_000;
+export const MAX_LEG_STAKE = MAX_STAKE; // alias kept for existing callers/tests
 
 export function normalizeStake(raw, max = MAX_STAKE) {
   const n = Number(raw);
@@ -132,8 +132,7 @@ export function slipSummary({ number, legs, days = 1 }) {
 
   const costPerDraw = legs.reduce((sum, leg) => sum + legCostPerDraw(leg, n), 0);
   const upTo = legs.reduce((sum, leg) => sum + legUpTo(leg, n), 0);
-  const hasBigMoney = legs.some(leg => LEG_TYPES.includes(leg.type)
-    && !legNotOffered(leg, n) && (Number(leg.big) || 0) > 0);
+  const hasBigMoney = entries.some(e => e.pool === 'big');
 
   return {
     ...stats,
@@ -196,7 +195,7 @@ export function createBetGrid() {
 export function toggleBetType(grid, type) {
   if (!LEG_TYPES.includes(type)) return grid;
   const cur = grid?.[type] || { big: 0, small: 0 };
-  return { ...grid, [type]: { ...cur, selected: !cur.selected } };
+  return { ...grid, [type]: { ...cur, selected: cur.selected !== true } };
 }
 
 // Set one pool's stake on one bet type — whole-dollar non-negative and bounded
@@ -208,12 +207,13 @@ export function setBetStake(grid, type, pool, raw) {
   return { ...grid, [type]: { ...cur, [pool]: normalizeStake(raw, MAX_STAKE) } };
 }
 
-// Canonical lowering: the SELECTED rows only, in fixed LEG_TYPES order, with
-// floored whole-dollar stakes. Never a duplicate type, never a deselected
-// type — so deselected rows contribute $0 cost, 0 coverage and 0 replay.
+// Canonical lowering: strictly entries where selected === true, in fixed
+// LEG_TYPES order, with floored whole-dollar stakes. Never a duplicate type,
+// never a deselected or non-boolean entry — so deselected rows contribute $0
+// cost, 0 coverage and 0 replay.
 export function selectedLegsFromGrid(grid) {
   return LEG_TYPES
-    .filter(t => grid?.[t]?.selected)
+    .filter(t => grid?.[t]?.selected === true)
     .map(t => {
       const s = legStakes(grid[t]);
       return { type: t, big: s.big, small: s.small };
@@ -226,7 +226,7 @@ export function selectedLegsFromGrid(grid) {
 function withOthersZeroed(grid, keep) {
   const nextGrid = { ...grid };
   for (const t of LEG_TYPES) {
-    if (t !== keep && nextGrid[t]?.selected) nextGrid[t] = { ...nextGrid[t], big: 0, small: 0 };
+    if (t !== keep && nextGrid[t]?.selected === true) nextGrid[t] = { ...nextGrid[t], big: 0, small: 0 };
   }
   return nextGrid;
 }
@@ -237,7 +237,7 @@ function withOthersZeroed(grid, keep) {
 // legCostPerDraw so System Entry (×perms) and 4D Roll (×10) conserve actual
 // per-draw spend when moving into iBet. Returns { grid, status, total }.
 export function rebalanceBetGrid(grid, mode, number) {
-  const activeTypes = LEG_TYPES.filter(t => grid?.[t]?.selected
+  const activeTypes = LEG_TYPES.filter(t => grid?.[t]?.selected === true
     && !legNotOffered({ type: t }, number)
     && !legEmpty(grid[t]));
   const total = activeTypes.reduce((sum, t) => {
@@ -252,7 +252,10 @@ export function rebalanceBetGrid(grid, mode, number) {
       return { grid, status: 'not_offered', total };
     }
     if (total === 0) return { grid, status: 'empty', total: 0 };
-    if (!grid?.ibet?.selected) {
+    if (total > MAX_LEG_STAKE) {
+      return { grid, status: 'exceeds_cap', total };
+    }
+    if (grid?.ibet?.selected !== true) {
       return { grid, status: 'offer_ibet', total };
     }
     // Move ALL active per-draw spend into iBet Big; other SELECTED rows zero
@@ -267,17 +270,24 @@ export function rebalanceBetGrid(grid, mode, number) {
   if (total === 0) return { grid, status: 'empty', total: 0 };
 
   // swing / smooth / both: reshape every SELECTED, OFFERED row in place.
+  // Pre-check destination pool limits so a cumulative stake > MAX_LEG_STAKE
+  // never silently clamps and discards spend.
   const nextGrid = { ...grid };
   for (const t of LEG_TYPES) {
-    if (!nextGrid[t]?.selected || legNotOffered({ type: t }, number)) continue;
+    if (nextGrid[t]?.selected !== true || legNotOffered({ type: t }, number)) continue;
     const s = legStakes(nextGrid[t]);
     const tStake = s.big + s.small;
-    if (mode === 'swing') nextGrid[t] = { ...nextGrid[t], big: 0, small: tStake };
-    else if (mode === 'smooth') nextGrid[t] = { ...nextGrid[t], big: tStake, small: 0 };
+    let big, small;
+    if (mode === 'swing') { big = 0; small = tStake; }
+    else if (mode === 'smooth') { big = tStake; small = 0; }
     else {
-      const b = Math.round(tStake * 2 / 3); // Big two-thirds, Small the rest
-      nextGrid[t] = { ...nextGrid[t], big: b, small: tStake - b };
+      big = Math.round(tStake * 2 / 3); // Big two-thirds, Small the rest
+      small = tStake - big;
     }
+    if (big > MAX_LEG_STAKE || small > MAX_LEG_STAKE) {
+      return { grid, status: 'exceeds_cap', total };
+    }
+    nextGrid[t] = { ...nextGrid[t], big, small };
   }
   return { grid: nextGrid, status: 'rebalanced', total };
 }
@@ -286,9 +296,35 @@ export function rebalanceBetGrid(grid, mode, number) {
 // and zero every OTHER selected row, so total spend stays $X (never doubles)
 // even when iBet held a stale remembered stake while deselected; deselected
 // rows keep their remembered stakes untouched. No-op when iBet is not
-// offered on the number or the amount is not a positive finite whole dollar.
+// offered on the number or the amount is not a positive finite whole dollar
+// within MAX_STAKE.
 export function applyAddIbet(grid, number, amount) {
-  const amt = normalizeStake(amount, MAX_LEG_STAKE);
-  if (legNotOffered({ type: 'ibet' }, number) || amt === 0) return grid;
+  const raw = Number(amount);
+  if (legNotOffered({ type: 'ibet' }, number) || !Number.isFinite(raw) || Math.floor(raw) > MAX_STAKE) {
+    return grid;
+  }
+  const amt = normalizeStake(raw, MAX_STAKE);
+  if (amt === 0) return grid;
   return withOthersZeroed({ ...grid, ibet: { selected: true, big: amt, small: 0 } }, 'ibet');
+}
+
+// Canonical order-independent key for a betGrid (used for memoization and
+// synchronous offer binding).
+export function serializeBetGrid(grid) {
+  return LEG_TYPES
+    .map(t => `${t}:${grid?.[t]?.selected === true}:${normalizeStake(grid?.[t]?.big)}:${normalizeStake(grid?.[t]?.small)}`)
+    .join('|');
+}
+
+// Synchronous render-time guards for UI state bound to external slip updates:
+// - draftForValue clears a focused input draft the instant `value` diverges
+//   from the draft's `baseValue` (zero 1-commit stale draft window).
+// - offerForSlip hides a pending "Select iBet at $X" offer the instant the
+//   number or betGrid changes.
+export function draftForValue(draft, value) {
+  return draft && draft.baseValue === value ? draft.text : null;
+}
+
+export function offerForSlip(offer, number, gridKey) {
+  return offer && offer.number === number && offer.gridKey === gridKey ? offer : null;
 }

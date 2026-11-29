@@ -23,7 +23,7 @@ Instead of storing an arbitrary array of legs that can duplicate bet types or dr
 - **Initial state:** On load, the number defaults to `8885` (`1` draw) with all four bet types unselected (`selected: false`, `big: 0`, `small: 0`).
 - **Toggle & stake memory:** Toggling a bet type on sets `selected: true` and restores its remembered `{ big, small }` amounts (starting at `$0 / $0` on first selection). Toggling a bet type off sets `selected: false`, hides its row, and preserves its `{ big, small }` amounts in `betGrid` without contributing cost, coverage, payout tables, replay, or budget totals.
 - **Canonical lowering (`selectedLegsFromGrid`):** Derives the ordered `legs` array (`{ type, big, small }`) strictly from entries where `selected === true`, in fixed `LEG_TYPES` order (`Ordinary`, `System Entry`, `iBet`, `4D Roll`). This guarantees at most one row per bet type and feeds `slipSummary`, `slipReplay`, and per-type payout tables unchanged.
-- **Stake normalization (`setBetStake`):** Whole-dollar non-negative integers (`Math.max(0, Math.floor(Number(raw) || 0))`), matching `legEntries` and `legEmpty` flooring semantics.
+- **Stake normalization (`setBetStake` / `normalizeStake`):** Whole-dollar non-negative integers bounded finite at `MAX_STAKE` (`$100,000,000`), rejecting `NaN`/`Infinity` to `0` and matching `legEntries` and `legEmpty` flooring semantics.
 
 ### Pure State-Transition Seam
 
@@ -31,14 +31,15 @@ Pure grid-state transitions live in the existing slip adapter module alongside `
 
 - `createBetGrid()` — returns the initial all-unselected `$0` `betGrid`.
 - `toggleBetType(grid, type)` — flips `selected` for a valid `LEG_TYPES` key while preserving `{ big, small }`; ignores unknown types.
-- `setBetStake(grid, type, pool, raw)` — updates `big` or `small` for a valid `LEG_TYPES` key with whole-dollar non-negative normalization.
-- `selectedLegsFromGrid(grid)` — returns canonical-order `{ type, big, small }` legs for selected types only.
-- `rebalanceBetGrid(grid, mode, number)` — rebalances money across currently selected, offered, non-empty rows only (never mutating deselected or Rule-2.5-not-offered rows):
-  - `'odds'`: checks `legNotOffered({ type: 'ibet' }, number)` first; if not offered, returns `{ grid, status: 'not_offered', total }` without mutating stakes. If `grid.ibet.selected` is true, moves `total` into `ibet.big` (`small: 0`) and zeroes all other selected rows (`selected` stays true). If `grid.ibet.selected` is false, returns `{ grid, status: 'offer_ibet', total }` without mutating stakes.
+- `setBetStake(grid, type, pool, raw)` — updates `big` or `small` for a valid `LEG_TYPES` key with whole-dollar non-negative bounded normalization (`MAX_STAKE`).
+- `selectedLegsFromGrid(grid)` — returns canonical-order `{ type, big, small }` legs strictly for entries where `selected === true`.
+- `rebalanceBetGrid(grid, mode, number)` — rebalances money across currently selected, offered, non-empty rows only (never mutating deselected or Rule-2.5-not-offered rows), refusing atomically with `{ grid, status: 'exceeds_cap', total }` if any destination pool would exceed `MAX_STAKE`:
+  - `'odds'`: checks `legNotOffered({ type: 'ibet' }, number)` first; if not offered, returns `{ grid, status: 'not_offered', total }` without mutating stakes. Computes priced per-draw `total` via `legCostPerDraw` (so `System Entry` ×perms and `4D Roll` ×10 conserve actual spend); if `total > MAX_STAKE`, returns `exceeds_cap`. If `grid.ibet.selected === true`, moves `total` into `ibet.big` (`small: 0`) and zeroes all other selected rows (`selected` stays true). If `grid.ibet.selected !== true`, returns `{ grid, status: 'offer_ibet', total }` without mutating stakes.
   - `'swing'`: moves each selected offered row's `big + small` into `small` (`big: 0`).
   - `'smooth'`: moves each selected offered row's `big + small` into `big` (`small: 0`).
   - `'both'`: splits each selected offered row's `big + small` 2:1 (`Math.round(t * 2 / 3)` Big, remainder Small).
-- `applyAddIbet(grid, number, amount)` — explicit action for the Budget check `Select iBet at $X` button: if `iBet` is offered on `number` and `amount > 0`, selects `ibet` with `{ big: normalizedAmount, small: 0 }` and zeroes all other selected rows so total spend stays `$X` rather than doubling.
+- `applyAddIbet(grid, number, amount)` — explicit action for the Budget check `Select iBet at $X` button: if `iBet` is offered on `number` and `0 < Math.floor(amount) <= MAX_STAKE`, selects `ibet` with `{ big: normalizedAmount, small: 0 }` and zeroes all other selected rows so total spend stays `$X` rather than doubling.
+- `serializeBetGrid(grid)`, `draftForValue(draft, value)`, and `offerForSlip(offer, number, gridKey)` — canonical order-independent grid key and synchronous render-time guards for focused input drafts and pending `Select iBet at $X` offers.
 
 ### UI & Interaction Contract
 
