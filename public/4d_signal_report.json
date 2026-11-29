@@ -1,9 +1,9 @@
 {
-  "generatedAt": "2026-11-28T21:29:53Z",
-  "drawsAnalyzed": 471,
+  "generatedAt": "2026-11-29T21:37:01Z",
+  "drawsAnalyzed": 472,
   "sweepDaysExcluded": "schema flag; excluded by loader",
   "trainWindow": 150,
-  "testSteps": 411,
+  "testSteps": 412,
   "battery": [
     {
       "name": "frequency",
@@ -11,16 +11,16 @@
       "baseline": "uniform",
       "metric": {
         "metricName": "log-loss",
-        "model": 2.34738,
+        "model": 2.34704,
         "baseline": 2.30259
       },
-      "liftPct": -1.945,
-      "accuracy": 0.09915,
+      "liftPct": -1.931,
+      "accuracy": 0.09891,
       "chanceAccuracy": 0.1,
       "calibration": {
-        "ece": 0.10248
+        "ece": 0.10219
       },
-      "fdrQ": 0.19322,
+      "fdrQ": 0.19979,
       "verdict": "no-edge"
     },
     {
@@ -29,14 +29,14 @@
       "baseline": "uniform",
       "metric": {
         "metricName": "log-loss",
-        "model": 2.39438,
+        "model": 2.3944,
         "baseline": 2.30259
       },
-      "liftPct": -3.987,
-      "accuracy": 0.16302,
+      "liftPct": -3.988,
+      "accuracy": 0.16262,
       "chanceAccuracy": 0.1,
       "calibration": {
-        "ece": 0.08516
+        "ece": 0.08501
       },
       "fdrQ": 0.0,
       "verdict": "no-edge"
@@ -47,14 +47,14 @@
       "baseline": "uniform",
       "metric": {
         "metricName": "log-loss",
-        "model": 5.54983,
+        "model": 5.56455,
         "baseline": 2.30259
       },
-      "liftPct": -141.026,
-      "accuracy": 0.11618,
+      "liftPct": -141.666,
+      "accuracy": 0.1159,
       "chanceAccuracy": 0.1,
       "calibration": {
-        "ece": 0.05172
+        "ece": 0.05162
       },
       "fdrQ": 0.0,
       "verdict": "no-edge"
