@@ -587,6 +587,7 @@ function EvidenceInspector({
   onSelectFamily,
   onSelectRoll,
   onSelectDigit,
+  onSelectDigitPos,
   onSelectPair,
   onResetFocus,
   onUseInPlanner,
@@ -773,14 +774,22 @@ function EvidenceInspector({
           </div>
 
           <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-2">
-            <div className="text-xs font-bold text-white">Positional breakdown (each out of {analysis.observations})</div>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-xs font-bold text-white">Positional breakdown (each out of {analysis.observations})</span>
+              <span className="text-xs text-slate-400">Click a position to filter</span>
+            </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
               {digitRec.positionCounts.map((cnt, pos) => (
-                <div key={pos} className="bg-slate-900 border border-slate-800 rounded-lg p-2.5">
+                <button
+                  key={pos}
+                  type="button"
+                  onClick={() => onSelectDigitPos?.(pos, digitRec.digit)}
+                  className="text-left bg-slate-900 border border-slate-800 hover:border-emerald-500 rounded-lg p-2.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                >
                   <div className="text-xs font-medium text-slate-300">{POSITION_LABELS[pos]}</div>
                   <div className="text-base font-extrabold text-white font-mono mt-0.5">{cnt}</div>
                   <div className="text-xs font-medium text-slate-300">{pct(digitRec.positionShares[pos], 1)}</div>
-                </div>
+                </button>
               ))}
             </div>
           </div>
@@ -794,6 +803,103 @@ function EvidenceInspector({
               numbers={digitRec.matchingNumbers}
               onSelectExact={onSelectExact}
               emptyText={`Digit ${digitRec.digit} did not appear in these ${analysis.drawsAnalyzed} eligible draws.`}
+            />
+          </div>
+        </div>
+      );
+    }
+  }
+
+  if (selection?.kind === 'digitPos') {
+    const posMatch = /^([0-3]):([0-9])$/.exec(String(selection.key || ''));
+    const pos = posMatch ? Number(posMatch[1]) : -1;
+    const digit = posMatch ? posMatch[2] : null;
+    const digitRec = digit !== null ? analysis.digits?.items?.[Number(digit)] : null;
+    if (digitRec && pos >= 0) {
+      const pattern = [0, 1, 2, 3].map(i => (i === pos ? digit : '_')).join('');
+      const hits = digitRec.positionCounts[pos];
+      const share = digitRec.positionShares[pos];
+      const expected = analysis.observations * 0.1;
+      const expectedLabel = Number.isInteger(expected) ? String(expected) : expected.toFixed(1);
+      const devPp = (share - 0.1) * 100;
+      const matchingNumbers = analysis.exactNumbers.filter(e => e.number[pos] === digit);
+      return (
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
+          <div className="flex items-start justify-between gap-3 flex-wrap">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-slate-300 font-semibold">Positional digit drill-down</span>
+                {resetButton}
+              </div>
+              <div className="flex items-center gap-2.5 mt-0.5 flex-wrap">
+                <h3 className="text-3xl font-extrabold text-white font-mono tracking-tight">
+                  {POSITION_SHORT[pos]} digit {digit}
+                </h3>
+                <span className="text-sm font-mono font-bold px-2 py-0.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 text-emerald-200">
+                  {pattern}
+                </span>
+              </div>
+              <div className="text-xs text-slate-200 mt-1 tabular-nums">
+                Expected 10.0% ({expectedLabel} / {analysis.observations}) ·{' '}
+                <span className={devPp >= 0 ? 'text-emerald-300 font-semibold' : 'text-amber-300 font-semibold'}>
+                  {devPp >= 0 ? '+' : ''}{devPp.toFixed(1)}pp
+                </span>
+              </div>
+            </div>
+            <div className="text-right tabular-nums">
+              <div className="text-xl font-extrabold text-emerald-300 font-mono">
+                {hits} / {analysis.observations}
+              </div>
+              <div className="text-xs font-medium text-slate-300">
+                {pct(share, 1)} in {POSITION_SHORT[pos]} pos
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-xs font-bold text-white">Switch position for Digit {digit}</span>
+              <button
+                type="button"
+                onClick={() => onSelectDigit?.(digit)}
+                className="text-xs font-semibold text-emerald-300 hover:text-emerald-200 underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded"
+              >
+                All positions for Digit {digit}
+              </button>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
+              {digitRec.positionCounts.map((cnt, pIdx) => {
+                const activePos = pIdx === pos;
+                return (
+                  <button
+                    key={pIdx}
+                    type="button"
+                    aria-pressed={activePos}
+                    onClick={() => onSelectDigitPos?.(pIdx, digit)}
+                    className={`text-left rounded-lg p-2.5 border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                      activePos
+                        ? 'border-emerald-500 bg-emerald-500/15'
+                        : 'bg-slate-900 border-slate-800 hover:border-emerald-500/60'
+                    }`}
+                  >
+                    <div className="text-xs font-medium text-slate-300">{POSITION_LABELS[pIdx]}</div>
+                    <div className="text-base font-extrabold text-white font-mono mt-0.5">{cnt}</div>
+                    <div className="text-xs font-medium text-slate-300">{pct(digitRec.positionShares[pIdx], 1)}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-white">Winning numbers matching {pattern}</span>
+              <span className="text-xs text-slate-300 tabular-nums">{matchingNumbers.length} distinct</span>
+            </div>
+            <MatchingNumbersChips
+              numbers={matchingNumbers}
+              onSelectExact={onSelectExact}
+              emptyText={`No winning numbers had ${digit} in the ${POSITION_LABELS[pos]} across these ${analysis.drawsAnalyzed} eligible draws.`}
             />
           </div>
         </div>
@@ -1208,6 +1314,10 @@ export default function InsightsExplorer({
     if (selection.kind === 'family' && analysis.byFamily[selection.key]) return selection;
     if (selection.kind === 'structure' && analysis.structures.some(s => s.id === selection.key)) return selection;
     if (selection.kind === 'digit' && analysis.digits?.items?.[Number(selection.key)]) return selection;
+    if (selection.kind === 'digitPos') {
+      const m = /^([0-3]):([0-9])$/.exec(String(selection.key || ''));
+      if (m && analysis.digits?.items?.[Number(m[2])]) return selection;
+    }
     if (selection.kind === 'pair' && analysis.byPair?.[selection.key]) return selection;
     return null;
   }, [analysis, selection]);
@@ -1325,14 +1435,12 @@ export default function InsightsExplorer({
   const visibleRows = listItems.slice(0, rowLimit);
   const visibleRolls = filteredRolls.slice(0, rollLimit);
   const digitItems = analysis?.digits?.items || [];
-  const maxPosCount = Math.max(
-    1,
-    ...digitItems.flatMap(d => d.positionCounts),
+  const maxPosDev = Math.max(
+    0.015,
+    ...digitItems.flatMap(d => d.positionShares.map(s => Math.abs(s - 0.1))),
   );
-  const minPosCount = digitItems.length
-    ? Math.min(...digitItems.flatMap(d => d.positionCounts))
-    : 0;
-  const posSpan = Math.max(1, maxPosCount - minPosCount);
+  const expectedPerPos = analysis ? analysis.observations * 0.1 : 0;
+  const expectedPerPosLabel = Number.isInteger(expectedPerPos) ? String(expectedPerPos) : expectedPerPos.toFixed(1);
 
   const maxDigitDev = Math.max(
     0.015,
@@ -1369,6 +1477,7 @@ export default function InsightsExplorer({
         onSelectFamily={(fk) => selectItem({ kind: 'family', key: fk }, mobileSection)}
         onSelectRoll={(rk) => selectItem({ kind: 'rollAnchor', key: rk }, mobileSection)}
         onSelectDigit={(d) => selectItem({ kind: 'digit', key: d }, mobileSection)}
+        onSelectDigitPos={(pos, d) => selectItem({ kind: 'digitPos', key: `${pos}:${d}` }, mobileSection)}
         onSelectPair={(p) => selectItem({ kind: 'pair', key: p }, mobileSection)}
         onResetFocus={activeSelection ? resetFocus : null}
         onUseInPlanner={onUseInPlanner}
@@ -1624,6 +1733,10 @@ export default function InsightsExplorer({
           disabled={!mostDigits.length}
           aria-current={activeLens === 'digits' ? 'true' : undefined}
           onClick={() => {
+            if (linkedFocus?.digitPos) {
+              handleHeroCardClick('digits', { kind: 'digitPos', key: linkedFocus.focusKey });
+              return;
+            }
             const targetDigit = linkedFocus?.digit?.digit || highlightDigits[0] || mostDigits[0]?.digit;
             if (!targetDigit) return;
             handleHeroCardClick('digits', { kind: 'digit', key: targetDigit });
@@ -1636,35 +1749,41 @@ export default function InsightsExplorer({
         >
           <div className="flex items-center justify-between gap-1.5">
             <span className="text-xs text-slate-300 font-semibold">
-              {linkedFocus?.focusKind === 'digit'
-                ? `Digit ${linkedFocus.focusKey} (10% exp)`
-                : linkedFocus?.focusKind === 'pair'
-                  ? `Pair ${linkedFocus.focusKey} digits`
-                  : highlightDigits.length > 0
-                    ? `Digits ${highlightDigits.join(',')} (10% exp)`
-                    : 'Digit spread (10% exp)'}
+              {linkedFocus?.digitPos
+                ? `${POSITION_SHORT[linkedFocus.digitPos.pos]} digit ${linkedFocus.digitPos.digit} (10% exp)`
+                : linkedFocus?.focusKind === 'digit'
+                  ? `Digit ${linkedFocus.focusKey} (10% exp)`
+                  : linkedFocus?.focusKind === 'pair'
+                    ? `Pair ${linkedFocus.focusKey} digits`
+                    : highlightDigits.length > 0
+                      ? `Digits ${highlightDigits.join(',')} (10% exp)`
+                      : 'Digit spread (10% exp)'}
             </span>
             {activeLens === 'digits' && (
               <span className="text-xs font-semibold text-emerald-300">Viewing</span>
             )}
           </div>
           <div className="text-xl sm:text-2xl xl:text-3xl font-extrabold text-white mt-1 font-mono tracking-tight whitespace-nowrap">
-            {linkedFocus?.digit
-              ? pct(linkedFocus.digit.share, 1)
-              : focusedDigitMin !== null && focusedDigitMax !== null
-                ? (focusedDigitMin === focusedDigitMax ? pct(focusedDigitMin, 1) : `${pct(focusedDigitMin, 1)}–${pct(focusedDigitMax, 1)}`)
-                : '—'}
+            {linkedFocus?.digitPos
+              ? pct(linkedFocus.digitPos.share, 1)
+              : linkedFocus?.digit
+                ? pct(linkedFocus.digit.share, 1)
+                : focusedDigitMin !== null && focusedDigitMax !== null
+                  ? (focusedDigitMin === focusedDigitMax ? pct(focusedDigitMin, 1) : `${pct(focusedDigitMin, 1)}–${pct(focusedDigitMax, 1)}`)
+                  : '—'}
           </div>
           <div className="text-xs text-slate-300 mt-0.5 tabular-nums">
-            {linkedFocus?.digit
-              ? `${linkedFocus.digit.occurrences} / ${analysis.digitObservations} slots`
-              : highlightDigits.length > 0
-                ? ((activeLens === 'digits' || activeLens === 'all') && highlightDigits.length > 1
-                  ? 'Click a bar below to drill into 1 digit'
-                  : 'Highlighted on 0–9 baseline')
-                : mostDigits.length && leastDigits.length
-                  ? `High ${mostDigits.map(d => d.digit).join(',')} · Low ${leastDigits.map(d => d.digit).join(',')}`
-                  : 'No eligible draws'}
+            {linkedFocus?.digitPos
+              ? `${linkedFocus.digitPos.hits} / ${analysis.observations} in ${POSITION_SHORT[linkedFocus.digitPos.pos]} pos`
+              : linkedFocus?.digit
+                ? `${linkedFocus.digit.occurrences} / ${analysis.digitObservations} slots`
+                : highlightDigits.length > 0
+                  ? ((activeLens === 'digits' || activeLens === 'all') && highlightDigits.length > 1
+                    ? 'Click a bar below to drill into 1 digit'
+                    : 'Highlighted on 0–9 baseline')
+                  : mostDigits.length && leastDigits.length
+                    ? `High ${mostDigits.map(d => d.digit).join(',')} · Low ${leastDigits.map(d => d.digit).join(',')}`
+                    : 'No eligible draws'}
           </div>
           <DigitMiniSparkline digitItems={digitItems} highlightDigits={highlightDigits} />
         </button>
@@ -2309,10 +2428,14 @@ export default function InsightsExplorer({
                       How close are digits 0–9 to an even 10% split across positions?
                     </p>
                   </div>
-                  <div className="flex items-center gap-3 text-xs text-slate-300 shrink-0">
+                  <div className="flex items-center gap-3 text-xs text-slate-300 shrink-0 flex-wrap">
                     <span className="inline-flex items-center gap-1.5">
                       <span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ backgroundColor: COLOR_PRIMARY }} />
                       Above 10%
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2.5 h-2.5 rounded-sm inline-block bg-slate-600" />
+                      Near 10%
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       <span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ backgroundColor: COLOR_ACCENT }} />
@@ -2381,93 +2504,111 @@ export default function InsightsExplorer({
                   </div>
                 </div>
 
-                {/* 10x4 Positional Heatmap (digits 0-9 as rows, 1st-4th as columns) */}
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs tabular-nums border-separate border-spacing-1">
-                    <thead>
-                      <tr className="text-slate-300">
-                        <th scope="col" className="text-left font-semibold pr-2">Digit</th>
-                        {[0, 1, 2, 3].map(pos => (
-                          <th key={pos} scope="col" className="text-center font-semibold">
-                            {POSITION_SHORT[pos]}
-                          </th>
-                        ))}
-                        <th scope="col" className="text-right font-semibold pl-2">Total</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {digitItems.map(d => {
-                        const isSelected = activeSelection?.kind === 'digit' && activeSelection?.key === d.digit;
-                        const isHighlighted = highlightDigits.length > 0 && highlightDigitSet.has(d.digit);
-                        return (
-                          <tr key={d.digit}>
-                            <th scope="row" className="p-0 text-left font-mono">
-                              <button
-                                type="button"
-                                aria-pressed={isSelected}
-                                onClick={() => selectItem({ kind: 'digit', key: d.digit }, 'digits')}
-                                className={`w-full py-1.5 px-2 rounded font-bold text-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-                                  isSelected || isHighlighted ? 'bg-emerald-500/20 text-emerald-200' : 'text-white hover:bg-slate-800'
-                                }`}
-                              >
-                                {d.digit}
-                              </button>
+                {/* 10x4 Diverging Positional Heatmap (digits 0-9 as rows, 1st-4th as columns) */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap text-xs text-slate-300">
+                    <span className="font-semibold tabular-nums">
+                      Positional matrix (10.0% baseline = {expectedPerPosLabel} / pos)
+                    </span>
+                    <span className="text-slate-400">Click a digit row or cell to drill down</span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs tabular-nums border-separate border-spacing-1">
+                      <thead>
+                        <tr className="text-slate-300">
+                          <th scope="col" className="text-left font-semibold pr-2">Digit</th>
+                          {[0, 1, 2, 3].map(pos => (
+                            <th key={pos} scope="col" className="text-center font-semibold">
+                              {POSITION_SHORT[pos]}
                             </th>
-                            {[0, 1, 2, 3].map(pos => {
-                              const cnt = d.positionCounts[pos];
-                              const intensity = (cnt - minPosCount) / posSpan;
-                              const alpha = (0.12 + intensity * 0.48).toFixed(2);
-                              const isPosMatch = linkedFocus?.highlightPositions?.[pos] === d.digit;
-                              return (
-                                <td key={pos} className="p-0">
-                                  <button
-                                    type="button"
-                                    aria-pressed={isSelected}
-                                    aria-label={`${POSITION_LABELS[pos]} digit ${d.digit}: ${cnt} of ${analysis.observations}`}
-                                    onClick={() => selectItem({ kind: 'digit', key: d.digit }, 'digits')}
-                                    title={`${POSITION_LABELS[pos]} digit ${d.digit}: ${cnt} / ${analysis.observations}`}
-                                    className={`w-full py-1.5 rounded font-mono font-semibold text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-                                      isPosMatch
-                                        ? 'ring-2 ring-white'
-                                        : isSelected || isHighlighted
-                                          ? 'ring-1 ring-emerald-400'
-                                          : ''
-                                    }`}
-                                    style={{ backgroundColor: `rgba(4, 120, 87, ${alpha})` }}
-                                  >
-                                    {cnt}
-                                  </button>
-                                </td>
-                              );
-                            })}
-                            <td className="pl-2 text-right font-mono text-slate-200 whitespace-nowrap">
-                              {d.occurrences} <span className="text-slate-300">({pct(d.share, 1)})</span>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                    <tfoot>
-                      <tr className="text-slate-300">
-                        <th
-                          scope="row"
-                          title="Chi-square p-value across all eligible loaded draws"
-                          className="border-t border-slate-800 pt-2 pr-2 text-left font-semibold whitespace-nowrap"
-                        >
-                          All-draw p
-                        </th>
-                        {[0, 1, 2, 3].map(pos => {
-                          const chiRow = chi[pos];
+                          ))}
+                          <th scope="col" className="text-right font-semibold pl-2">Total</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {digitItems.map(d => {
+                          const isRowSelected = activeSelection?.kind === 'digit' && activeSelection?.key === d.digit;
+                          const isHighlighted = highlightDigits.length > 0 && highlightDigitSet.has(d.digit);
                           return (
-                            <td key={pos} className="border-t border-slate-800 pt-2 text-center font-mono text-slate-200 whitespace-nowrap">
-                              {chiRow?.p === null ? '—' : chiRow.p >= 0.001 ? chiRow.p.toFixed(2) : chiRow.p.toExponential(1)}
-                            </td>
+                            <tr key={d.digit}>
+                              <th scope="row" className="p-0 text-left font-mono">
+                                <button
+                                  type="button"
+                                  aria-pressed={isRowSelected}
+                                  onClick={() => selectItem({ kind: 'digit', key: d.digit }, 'digits')}
+                                  className={`w-full py-1.5 px-2 rounded font-bold text-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                                    isRowSelected || isHighlighted ? 'bg-emerald-500/20 text-emerald-200' : 'text-white hover:bg-slate-800'
+                                  }`}
+                                >
+                                  {d.digit}
+                                </button>
+                              </th>
+                              {[0, 1, 2, 3].map(pos => {
+                                const cnt = d.positionCounts[pos];
+                                const share = d.positionShares[pos];
+                                const dev = share - 0.1;
+                                const devPp = dev * 100;
+                                const strength = Math.min(1, Math.abs(dev) / maxPosDev);
+                                const alpha = (0.22 + strength * 0.63).toFixed(2);
+                                const cellBg = Math.abs(dev) <= 0.002
+                                  ? 'rgba(51, 65, 85, 0.45)'
+                                  : dev > 0
+                                    ? `rgba(4, 120, 87, ${alpha})`
+                                    : `rgba(185, 56, 21, ${alpha})`;
+                                const pattern = [0, 1, 2, 3].map(i => (i === pos ? d.digit : '_')).join('');
+                                const isCellSelected = activeSelection?.kind === 'digitPos' && activeSelection?.key === `${pos}:${d.digit}`;
+                                const isPosMatch = linkedFocus?.highlightPositions?.[pos] === d.digit;
+                                return (
+                                  <td key={pos} className="p-0">
+                                    <button
+                                      type="button"
+                                      aria-pressed={isCellSelected}
+                                      aria-label={`${POSITION_LABELS[pos]} digit ${d.digit}: ${cnt} of ${analysis.observations} (${pct(share, 1)}, ${devPp >= 0 ? '+' : ''}${devPp.toFixed(1)}pp vs 10%)`}
+                                      onClick={() => selectItem({ kind: 'digitPos', key: `${pos}:${d.digit}` }, 'digits')}
+                                      title={`${POSITION_LABELS[pos]} digit ${d.digit}: ${cnt} / ${analysis.observations} (${pct(share, 1)}, ${devPp >= 0 ? '+' : ''}${devPp.toFixed(1)}pp vs 10.0%) — click to inspect ${pattern}`}
+                                      className={`w-full py-1.5 rounded font-mono font-semibold text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                                        isCellSelected || isPosMatch
+                                          ? 'ring-2 ring-white'
+                                          : isRowSelected || isHighlighted
+                                            ? 'ring-1 ring-emerald-400'
+                                            : ''
+                                      }`}
+                                      style={{ backgroundColor: cellBg }}
+                                    >
+                                      {cnt}
+                                    </button>
+                                  </td>
+                                );
+                              })}
+                              <td className="pl-2 text-right font-mono text-slate-200 whitespace-nowrap">
+                                {d.occurrences} <span className="text-slate-300">({pct(d.share, 1)})</span>
+                              </td>
+                            </tr>
                           );
                         })}
-                        <td className="border-t border-slate-800 pt-2 pl-2" />
-                      </tr>
-                    </tfoot>
-                  </table>
+                      </tbody>
+                      <tfoot>
+                        <tr className="text-slate-300">
+                          <th
+                            scope="row"
+                            title="Chi-square p-value across all eligible loaded draws"
+                            className="border-t border-slate-800 pt-2 pr-2 text-left font-semibold whitespace-nowrap"
+                          >
+                            All-draw p
+                          </th>
+                          {[0, 1, 2, 3].map(pos => {
+                            const chiRow = chi[pos];
+                            return (
+                              <td key={pos} className="border-t border-slate-800 pt-2 text-center font-mono text-slate-200 whitespace-nowrap">
+                                {chiRow?.p === null ? '—' : chiRow.p >= 0.001 ? chiRow.p.toFixed(2) : chiRow.p.toExponential(1)}
+                              </td>
+                            );
+                          })}
+                          <td className="border-t border-slate-800 pt-2 pl-2" />
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
                 </div>
               </section>
             )}
@@ -2485,6 +2626,7 @@ export default function InsightsExplorer({
                 onSelectFamily={(fk) => selectItem({ kind: 'family', key: fk }, mobileSection)}
                 onSelectRoll={(rk) => selectItem({ kind: 'rollAnchor', key: rk }, mobileSection)}
                 onSelectDigit={(d) => selectItem({ kind: 'digit', key: d }, mobileSection)}
+                onSelectDigitPos={(pos, d) => selectItem({ kind: 'digitPos', key: `${pos}:${d}` }, mobileSection)}
                 onSelectPair={(p) => selectItem({ kind: 'pair', key: p }, mobileSection)}
                 onResetFocus={activeSelection ? resetFocus : null}
                 onUseInPlanner={onUseInPlanner}

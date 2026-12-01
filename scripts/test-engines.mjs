@@ -1119,7 +1119,10 @@ const linkRoll = deriveLinkedFocusSummary({ kind: 'rollAnchor', key: '001_' }, r
 const linkStruct = deriveLinkedFocusSummary({ kind: 'structure', key: '4-alike' }, hosted30);
 const linkPair = deriveLinkedFocusSummary({ kind: 'pair', key: '01' }, recSingle);
 const linkDigit = deriveLinkedFocusSummary({ kind: 'digit', key: '1' }, recSingle);
-check('deriveLinkedFocusSummary links overview and all 6 selection kinds with complete synthetic keys',
+const linkDigitPos = deriveLinkedFocusSummary({ kind: 'digitPos', key: '1:0' }, recSingle);
+const zeroPosAnalysis = analyzeDraws([mkDraw(8300, '01 Nov 2026', false, { all: Array(23).fill('1234') })]);
+const linkDigitPosZero = deriveLinkedFocusSummary({ kind: 'digitPos', key: '0:9' }, zeroPosAnalysis);
+check('deriveLinkedFocusSummary links overview and all 7 selection kinds with complete synthetic keys',
   linkOverview.isFocused === false && linkOverview.exact.number === hosted30.exactNumbers[0].number
   && linkExact.isFocused === true && linkExact.exact.hits === hosted30.byExact['0529'].hits
   && linkExact.family.familyKey === '0259' && linkExact.roll.rollKey === '052_'
@@ -1131,7 +1134,12 @@ check('deriveLinkedFocusSummary links overview and all 6 selection kinds with co
   && linkRoll.roll.hits === 4 && linkRoll.exact.number === '0012' && linkRoll.highlightPositions.slice(0, 3).join('') === '001'
   && linkStruct.structure.id === '4-alike' && linkStruct.matchingStructureId === '4-alike'
   && linkPair.pair.pair === '01' && linkPair.highlightDigits.join(',') === '0,1'
-  && linkDigit.digit.digit === '1' && linkDigit.matchingFamiliesSet.has('0012'));
+  && linkDigit.digit.digit === '1' && linkDigit.matchingFamiliesSet.has('0012')
+  && linkDigitPos.focusKind === 'digitPos' && linkDigitPos.digitPos.pattern === '_0__'
+  && linkDigitPos.digitPos.hits === recSingle.digits.items[0].positionCounts[1]
+  && linkDigitPos.highlightPositions[1] === '0' && linkDigitPos.highlightPositions[0] === null
+  && linkDigitPos.matchingNumbersSet.has('0012') && !linkDigitPos.matchingNumbersSet.has('0102')
+  && linkDigitPosZero.digitPos.hits === 0 && linkDigitPosZero.exact === null && linkDigitPosZero.matchingNumbersSet.size === 0);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {

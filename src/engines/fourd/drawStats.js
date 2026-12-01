@@ -964,6 +964,7 @@ export function deriveLinkedFocusSummary(selection, analysis) {
     roll: null,
     structure: topStructure,
     digit: null,
+    digitPos: null,
     pair: null,
     highlightDigits: [],
     highlightPositions: null,
@@ -1125,6 +1126,56 @@ export function deriveLinkedFocusSummary(selection, analysis) {
             .map(r => r.rollKey),
         ),
       });
+    }
+  }
+
+  if (selection.kind === 'digitPos') {
+    const m = /^([0-3]):([0-9])$/.exec(String(selection.key || ''));
+    if (m) {
+      const pos = Number(m[1]);
+      const d = m[2];
+      const digitRec = analysis.digits?.items?.[Number(d)];
+      if (digitRec) {
+        const pattern = [0, 1, 2, 3].map(i => (i === pos ? d : '_')).join('');
+        const posLabel = ['1st', '2nd', '3rd', '4th'][pos];
+        const hits = digitRec.positionCounts[pos];
+        const share = digitRec.positionShares[pos];
+        const expected = analysis.observations * 0.1;
+        const dev = share - 0.1;
+        const matchingExact = analysis.exactNumbers.filter(e => e.number[pos] === d);
+        const matchingNums = new Set(matchingExact.map(e => e.number));
+        const matchingFams = new Set(matchingExact.map(e => e.familyKey));
+        const matchingPrefixes = new Set(matchingExact.map(e => `${e.number.slice(0, 3)}_`));
+        const topMatch = matchingExact[0] || null;
+        const { exact, family, roll, structure } = topMatch
+          ? resolveSlots({ exactKey: topMatch.number })
+          : { exact: null, family: null, roll: null, structure: topStructure };
+        return makeFocus({
+          focusKind: 'digitPos',
+          focusKey: `${pos}:${d}`,
+          focusLabel: `${posLabel} digit ${d} (${pattern})`,
+          exact,
+          family,
+          roll,
+          structure,
+          digit: digitRec,
+          digitPos: {
+            pos,
+            digit: d,
+            pattern,
+            hits,
+            share,
+            expected,
+            dev,
+            matchingNumbers: matchingExact,
+          },
+          highlightDigits: [d],
+          highlightPositions: [0, 1, 2, 3].map(i => (i === pos ? d : null)),
+          matchingNumbersSet: matchingNums,
+          matchingFamiliesSet: matchingFams,
+          matchingPrefixesSet: matchingPrefixes,
+        });
+      }
     }
   }
 
