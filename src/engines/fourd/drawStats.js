@@ -974,6 +974,17 @@ export function deriveLinkedFocusSummary(selection, analysis) {
     ...overrides,
   });
 
+  const resolveSlots = ({ exactKey = null, familyKey = null, rollKey = null, structureId = null } = {}) => {
+    const exact = exactKey ? (analysis.byExact?.[exactKey] || emptyExactRecord(exactKey)) : null;
+    const fk = familyKey || exact?.familyKey || null;
+    const family = fk ? (analysis.byFamily?.[fk] || emptyFamilyRecord(fk)) : null;
+    const rk = rollKey || (exactKey ? `${exactKey.slice(0, 3)}_` : null);
+    const roll = rk ? (analysis.byRollAnchor?.[rk] || emptyRollRecord(rk, analysis.observations)) : null;
+    const sid = structureId || exact?.structure || family?.structure || null;
+    const structure = (sid && analysis.structures.find(s => s.id === sid)) || topStructure;
+    return { exact, family, roll, structure };
+  };
+
   if (!selection) {
     return makeFocus({
       isFocused: false,
@@ -986,12 +997,7 @@ export function deriveLinkedFocusSummary(selection, analysis) {
 
   if (selection.kind === 'exact' && isValidFourDigit(selection.key)) {
     const num = selection.key;
-    const exact = analysis.byExact?.[num] || emptyExactRecord(num);
-    const fk = exact.familyKey;
-    const family = analysis.byFamily?.[fk] || emptyFamilyRecord(fk);
-    const rollKey = `${num.slice(0, 3)}_`;
-    const roll = analysis.byRollAnchor?.[rollKey] || emptyRollRecord(rollKey, analysis.observations);
-    const structure = analysis.structures.find(s => s.id === exact.structure) || topStructure;
+    const { exact, family, roll, structure } = resolveSlots({ exactKey: num });
     return makeFocus({
       focusKind: 'exact',
       focusKey: num,
@@ -1003,25 +1009,28 @@ export function deriveLinkedFocusSummary(selection, analysis) {
       highlightDigits: [...new Set(num.split(''))],
       highlightPositions: num.split(''),
       matchingNumbersSet: new Set([num, ...family.observedArrangements.map(a => a.number)]),
-      matchingFamiliesSet: new Set([fk]),
-      matchingPrefixesSet: new Set([rollKey, ...family.observedArrangements.map(a => `${a.number.slice(0, 3)}_`)]),
+      matchingFamiliesSet: new Set([family.familyKey]),
+      matchingPrefixesSet: new Set([roll.rollKey, ...family.observedArrangements.map(a => `${a.number.slice(0, 3)}_`)]),
       matchingStructureId: exact.structure,
     });
   }
 
   if (selection.kind === 'family' && analysis.byFamily?.[selection.key]) {
-    const family = analysis.byFamily[selection.key];
-    const topArrNum = family.observedArrangements[0]?.number || family.familyKey;
-    const exact = analysis.byExact?.[topArrNum] || emptyExactRecord(topArrNum);
+    const fam = analysis.byFamily[selection.key];
+    const topArrNum = fam.observedArrangements[0]?.number || fam.familyKey;
     const prefixCounts = new Map();
-    for (const arr of family.observedArrangements) {
+    for (const arr of fam.observedArrangements) {
       const rk = `${arr.number.slice(0, 3)}_`;
       prefixCounts.set(rk, (prefixCounts.get(rk) || 0) + arr.hits);
     }
     const bestRollKey = [...prefixCounts.entries()]
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] || `${topArrNum.slice(0, 3)}_`;
-    const roll = analysis.byRollAnchor?.[bestRollKey] || emptyRollRecord(bestRollKey, analysis.observations);
-    const structure = analysis.structures.find(s => s.id === family.structure) || topStructure;
+    const { exact, family, roll, structure } = resolveSlots({
+      exactKey: topArrNum,
+      familyKey: fam.familyKey,
+      rollKey: bestRollKey,
+      structureId: fam.structure,
+    });
     return makeFocus({
       focusKind: 'family',
       focusKey: family.familyKey,
@@ -1040,14 +1049,15 @@ export function deriveLinkedFocusSummary(selection, analysis) {
 
   if (selection.kind === 'rollAnchor' && /^\d{3}_$/.test(String(selection.key))) {
     const rollKey = selection.key;
-    const roll = analysis.byRollAnchor?.[rollKey] || emptyRollRecord(rollKey, analysis.observations);
-    const topMatchNum = roll.matchingNumbers[0]?.number || `${roll.prefix}0`;
-    const exact = analysis.byExact?.[topMatchNum] || emptyExactRecord(topMatchNum);
-    const famKeys = new Set(roll.matchingNumbers.map(m => familyKeyOf(m.number)));
-    const family = analysis.families.find(f => famKeys.has(f.familyKey))
-      || analysis.byFamily?.[exact.familyKey]
-      || emptyFamilyRecord(exact.familyKey);
-    const structure = analysis.structures.find(s => s.id === family.structure) || topStructure;
+    const existingRoll = analysis.byRollAnchor?.[rollKey] || emptyRollRecord(rollKey, analysis.observations);
+    const topMatchNum = existingRoll.matchingNumbers[0]?.number || `${existingRoll.prefix}0`;
+    const famKeys = new Set(existingRoll.matchingNumbers.map(m => familyKeyOf(m.number)));
+    const matchedFamily = analysis.families.find(f => famKeys.has(f.familyKey));
+    const { exact, family, roll, structure } = resolveSlots({
+      exactKey: topMatchNum,
+      familyKey: matchedFamily?.familyKey || familyKeyOf(topMatchNum),
+      rollKey,
+    });
     return makeFocus({
       focusKind: 'rollAnchor',
       focusKey: rollKey,

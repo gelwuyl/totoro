@@ -1125,7 +1125,8 @@ check('deriveLinkedFocusSummary links overview and all 6 selection kinds with co
   && linkExact.family.familyKey === '0259' && linkExact.roll.rollKey === '052_'
   && linkExact.highlightPositions.join('') === '0529'
   && linkZero.exact.hits === 0 && linkZero.exact.lastSeenDrawNo === null && linkZero.exact.lastSeenDate === null
-  && Array.isArray(linkZero.exact.evidence) && linkZero.family.familyKey === '9999' && linkZero.roll.rollKey === '999_'
+  && Array.isArray(linkZero.exact.evidence) && linkZero.family.familyKey === '9999' && linkZero.family.lastSeenDrawNo === null
+  && linkZero.roll.rollKey === '999_' && linkZero.roll.lastSeenDrawNo === null
   && linkFamily.family.hits === 3 && linkFamily.exact.number === '0012' && linkFamily.roll.rollKey === '001_'
   && linkRoll.roll.hits === 4 && linkRoll.exact.number === '0012' && linkRoll.highlightPositions.slice(0, 3).join('') === '001'
   && linkStruct.structure.id === '4-alike' && linkStruct.matchingStructureId === '4-alike'

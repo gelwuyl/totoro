@@ -22,7 +22,7 @@ All historical views remain strictly descriptive: draws are independent, fixed e
 
 ### Shared Validation & Analysis Seam
 
-Extend the existing pure draw-statistics module with one shared validation rule and two pure analysis interfaces, keeping existing exports backward-compatible and leaving payout, stake, budget, and replay engines untouched:
+Extend the existing pure draw-statistics module with one shared validation rule and three pure analysis interfaces, keeping existing exports backward-compatible and leaving payout, stake, budget, and replay engines untouched:
 
 ```js
 // Minimum draw-record contract enforced before hosted merge and inside analysis
@@ -81,6 +81,14 @@ numberContextFromAnalysis(number, analysis) -> {
   digits,                   // unique digits in number with window counts & shares
   pairs,                    // unique unordered pairs in number with window presence counts
   betTradeoffs,             // rule-based coverage/cost/payout tradeoffs (Ordinary, System, iBet, Roll)
+}
+
+// Synchronized 4-card + cross-filter focus summary derived from active selection
+deriveLinkedFocusSummary(selection, analysis) -> {
+  isFocused, focusKind, focusKey, focusLabel,
+  exact, family, roll, structure, digit, pair,
+  highlightDigits, highlightPositions,
+  matchingNumbersSet, matchingFamiliesSet, matchingPrefixesSet, matchingStructureId,
 }
 ```
 

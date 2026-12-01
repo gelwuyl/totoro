@@ -1311,7 +1311,7 @@ export default function InsightsExplorer({
       selectItem(fallbackSelection, cardLens === 'recurrence' ? 'combos' : cardLens, cardLens);
       return;
     }
-    if (activeLens !== 'all' && activeLens !== cardLens) {
+    if (activeLens !== cardLens) {
       switchLens(cardLens);
       return;
     }
@@ -1658,7 +1658,7 @@ export default function InsightsExplorer({
             {linkedFocus?.digit
               ? `${linkedFocus.digit.occurrences} / ${analysis.digitObservations} slots`
               : highlightDigits.length > 0
-                ? (activeLens === 'digits' && highlightDigits.length > 1
+                ? ((activeLens === 'digits' || activeLens === 'all') && highlightDigits.length > 1
                   ? 'Click a bar below to drill into 1 digit'
                   : 'Highlighted on 0–9 baseline')
                 : mostDigits.length && leastDigits.length
@@ -1690,18 +1690,24 @@ export default function InsightsExplorer({
                 </span>
                 {linkedFocus?.isFocused && (
                   <>
-                    <button
-                      type="button"
-                      aria-pressed={filterToFocus}
-                      onClick={() => { setFilterToFocus(v => !v); setRowLimit(8); setRollLimit(8); }}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-                        filterToFocus
-                          ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
-                          : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white'
-                      }`}
-                    >
-                      {filterToFocus ? 'Filtered to focus' : 'Filter to focus'}
-                    </button>
+                    {(activeLens === 'recurrence' || activeLens === 'roll' || activeLens === 'all') ? (
+                      <button
+                        type="button"
+                        aria-pressed={filterToFocus}
+                        onClick={() => { setFilterToFocus(v => !v); setRowLimit(8); setRollLimit(8); }}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                          filterToFocus
+                            ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
+                            : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white'
+                        }`}
+                      >
+                        {filterToFocus ? 'Filtered lists' : 'Filter lists to focus'}
+                      </button>
+                    ) : (
+                      <span className="px-2.5 py-1 rounded-lg text-xs font-medium border border-emerald-500/30 bg-emerald-500/10 text-emerald-200">
+                        Highlighting focus
+                      </span>
+                    )}
                     <button
                       type="button"
                       onClick={resetFocus}
@@ -1720,7 +1726,7 @@ export default function InsightsExplorer({
                     <button
                       key={lens.id}
                       type="button"
-                      aria-pressed={active}
+                      aria-current={active ? 'true' : undefined}
                       onClick={() => switchLens(lens.id)}
                       className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                         active
