@@ -12,7 +12,7 @@ import {
 } from '../src/engines/fourd/betMath.js';
 import {
   chiSquareByPosition, chiSquareUpperTail, numberInsights, digitFrequencies,
-  validateDrawRecord, analyzeDraws, numberContextFromAnalysis, pairsOfNumber,
+  validateDrawRecord, shouldAcceptHostedArchive, analyzeDraws, numberContextFromAnalysis, pairsOfNumber,
 } from '../src/engines/fourd/drawStats.js';
 import fs from 'node:fs';
 import { plan, MODES } from '../src/engines/fourd/budgetPlanner.js';
@@ -1095,6 +1095,20 @@ check('4D Roll anchor 001_ aggregates 4 hits across 2 draws and 3 distinct endin
   && rollFixture.byRollAnchor['001_'].drawCount === 2
   && rollFixture.byRollAnchor['001_'].distinctEndingsSeen === 3
   && rollFixture.byRollAnchor['001_'].observedEndings.join(',') === '2,5,9');
+
+const ctx1234 = numberContextFromAnalysis('1234', recSingle);
+check('betTradeoffsFor exposes 4-row shape with bigFirst/smallFirst/shortNote and Rule 2.5 nulls',
+  ctx1234.betTradeoffs.ordinary.bigFirst === 2000 && ctx1234.betTradeoffs.ordinary.smallFirst === 3000
+  && ctx1234.betTradeoffs.system.costPerDollar === 24 && ctx1234.betTradeoffs.ibet.bigFirst === 83
+  && ctx1234.betTradeoffs.ibet.smallFirst === 125 && typeof ctx1234.betTradeoffs.ibet.shortNote === 'string'
+  && ctx1234.betTradeoffs.roll.costPerDollar === 10
+  && ctxZero.betTradeoffs.system.bigFirst === null && ctxZero.betTradeoffs.ibet.smallFirst === null);
+
+const baseline10 = Array.from({ length: 10 }, (_, i) => mkDraw(8200 + i, '01 Nov 2026', false));
+check('shouldAcceptHostedArchive accepts >=80% payloads and rejects empty or truncated payloads',
+  shouldAcceptHostedArchive(baseline10.slice(0, 8), baseline10).ok === true
+  && shouldAcceptHostedArchive(baseline10.slice(0, 7), baseline10).reason === 'truncated'
+  && shouldAcceptHostedArchive([], baseline10).reason === 'empty');
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {

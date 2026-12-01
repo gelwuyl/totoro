@@ -140,6 +140,17 @@ export function validateDrawRecord(draw) {
   };
 }
 
+export function shouldAcceptHostedArchive(validDraws, prevBase) {
+  const prevLen = Array.isArray(prevBase) ? prevBase.length : 0;
+  if (!Array.isArray(validDraws) || validDraws.length === 0) {
+    return { ok: false, reason: 'empty', prevLen, nextLen: 0 };
+  }
+  if (prevLen > 0 && validDraws.length < Math.floor(prevLen * 0.8)) {
+    return { ok: false, reason: 'truncated', prevLen, nextLen: validDraws.length };
+  }
+  return { ok: true, prevLen, nextLen: validDraws.length };
+}
+
 function hasValidPrizeShape(draw) {
   return validatePrizeArrays(draw) === null;
 }
@@ -767,30 +778,38 @@ export function betTradeoffsFor(number) {
       offered: true,
       costPerDollar: 1,
       coveredCount: 1,
-      summary: `Exact ${number} only ($1/draw) · Big 1st $${ORDINARY_PRIZES.big.first} (23 prizes) · Small 1st $${ORDINARY_PRIZES.small.first} (top 3).`,
+      bigFirst: ORDINARY_PRIZES.big.first,
+      smallFirst: ORDINARY_PRIZES.small.first,
+      shortNote: `Exact ${number} only (23 Big / 3 Small prizes)`,
     },
     system: {
       offered: perms > 1,
       costPerDollar: perms > 1 ? perms : null,
       coveredCount: perms,
-      summary: perms === 1
-        ? `Not offered on ${number} (Rule 2.5 — 1 arrangement).`
-        : `All ${perms} arrangements at Ordinary prizes ($${perms}/draw per $1 stake) · same 65.9¢/58.0¢ EV per $1.`,
+      bigFirst: perms > 1 ? ORDINARY_PRIZES.big.first : null,
+      smallFirst: perms > 1 ? ORDINARY_PRIZES.small.first : null,
+      shortNote: perms === 1
+        ? 'Not offered (Rule 2.5 — 1 arrangement)'
+        : `${perms}× stake, Ordinary prizes`,
     },
     ibet: {
       offered: group !== null,
       costPerDollar: group !== null ? 1 : null,
       coveredCount: perms,
-      summary: group === null
-        ? `Not offered on ${number} (Rule 2.5 — 1 arrangement).`
-        : `All ${perms} arrangements ($1/draw) · ${group}-perm table (Big 1st $${ibetTable.big.first}, Small 1st $${ibetTable.small.first}) · lower variance per $1 than Ordinary.`,
+      bigFirst: ibetTable ? ibetTable.big.first : null,
+      smallFirst: ibetTable ? ibetTable.small.first : null,
+      shortNote: group === null
+        ? 'Not offered (Rule 2.5 — 1 arrangement)'
+        : `${group}-perm table · lower variance per $1 than Ordinary`,
     },
     roll: {
       offered: true,
       costPerDollar: 10,
       coveredCount: 10,
       rollPattern: `${rollPrefix}_`,
-      summary: `10 numbers (${rollPrefix}0–${rollPrefix}9, 4th digit rolls) at $10/draw per $1 stake · Ordinary prizes, fixed-position coverage.`,
+      bigFirst: ORDINARY_PRIZES.big.first,
+      smallFirst: ORDINARY_PRIZES.small.first,
+      shortNote: `4th digit rolls (${rollPrefix}0–${rollPrefix}9)`,
     },
   };
 }

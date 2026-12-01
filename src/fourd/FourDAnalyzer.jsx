@@ -9,8 +9,14 @@ import {
   createBetGrid, toggleBetType, setBetStake, selectedLegsFromGrid,
   rebalanceBetGrid, applyAddIbet, serializeBetGrid, draftForValue, offerForSlip,
 } from '../engines/fourd/slip.js';
-import { validateDrawRecord, analyzeDraws, numberContextFromAnalysis, pct } from '../engines/fourd/drawStats.js';
-import InsightsExplorer from './InsightsExplorer.jsx';
+import {
+  validateDrawRecord,
+  shouldAcceptHostedArchive,
+  analyzeDraws,
+  numberContextFromAnalysis,
+  pct,
+} from '../engines/fourd/drawStats.js';
+import InsightsExplorer, { BetTradeoffTable } from './InsightsExplorer.jsx';
 
 // 4D analyzer — full UI over the verified engines. Every displayed number is
 // read straight out of an engine function (the quality bar: UI matches engines
@@ -330,22 +336,7 @@ function PlannerNumberContext({ number, missingDigits, analysis, insightsWindow 
 
               <div className="space-y-1.5 border-t border-slate-800 pt-2">
                 <div className="font-semibold text-white">Bet-type tradeoffs</div>
-                {[
-                  ['Ordinary', ctx.betTradeoffs.ordinary],
-                  ['System Entry', ctx.betTradeoffs.system],
-                  ['iBet', ctx.betTradeoffs.ibet],
-                  ['4D Roll', ctx.betTradeoffs.roll],
-                ].map(([label, info]) => (
-                  <div key={label} className="text-xs text-slate-300 leading-relaxed">
-                    <div className="flex items-center justify-between gap-2">
-                      <strong className="text-white">{label}</strong>
-                      <span className={`font-mono font-semibold ${info.offered ? 'text-emerald-300' : 'text-amber-300'}`}>
-                        {info.offered ? `$${info.costPerDollar}/draw · ${info.coveredCount} num${info.coveredCount === 1 ? '' : 's'}` : 'Not offered (Rule 2.5)'}
-                      </span>
-                    </div>
-                    <div>{info.summary}</div>
-                  </div>
-                ))}
+                <BetTradeoffTable tradeoffs={ctx.betTradeoffs} />
               </div>
             </div>
           </details>
@@ -1030,6 +1021,17 @@ export default function FourDAnalyzer() {
     }
 
     const prevBase = hostedRef.current ?? FOURD_SEED_DRAWS;
+    const sizeCheck = shouldAcceptHostedArchive(valid, prevBase);
+    if (!sizeCheck.ok) {
+      if (explicit || sizeCheck.reason === 'truncated') {
+        setRefreshState({
+          status: 'error',
+          lastCheckedAt: formatCheckTime(),
+          message: `Hosted archive returned fewer draws (${valid.length} vs ${prevBase.length}) — kept existing archive.`,
+        });
+      }
+      return;
+    }
     const prevByNo = new Map(prevBase.map(d => [d.drawNo, d]));
     const prevMax = Math.max(0, ...prevByNo.keys());
     const nextMax = Math.max(0, ...valid.map(d => d.drawNo));
