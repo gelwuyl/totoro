@@ -767,30 +767,30 @@ export function betTradeoffsFor(number) {
       offered: true,
       costPerDollar: 1,
       coveredCount: 1,
-      summary: `Covers exact ${number} only ($1/draw). Big pays $${ORDINARY_PRIZES.big.first} for 1st across 23 prize places; Small pays $${ORDINARY_PRIZES.small.first} for 1st across top 3.`,
+      summary: `Exact ${number} only ($1/draw) · Big 1st $${ORDINARY_PRIZES.big.first} (23 prizes) · Small 1st $${ORDINARY_PRIZES.small.first} (top 3).`,
     },
     system: {
       offered: perms > 1,
       costPerDollar: perms > 1 ? perms : null,
       coveredCount: perms,
       summary: perms === 1
-        ? `Not offered on ${number} (Rule 2.5 — only 1 arrangement).`
-        : `Covers all ${perms} arrangements at Ordinary prizes ($${perms}/draw per $1 stake). Same 65.9¢ Big / 58.0¢ Small expected return per $1, with ${perms}× stake and coverage.`,
+        ? `Not offered on ${number} (Rule 2.5 — 1 arrangement).`
+        : `All ${perms} arrangements at Ordinary prizes ($${perms}/draw per $1 stake) · same 65.9¢/58.0¢ EV per $1.`,
     },
     ibet: {
       offered: group !== null,
       costPerDollar: group !== null ? 1 : null,
       coveredCount: perms,
       summary: group === null
-        ? `Not offered on ${number} (Rule 2.5 — only 1 arrangement).`
-        : `Covers all ${perms} arrangements for $1/draw using the ${group}-perm table (Big 1st $${ibetTable.big.first}, Small 1st $${ibetTable.small.first}). Lower variance per $1 than Ordinary.`,
+        ? `Not offered on ${number} (Rule 2.5 — 1 arrangement).`
+        : `All ${perms} arrangements ($1/draw) · ${group}-perm table (Big 1st $${ibetTable.big.first}, Small 1st $${ibetTable.small.first}) · lower variance per $1 than Ordinary.`,
     },
     roll: {
       offered: true,
       costPerDollar: 10,
       coveredCount: 10,
       rollPattern: `${rollPrefix}_`,
-      summary: `Covers 10 numbers (${rollPrefix}0–${rollPrefix}9, varying the 4th digit) at $10/draw per $1 stake, paying Ordinary prizes. Fixed-position coverage — not a permutation family.`,
+      summary: `10 numbers (${rollPrefix}0–${rollPrefix}9, 4th digit rolls) at $10/draw per $1 stake · Ordinary prizes, fixed-position coverage.`,
     },
   };
 }

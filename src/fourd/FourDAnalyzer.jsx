@@ -228,49 +228,49 @@ function PlannerNumberContext({ number, missingDigits, analysis, insightsWindow 
       <div>
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <h2 className="text-base font-bold text-white">Number context</h2>
-          <span className="text-[11px] text-slate-300 bg-slate-950 border border-slate-700 rounded-full px-2.5 py-0.5 font-semibold">
+          <span className="text-xs text-slate-200 bg-slate-950 border border-slate-700 rounded-full px-2.5 py-0.5 font-semibold">
             {windowLabel}
           </span>
         </div>
-        <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-          How has this number (and its permutation family) appeared in recent eligible draws, and what does each bet type cover?
+        <p className="text-xs text-slate-300 mt-1">
+          How often did this number &amp; family open recently, and what does each bet cover?
         </p>
       </div>
 
       {missingDigits > 0 ? (
-        <p className="text-xs text-slate-400 leading-relaxed">
+        <p className="text-xs text-slate-300 leading-relaxed">
           Enter all 4 digits to inspect historical context for your number (partial pricing above uses{' '}
-          <span className="font-mono font-bold text-slate-200">{number}</span>).
+          <span className="font-mono font-bold text-white">{number}</span>).
         </p>
       ) : !ctx || analysis.drawsAnalyzed === 0 ? (
-        <p className="text-xs text-slate-400 leading-relaxed">
-          No eligible non-Sweep draws are loaded to evaluate <span className="font-mono font-bold text-slate-200">{number}</span>.
+        <p className="text-xs text-slate-300 leading-relaxed">
+          No eligible non-Sweep draws are loaded to evaluate <span className="font-mono font-bold text-white">{number}</span>.
         </p>
       ) : (
         <>
-          <div className="text-xs text-slate-300">
-            <span className="font-semibold text-white">{ctx.structure.label}</span> · {ctx.permCount} arrangement{ctx.permCount === 1 ? '' : 's'} · family{' '}
-            <span className="font-mono font-bold text-slate-100">{ctx.familyKey}</span>
+          <div className="text-xs text-slate-200">
+            <span className="font-bold text-white">{ctx.structure.label}</span> · {ctx.permCount} arrangement{ctx.permCount === 1 ? '' : 's'} · family{' '}
+            <span className="font-mono font-bold text-white">{ctx.familyKey}</span>
           </div>
 
           <div className="grid grid-cols-2 gap-2 tabular-nums">
-            <div className="bg-slate-950/60 border border-slate-800 rounded-xl px-3 py-2">
-              <div className="text-[11px] text-slate-400">Exact {ctx.number}</div>
-              <div className="text-base font-extrabold text-slate-100 font-mono mt-0.5">
+            <div className="bg-slate-950/60 border border-slate-800 rounded-xl px-3 py-2.5">
+              <div className="text-xs font-medium text-slate-300">Exact {ctx.number}</div>
+              <div className="text-lg font-extrabold text-emerald-300 font-mono mt-0.5">
                 {ctx.exactHits} / {ctx.observations}
               </div>
-              <div className="text-[11px] text-slate-400 mt-0.5">
+              <div className="text-xs text-slate-300 mt-0.5">
                 {ctx.exactHits === 0
                   ? 'Not observed in this window'
                   : `${ctx.exactDrawCount} draw${ctx.exactDrawCount === 1 ? '' : 's'} · last #${ctx.lastSeenDrawNo}`}
               </div>
             </div>
-            <div className="bg-slate-950/60 border border-slate-800 rounded-xl px-3 py-2">
-              <div className="text-[11px] text-slate-400">Family {ctx.familyKey}</div>
-              <div className="text-base font-extrabold text-slate-100 font-mono mt-0.5">
+            <div className="bg-slate-950/60 border border-slate-800 rounded-xl px-3 py-2.5">
+              <div className="text-xs font-medium text-slate-300">Family {ctx.familyKey}</div>
+              <div className="text-lg font-extrabold text-emerald-300 font-mono mt-0.5">
                 {ctx.familyHits} / {ctx.observations}
               </div>
-              <div className="text-[11px] text-slate-400 mt-0.5">
+              <div className="text-xs text-slate-300 mt-0.5">
                 {ctx.familyDrawCount} draw{ctx.familyDrawCount === 1 ? '' : 's'} · {ctx.observedArrangements.length}/{ctx.permCount} seen
               </div>
             </div>
@@ -283,18 +283,18 @@ function PlannerNumberContext({ number, missingDigits, analysis, insightsWindow 
             <div className="mt-3 space-y-3 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 tabular-nums">
                 <div className="space-y-1">
-                  <div className="font-semibold text-slate-200">Digits in {ctx.number}</div>
+                  <div className="font-semibold text-white">Digits in {ctx.number}</div>
                   {ctx.digits.map(d => (
-                    <div key={d.digit} className="flex justify-between text-slate-300">
+                    <div key={d.digit} className="flex justify-between text-slate-200">
                       <span className="font-mono font-bold text-white">Digit {d.digit}</span>
                       <span className="font-mono">{d.occurrences} ({pct(d.share, 1)})</span>
                     </div>
                   ))}
                 </div>
                 <div className="space-y-1">
-                  <div className="font-semibold text-slate-200">Pairs in {ctx.number}</div>
+                  <div className="font-semibold text-white">Pairs in {ctx.number}</div>
                   {ctx.pairs.map(p => (
-                    <div key={p.pair} className="flex justify-between text-slate-300">
+                    <div key={p.pair} className="flex justify-between text-slate-200">
                       <span className="font-mono font-bold text-white">{p.pair}</span>
                       <span className="font-mono">{p.hits} / {ctx.observations} ({pct(p.rate, 1)})</span>
                     </div>
@@ -304,11 +304,11 @@ function PlannerNumberContext({ number, missingDigits, analysis, insightsWindow 
 
               {ctx.observedArrangements.length > 0 && (
                 <div className="space-y-1 border-t border-slate-800 pt-2">
-                  <div className="font-semibold text-slate-200">Observed arrangements in family {ctx.familyKey}</div>
+                  <div className="font-semibold text-white">Observed arrangements in family {ctx.familyKey}</div>
                   <div className="flex flex-wrap gap-1.5">
                     {ctx.observedArrangements.map(a => (
-                      <span key={a.number} className="font-mono text-[11px] bg-slate-900 border border-slate-700 text-slate-200 px-2 py-0.5 rounded">
-                        {a.number} ({a.hits}×)
+                      <span key={a.number} className="font-mono text-xs font-semibold bg-slate-900 border border-slate-700 text-slate-100 px-2 py-0.5 rounded">
+                        {a.number} <span className="text-emerald-300">({a.hits}×)</span>
                       </span>
                     ))}
                   </div>
@@ -317,10 +317,10 @@ function PlannerNumberContext({ number, missingDigits, analysis, insightsWindow 
 
               {ctx.exactDraws.length > 0 && (
                 <div className="space-y-1 border-t border-slate-800 pt-2">
-                  <div className="font-semibold text-slate-200">Dated exact hits</div>
+                  <div className="font-semibold text-white">Dated exact hits</div>
                   <div className="flex flex-wrap gap-1.5">
                     {ctx.exactDraws.map(d => (
-                      <span key={d.drawNo} className="font-mono text-[11px] bg-slate-900 border border-slate-700 text-slate-200 px-2 py-0.5 rounded">
+                      <span key={d.drawNo} className="font-mono text-xs font-semibold bg-slate-900 border border-slate-700 text-slate-100 px-2 py-0.5 rounded">
                         #{d.drawNo} ({d.items.map(i => i.tierLabel).join(', ')})
                       </span>
                     ))}
@@ -328,23 +328,29 @@ function PlannerNumberContext({ number, missingDigits, analysis, insightsWindow 
                 </div>
               )}
 
-              <div className="space-y-1 border-t border-slate-800 pt-2">
-                <div className="font-semibold text-slate-200">Bet-type tradeoffs</div>
+              <div className="space-y-1.5 border-t border-slate-800 pt-2">
+                <div className="font-semibold text-white">Bet-type tradeoffs</div>
                 {[
                   ['Ordinary', ctx.betTradeoffs.ordinary],
                   ['System Entry', ctx.betTradeoffs.system],
                   ['iBet', ctx.betTradeoffs.ibet],
                   ['4D Roll', ctx.betTradeoffs.roll],
                 ].map(([label, info]) => (
-                  <div key={label} className="text-[11px] text-slate-400 leading-relaxed">
-                    <strong className="text-slate-200">{label}:</strong> {info.summary}
+                  <div key={label} className="text-xs text-slate-300 leading-relaxed">
+                    <div className="flex items-center justify-between gap-2">
+                      <strong className="text-white">{label}</strong>
+                      <span className={`font-mono font-semibold ${info.offered ? 'text-emerald-300' : 'text-amber-300'}`}>
+                        {info.offered ? `$${info.costPerDollar}/draw · ${info.coveredCount} num${info.coveredCount === 1 ? '' : 's'}` : 'Not offered (Rule 2.5)'}
+                      </span>
+                    </div>
+                    <div>{info.summary}</div>
                   </div>
                 ))}
               </div>
             </div>
           </details>
 
-          <p className="text-[11px] text-slate-400 leading-relaxed">
+          <p className="text-xs text-slate-300 leading-relaxed">
             Descriptive context only — never changes your bets, stakes, or next-draw odds.
           </p>
         </>
