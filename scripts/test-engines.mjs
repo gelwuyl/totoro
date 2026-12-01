@@ -12,7 +12,10 @@ import {
 } from '../src/engines/fourd/betMath.js';
 import {
   chiSquareByPosition, chiSquareUpperTail, numberInsights, digitFrequencies,
+  validateDrawRecord, shouldAcceptHostedArchive, analyzeDraws, numberContextFromAnalysis,
+  deriveLinkedFocusSummary, pairsOfNumber,
 } from '../src/engines/fourd/drawStats.js';
+import fs from 'node:fs';
 import { plan, MODES } from '../src/engines/fourd/budgetPlanner.js';
 import { replay } from '../src/engines/fourd/testBench.js';
 import {
@@ -962,6 +965,181 @@ check('non-walk-forward battery rejected', !validateReport(badReport).ok
   && validateReport(badReport).errors.some(e => e.includes('walk-forward')));
 const noBaseline = { ...goodReport, battery: [{ ...goodReport.battery[0], baseline: 'magic' }] };
 check('non-uniform baseline rejected', !validateReport(noBaseline).ok);
+
+console.log('\n== drawStats v2 — validation, analyzeDraws & numberContext ==');
+const mkDraw = (drawNo, date, isSweepDay, overrides = {}) => {
+  const base = [
+    '1234', '2345', '3456',
+    '4567', '5678', '6789', '7890', '8901', '9012', '0123', '1357', '2468', '3579',
+    '4680', '5791', '6802', '7913', '8024', '9135', '0246', '1470', '2581', '3692',
+  ];
+  const nums = base.slice();
+  if (overrides.all) overrides.all.forEach((v, i) => { nums[i] = v; });
+  if (overrides['1st']) nums[0] = overrides['1st'];
+  if (overrides['2nd']) nums[1] = overrides['2nd'];
+  if (overrides['3rd']) nums[2] = overrides['3rd'];
+  if (overrides.s1) nums[3] = overrides.s1;
+  if (overrides.s2) nums[4] = overrides.s2;
+  return {
+    drawNo, date, isSweepDay,
+    '1st': nums[0], '2nd': nums[1], '3rd': nums[2],
+    starter: nums.slice(3, 13),
+    consolation: nums.slice(13, 23),
+  };
+};
+
+check('validateDrawRecord accepts all seed draws (including Sweep 5518)',
+  FOURD_SEED_DRAWS.every(d => validateDrawRecord(d).ok));
+check('validateDrawRecord accepts real non-Sweep draw with repeated prize slot',
+  validateDrawRecord(mkDraw(5558, '07 Nov 2026', false, { s1: '4418', s2: '4418' })).ok);
+check('validateDrawRecord rejects invalid calendar date (31 Feb 2026)',
+  !validateDrawRecord(mkDraw(6000, '31 Feb 2026', false)).ok);
+check('validateDrawRecord rejects non-boolean isSweepDay ("false")',
+  !validateDrawRecord({ ...mkDraw(6001, '08 Nov 2026', false), isSweepDay: 'false' }).ok);
+check('validateDrawRecord rejects numeric/unpadded prize (715)',
+  !validateDrawRecord({ ...mkDraw(6002, '08 Nov 2026', false), '1st': 715 }).ok);
+check('validateDrawRecord rejects short starter array',
+  !validateDrawRecord({ ...mkDraw(6003, '08 Nov 2026', false), starter: ['1234'] }).ok);
+
+// Exclusions before window slicing + order-agnostic input
+const dA = mkDraw(7001, '01 Nov 2026', false);
+const dB = mkDraw(7002, '04 Nov 2026', true); // Sweep
+const dC = mkDraw(7003, '07 Nov 2026', false);
+const dBad = { drawNo: 7004, date: '08 Nov 2026', isSweepDay: false, '1st': 'bad' };
+const win2 = analyzeDraws([dA, dBad, dC, dB], { window: 2 });
+check('analyzeDraws excludes invalid & Sweep BEFORE slicing window=2',
+  win2.drawsAnalyzed === 2 && win2.drawsExcludedInvalid === 1 && win2.drawsExcludedSweep === 1
+  && win2.observations === 46 && win2.dateRange.newestDrawNo === 7003 && win2.dateRange.oldestDrawNo === 7001);
+
+// Empty / Sweep-only dataset + withheld chi-square verdict
+const sweepOnly = analyzeDraws([dB], { window: 30 });
+check('Sweep-only dataset yields 0 analyzed draws and null dateRange',
+  sweepOnly.drawsAnalyzed === 0 && sweepOnly.observations === 0 && sweepOnly.dateRange === null);
+const emptyChi = chiSquareByPosition([]);
+check('chiSquareByPosition([]) withholds verdict and p-value',
+  emptyChi.every(c => c.verdict === null && c.p === null && c.chi2 === null));
+
+// Unordered pair presence & leading zeroes
+check("pairsOfNumber('0001') = ['00', '01'] (presence once per number)",
+  JSON.stringify(pairsOfNumber('0001')) === JSON.stringify(['00', '01']));
+check("pairsOfNumber('0123') excludes '00'",
+  !pairsOfNumber('0123').includes('00') && pairsOfNumber('0123').length === 6);
+
+// 0012 / 0102 single-draw vs multi-draw recurrence fixture
+const recDraw1 = mkDraw(8001, '14 Nov 2026', false, { '1st': '0012', '2nd': '0102', '3rd': '0000', s1: '1122', s2: '1112' });
+const recSingle = analyzeDraws([recDraw1], { window: 30 });
+const famSingle = recSingle.byFamily['0012'];
+check('0012 + 0102 in 1 draw: 2 family hits, 1 draw, NO cross-draw/exact/changed-order recurrence',
+  famSingle.hits === 2 && famSingle.drawCount === 1
+  && !famSingle.hasCrossDrawRecurrence && !famSingle.hasExactRepeat && !famSingle.hasChangedOrderRepeat);
+
+const recDraw2 = mkDraw(8002, '15 Nov 2026', false, { '1st': '0012' });
+const recMulti = analyzeDraws([recDraw1, recDraw2], { window: 30 });
+const famMulti = recMulti.byFamily['0012'];
+check('adding 0012 in 2nd draw produces cross-draw, exact repeat, AND changed-order repeat',
+  famMulti.hits === 3 && famMulti.drawCount === 2
+  && famMulti.hasCrossDrawRecurrence && famMulti.hasExactRepeat && famMulti.hasChangedOrderRepeat);
+
+// Within-draw duplicate prize slot counts 2 hits in 1 distinct draw (not exact repeat)
+const dupSlotDraw = mkDraw(8003, '18 Nov 2026', false, { s1: '4418', s2: '4418' });
+const dupSlotAnalysis = analyzeDraws([dupSlotDraw], { window: 30 });
+check('within-draw duplicate 4418 counts 2 hits in 1 draw, not an exact repeat',
+  dupSlotAnalysis.byExact['4418'].hits === 2 && dupSlotAnalysis.byExact['4418'].drawCount === 1
+  && !dupSlotAnalysis.byExact['4418'].isExactRepeat);
+
+// numberContextFromAnalysis: partial/invalid, zero-hit 0000, all 5 structures
+check('numberContextFromAnalysis rejects incomplete input ("888")',
+  numberContextFromAnalysis('888', recMulti) === null);
+const ctxZero = numberContextFromAnalysis('9999', recMulti);
+check('zero-hit 9999 reports 0 hits, 4-alike, Rule 2.5 not offered, Roll 10 nums',
+  ctxZero.exactHits === 0 && ctxZero.lastSeenGap === null && ctxZero.structure.id === '4-alike'
+  && ctxZero.permCount === 1 && !ctxZero.betTradeoffs.system.offered && !ctxZero.betTradeoffs.ibet.offered
+  && ctxZero.betTradeoffs.roll.coveredCount === 10);
+check('all 5 structures classified accurately',
+  numberContextFromAnalysis('1234', recSingle).structure.id === '4-distinct'
+  && numberContextFromAnalysis('0012', recSingle).structure.id === '1-pair'
+  && numberContextFromAnalysis('1122', recSingle).structure.id === '2-pairs'
+  && numberContextFromAnalysis('1112', recSingle).structure.id === 'triple'
+  && numberContextFromAnalysis('0000', recSingle).structure.id === '4-alike');
+
+// Conservation laws on the live hosted archive (invariant across scheduled refreshes)
+const hostedRows = JSON.parse(fs.readFileSync(new URL('../public/4d_official.json', import.meta.url), 'utf8'));
+const hosted30 = analyzeDraws(hostedRows, { window: 30 });
+const hostedAll = analyzeDraws(hostedRows, { window: 'all' });
+const sumDigits30 = hosted30.digits.items.reduce((s, d) => s + d.occurrences, 0);
+const sumPos0_30 = hosted30.digits.items.reduce((s, d) => s + d.positionCounts[0], 0);
+const sumStruct30 = hosted30.structures.reduce((s, x) => s + x.hits, 0);
+check('hosted archive invariants: all rows valid, Sweep + eligible = loaded',
+  hostedRows.length > 0
+  && hostedAll.drawsLoaded === hostedRows.length
+  && hostedAll.drawsExcludedInvalid === 0
+  && hostedAll.drawsLoaded === hostedAll.drawsExcludedSweep + hostedAll.drawsEligibleTotal
+  && hostedAll.drawsAnalyzed === hostedAll.drawsEligibleTotal);
+const sumRoll30 = hosted30.rollAnchors.reduce((s, r) => s + r.hits, 0);
+check('hosted window=30 conservation: 4N digits, N pos0, N structures, N rollAnchors, 55 pairs <= N',
+  hosted30.drawsAnalyzed === Math.min(30, hostedAll.drawsEligibleTotal)
+  && hosted30.observations === hosted30.drawsAnalyzed * NUMBERS_PER_DRAW
+  && sumDigits30 === 4 * hosted30.observations
+  && sumPos0_30 === hosted30.observations
+  && sumStruct30 === hosted30.observations
+  && sumRoll30 === hosted30.observations
+  && hosted30.rollAnchors.every(r => r.distinctEndingsSeen >= 1 && r.distinctEndingsSeen <= 10 && r.rollKey === `${r.prefix}_`)
+  && hosted30.pairs.length === 55
+  && hosted30.pairs.every(p => p.hits <= hosted30.observations)
+  && hosted30.byPair['00'].baselineShare === 0.0523 && hosted30.byPair['01'].baselineShare === 0.0974);
+const rollFixture = analyzeDraws([
+  mkDraw(8101, '01 Nov 2026', false, { '1st': '0012', '2nd': '0019', '3rd': '0012' }),
+  mkDraw(8102, '04 Nov 2026', false, { '1st': '0015', '2nd': '1234', '3rd': '5678' }),
+], { window: 10 });
+check('4D Roll anchor 001_ aggregates 4 hits across 2 draws and 3 distinct endings (2, 5, 9)',
+  rollFixture.byRollAnchor['001_'].hits === 4
+  && rollFixture.byRollAnchor['001_'].drawCount === 2
+  && rollFixture.byRollAnchor['001_'].distinctEndingsSeen === 3
+  && rollFixture.byRollAnchor['001_'].observedEndings.join(',') === '2,5,9');
+
+const ctx1234 = numberContextFromAnalysis('1234', recSingle);
+check('betTradeoffsFor exposes 4-row shape with bigFirst/smallFirst/shortNote and Rule 2.5 nulls',
+  ctx1234.betTradeoffs.ordinary.bigFirst === 2000 && ctx1234.betTradeoffs.ordinary.smallFirst === 3000
+  && ctx1234.betTradeoffs.system.costPerDollar === 24 && ctx1234.betTradeoffs.ibet.bigFirst === 83
+  && ctx1234.betTradeoffs.ibet.smallFirst === 125 && typeof ctx1234.betTradeoffs.ibet.shortNote === 'string'
+  && ctx1234.betTradeoffs.roll.costPerDollar === 10
+  && ctxZero.betTradeoffs.system.bigFirst === null && ctxZero.betTradeoffs.ibet.smallFirst === null);
+
+const baseline10 = Array.from({ length: 10 }, (_, i) => mkDraw(8200 + i, '01 Nov 2026', false));
+check('shouldAcceptHostedArchive accepts >=80% payloads and rejects empty or truncated payloads',
+  shouldAcceptHostedArchive(baseline10.slice(0, 8), baseline10).ok === true
+  && shouldAcceptHostedArchive(baseline10.slice(0, 7), baseline10).reason === 'truncated'
+  && shouldAcceptHostedArchive([], baseline10).reason === 'empty');
+
+const linkOverview = deriveLinkedFocusSummary(null, hosted30);
+const linkExact = deriveLinkedFocusSummary({ kind: 'exact', key: '0529' }, hosted30);
+const linkZero = deriveLinkedFocusSummary({ kind: 'exact', key: '9999' }, recMulti);
+const linkFamily = deriveLinkedFocusSummary({ kind: 'family', key: '0012' }, recMulti);
+const linkRoll = deriveLinkedFocusSummary({ kind: 'rollAnchor', key: '001_' }, rollFixture);
+const linkStruct = deriveLinkedFocusSummary({ kind: 'structure', key: '4-alike' }, hosted30);
+const linkPair = deriveLinkedFocusSummary({ kind: 'pair', key: '01' }, recSingle);
+const linkDigit = deriveLinkedFocusSummary({ kind: 'digit', key: '1' }, recSingle);
+const linkDigitPos = deriveLinkedFocusSummary({ kind: 'digitPos', key: '1:0' }, recSingle);
+const zeroPosAnalysis = analyzeDraws([mkDraw(8300, '01 Nov 2026', false, { all: Array(23).fill('1234') })]);
+const linkDigitPosZero = deriveLinkedFocusSummary({ kind: 'digitPos', key: '0:9' }, zeroPosAnalysis);
+check('deriveLinkedFocusSummary links overview and all 7 selection kinds with complete synthetic keys',
+  linkOverview.isFocused === false && linkOverview.exact.number === hosted30.exactNumbers[0].number
+  && linkExact.isFocused === true && linkExact.exact.hits === hosted30.byExact['0529'].hits
+  && linkExact.family.familyKey === '0259' && linkExact.roll.rollKey === '052_'
+  && linkExact.highlightPositions.join('') === '0529'
+  && linkZero.exact.hits === 0 && linkZero.exact.lastSeenDrawNo === null && linkZero.exact.lastSeenDate === null
+  && Array.isArray(linkZero.exact.evidence) && linkZero.family.familyKey === '9999' && linkZero.family.lastSeenDrawNo === null
+  && linkZero.roll.rollKey === '999_' && linkZero.roll.lastSeenDrawNo === null
+  && linkFamily.family.hits === 3 && linkFamily.exact.number === '0012' && linkFamily.roll.rollKey === '001_'
+  && linkRoll.roll.hits === 4 && linkRoll.exact.number === '0012' && linkRoll.highlightPositions.slice(0, 3).join('') === '001'
+  && linkStruct.structure.id === '4-alike' && linkStruct.matchingStructureId === '4-alike'
+  && linkPair.pair.pair === '01' && linkPair.highlightDigits.join(',') === '0,1'
+  && linkDigit.digit.digit === '1' && linkDigit.matchingFamiliesSet.has('0012')
+  && linkDigitPos.focusKind === 'digitPos' && linkDigitPos.digitPos.pattern === '_0__'
+  && linkDigitPos.digitPos.hits === recSingle.digits.items[0].positionCounts[1]
+  && linkDigitPos.highlightPositions[1] === '0' && linkDigitPos.highlightPositions[0] === null
+  && linkDigitPos.matchingNumbersSet.has('0012') && !linkDigitPos.matchingNumbersSet.has('0102')
+  && linkDigitPosZero.digitPos.hits === 0 && linkDigitPosZero.exact === null && linkDigitPosZero.matchingNumbersSet.size === 0);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {
