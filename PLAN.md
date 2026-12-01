@@ -30,7 +30,10 @@ Extend the existing pure draw-statistics module with one shared validation rule 
 // - date: valid "DD Mon YYYY" or "YYYY-MM-DD" calendar date
 // - isSweepDay: explicit boolean (authoritative; fallback only when absent in legacy callers)
 // - 1st, 2nd, 3rd: 4-digit strings; starter[10], consolation[10]: 4-digit strings
-// - non-Sweep draws must contain 23 distinct 4-digit numbers
+// - real non-Sweep draws can occasionally repeat a winning number across the 23 prize slots
+//   (e.g. official draws 5558 and 5543 in public/4d_official.json), so shape/date/flag/4-digit
+//   validation accepts all 23-slot official draws while distinct-draw recurrence still counts
+//   distinct draws rather than within-draw prize-slot duplicates
 validateDrawRecord(draw) -> { ok, draw?, reason? }
 
 // Single descriptive snapshot shared by Insights Explorer and Planner Context
