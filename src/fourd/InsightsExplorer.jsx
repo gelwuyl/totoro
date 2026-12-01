@@ -4,6 +4,7 @@ import { NUMBER_SPACE } from '../engines/fourd/constants.js';
 import {
   betTradeoffsFor,
   chiSquareByPosition,
+  deriveLinkedFocusSummary,
   isValidFourDigit,
   numberContextFromAnalysis,
   pct,
@@ -18,11 +19,11 @@ const WINDOWS = [
 ];
 
 const LENSES = [
-  { id: 'all', label: 'All visuals' },
-  { id: 'recurrence', label: 'Recurrence' },
+  { id: 'recurrence', label: 'Timeline' },
   { id: 'roll', label: '4D Roll' },
   { id: 'structures', label: 'Structures' },
   { id: 'digits', label: 'Digits' },
+  { id: 'all', label: 'All 4' },
 ];
 
 const POSITION_LABELS = ['1st digit', '2nd digit', '3rd digit', '4th digit'];
@@ -38,6 +39,7 @@ const CELL_PRIMARY = '#047857';
 const CELL_ACCENT = '#b93815';
 const CELL_BASELINE = '#2563eb';
 const MAX_VISIBLE_ROWS = 500;
+const NO_HIGHLIGHTS = [];
 
 function VerdictBadge({ kind, children, title }) {
   const styles = {
@@ -192,7 +194,7 @@ function DrawTimelineStrip({ windowDraws, hitDraws, exactRepeatSet, height = 18 
   );
 }
 
-function RollMiniStrip({ matchingNumbers }) {
+function RollMiniStrip({ matchingNumbers, highlightEnding = null }) {
   const counts = new Map();
   for (const m of matchingNumbers || []) {
     counts.set(m.number[3], m.hits);
@@ -200,11 +202,15 @@ function RollMiniStrip({ matchingNumbers }) {
   return (
     <div className="grid grid-cols-5 sm:grid-cols-10 gap-1 mt-2" aria-hidden="true">
       {Array.from({ length: 10 }, (_, d) => {
-        const hits = counts.get(String(d)) || 0;
+        const key = String(d);
+        const hits = counts.get(key) || 0;
+        const isTarget = highlightEnding === key;
         return (
           <div
             key={d}
             className={`h-5 rounded flex items-center justify-center font-mono text-xs font-bold ${
+              isTarget ? 'ring-2 ring-white ' : ''
+            }${
               hits >= 2
                 ? 'text-white'
                 : hits === 1
@@ -221,11 +227,13 @@ function RollMiniStrip({ matchingNumbers }) {
   );
 }
 
-function DigitMiniSparkline({ digitItems }) {
+function DigitMiniSparkline({ digitItems, highlightDigits = [] }) {
   if (!digitItems?.length) return null;
   const maxShare = Math.max(...digitItems.map(d => d.share), 0.12);
   const minShare = Math.min(...digitItems.map(d => d.share), 0.08);
   const span = Math.max(0.02, maxShare - minShare);
+  const hasHighlight = highlightDigits.length > 0;
+  const highlightSet = hasHighlight ? new Set(highlightDigits) : null;
   return (
     <div className="relative flex items-end gap-1 h-6 mt-2" aria-hidden="true">
       <div
@@ -235,8 +243,9 @@ function DigitMiniSparkline({ digitItems }) {
       {digitItems.map(d => {
         const h = Math.max(4, Math.round(((d.share - minShare) / span) * 18 + 4));
         const above = d.share >= 0.1;
+        const active = !hasHighlight || highlightSet.has(d.digit);
         return (
-          <div key={d.digit} className="flex-1 flex flex-col items-center justify-end h-full">
+          <div key={d.digit} className={`flex-1 flex flex-col items-center justify-end h-full transition-opacity ${active ? 'opacity-100' : 'opacity-25'}`}>
             <div
               className="w-full rounded-t"
               style={{ height: `${h}px`, backgroundColor: above ? COLOR_PRIMARY : COLOR_ACCENT }}
@@ -570,7 +579,18 @@ function DrawEvidenceList({ draws, onSelectExact, maxHeightClass = 'max-h-52' })
 
 // ---------- Evidence Inspector ----------
 
-function EvidenceInspector({ selection, analysis, exactContext, onSelectExact, onSelectFamily, onUseInPlanner }) {
+function EvidenceInspector({
+  selection,
+  analysis,
+  exactContext,
+  onSelectExact,
+  onSelectFamily,
+  onSelectRoll,
+  onSelectDigit,
+  onSelectPair,
+  onResetFocus,
+  onUseInPlanner,
+}) {
   if (!analysis || analysis.drawsAnalyzed === 0) {
     return (
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl">
@@ -581,6 +601,16 @@ function EvidenceInspector({ selection, analysis, exactContext, onSelectExact, o
       </div>
     );
   }
+
+  const resetButton = onResetFocus ? (
+    <button
+      type="button"
+      onClick={onResetFocus}
+      className="text-xs font-semibold text-slate-300 hover:text-white border border-slate-700 hover:border-slate-500 rounded-lg px-2 py-0.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+    >
+      Reset focus
+    </button>
+  ) : null;
 
   if (selection?.kind === 'rollAnchor' && /^\d{3}_$/.test(String(selection.key))) {
     const rollKey = selection.key;
@@ -599,7 +629,10 @@ function EvidenceInspector({ selection, analysis, exactContext, onSelectExact, o
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
         <div className="flex items-start justify-between gap-3 flex-wrap">
           <div>
-            <div className="text-xs text-slate-300 font-semibold">4D Roll anchor (4th digit rolls)</div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-slate-300 font-semibold">4D Roll anchor (4th digit rolls)</span>
+              {resetButton}
+            </div>
             <h3 className="text-3xl font-extrabold text-white font-mono tracking-tight mt-0.5">{rollKey}</h3>
             <div className="text-xs text-slate-200 mt-1">
               Covers {prefix}0–{prefix}9 (10 numbers · 0.1% of space)
@@ -673,7 +706,10 @@ function EvidenceInspector({ selection, analysis, exactContext, onSelectExact, o
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
           <div className="flex items-start justify-between gap-3 flex-wrap">
             <div>
-              <div className="text-xs text-slate-300 font-semibold">Number structure class</div>
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-slate-300 font-semibold">Number structure class</span>
+                {resetButton}
+              </div>
               <div className="flex items-center gap-2.5 mt-1">
                 <StructureGlyph id={structRec.id} />
                 <h3 className="text-2xl font-extrabold text-white tracking-tight">{structRec.label}</h3>
@@ -717,7 +753,10 @@ function EvidenceInspector({ selection, analysis, exactContext, onSelectExact, o
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
           <div className="flex items-start justify-between gap-3 flex-wrap">
             <div>
-              <div className="text-xs text-slate-300 font-semibold">Individual digit drill-down</div>
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-slate-300 font-semibold">Individual digit drill-down</span>
+                {resetButton}
+              </div>
               <h3 className="text-3xl font-extrabold text-white font-mono tracking-tight mt-0.5">Digit {digitRec.digit}</h3>
               <div className="text-xs text-slate-200 mt-1 tabular-nums">
                 In {digitRec.numbersContaining} / {analysis.observations} winning numbers ({pct(digitRec.numberRate, 1)})
@@ -762,30 +801,83 @@ function EvidenceInspector({ selection, analysis, exactContext, onSelectExact, o
     }
   }
 
-  if (selection?.kind === 'exact' && isValidFourDigit(selection.key)) {
-    const ctx = exactContext || numberContextFromAnalysis(selection.key, analysis);
-    const family = analysis.byFamily?.[ctx.familyKey] || null;
+  if (selection?.kind === 'pair' && analysis.byPair?.[selection.key]) {
+    const pairRec = analysis.byPair[selection.key];
+    const sampleNum = pairRec.matchingNumbers[0]?.number || `${pairRec.pair}00`;
     return (
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
         <div className="flex items-start justify-between gap-3 flex-wrap">
           <div>
-            <div className="text-xs text-slate-300 font-semibold">Exact four-digit number</div>
-            <h3 className="text-3xl font-extrabold text-white font-mono tracking-tight mt-0.5">Number {ctx.number}</h3>
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-slate-300 font-semibold">Unordered digit pair</span>
+              {resetButton}
+            </div>
+            <h3 className="text-3xl font-extrabold text-white font-mono tracking-tight mt-0.5">Pair {pairRec.pair}</h3>
             <div className="text-xs text-slate-200 mt-1">
-              {ctx.structure.label} · {ctx.permCount} arrangement{ctx.permCount === 1 ? '' : 's'}
+              {pairRec.isDouble ? 'Double-digit pair (5.23% baseline)' : 'Mixed-digit pair (9.74% baseline)'}
+            </div>
+          </div>
+          <div className="text-right tabular-nums">
+            <div className="text-xl font-extrabold text-emerald-300 font-mono">
+              {pairRec.hits} / {analysis.observations}
+            </div>
+            <div className="text-xs font-medium text-slate-300">
+              {pct(pairRec.rate, 1)} · {pairRec.drawCount} draw{pairRec.drawCount === 1 ? '' : 's'}
+            </div>
+          </div>
+        </div>
+
+        <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-white">Winning numbers containing pair {pairRec.pair}</span>
+            <span className="text-xs text-slate-300 tabular-nums">{pairRec.matchingNumbers.length} distinct</span>
+          </div>
+          <MatchingNumbersChips
+            numbers={pairRec.matchingNumbers}
+            onSelectExact={onSelectExact}
+            emptyText={`Pair ${pairRec.pair} did not appear in these ${analysis.drawsAnalyzed} eligible draws.`}
+          />
+        </div>
+
+        <BetTradeoffsBlock sampleNumber={sampleNum} />
+      </div>
+    );
+  }
+
+  if (selection?.kind === 'exact' && isValidFourDigit(selection.key)) {
+    const ctx = exactContext || numberContextFromAnalysis(selection.key, analysis);
+    const family = analysis.byFamily?.[ctx.familyKey] || null;
+    const rollKey = `${ctx.number.slice(0, 3)}_`;
+    return (
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
+        <div className="flex items-start justify-between gap-3 flex-wrap">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-slate-300 font-semibold">Exact four-digit number</span>
+              {resetButton}
+            </div>
+            <h3 className="text-3xl font-extrabold text-white font-mono tracking-tight mt-0.5">Number {ctx.number}</h3>
+            <div className="text-xs text-slate-200 mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1">
+              <span>{ctx.structure.label} · {ctx.permCount} arrangement{ctx.permCount === 1 ? '' : 's'}</span>
               {family ? (
-                <>
-                  {' · '}
-                  <button
-                    type="button"
-                    onClick={() => onSelectFamily(family.familyKey)}
-                    className="text-emerald-300 hover:text-emerald-200 font-semibold underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded"
-                  >
-                    View family {family.familyKey}
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={() => onSelectFamily(family.familyKey)}
+                  className="text-emerald-300 hover:text-emerald-200 font-semibold underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded"
+                >
+                  Family {family.familyKey}
+                </button>
               ) : (
-                <> · family <span className="font-mono">{ctx.familyKey}</span></>
+                <span>· family <span className="font-mono">{ctx.familyKey}</span></span>
+              )}
+              {onSelectRoll && (
+                <button
+                  type="button"
+                  onClick={() => onSelectRoll(rollKey)}
+                  className="text-emerald-300 hover:text-emerald-200 font-semibold underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded"
+                >
+                  Roll {rollKey}
+                </button>
               )}
             </div>
           </div>
@@ -860,19 +952,29 @@ function EvidenceInspector({ selection, analysis, exactContext, onSelectExact, o
           <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-1.5">
             <div className="text-xs font-bold text-white">Digits in {ctx.number}</div>
             {ctx.digits.map(d => (
-              <div key={d.digit} className="flex items-center justify-between text-xs tabular-nums">
-                <span className="font-mono font-bold text-white">Digit {d.digit}</span>
+              <button
+                key={d.digit}
+                type="button"
+                onClick={() => onSelectDigit?.(d.digit)}
+                className="w-full flex items-center justify-between text-xs tabular-nums rounded px-1.5 py-0.5 hover:bg-slate-900 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+              >
+                <span className="font-mono font-bold text-emerald-300">Digit {d.digit}</span>
                 <span className="font-mono text-slate-200">{d.occurrences} ({pct(d.share, 1)})</span>
-              </div>
+              </button>
             ))}
           </div>
           <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-1.5">
             <div className="text-xs font-bold text-white">Pairs in {ctx.number}</div>
             {ctx.pairs.map(p => (
-              <div key={p.pair} className="flex items-center justify-between text-xs tabular-nums">
-                <span className="font-mono font-bold text-white">{p.pair}</span>
+              <button
+                key={p.pair}
+                type="button"
+                onClick={() => onSelectPair?.(p.pair)}
+                className="w-full flex items-center justify-between text-xs tabular-nums rounded px-1.5 py-0.5 hover:bg-slate-900 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+              >
+                <span className="font-mono font-bold text-emerald-300">{p.pair}</span>
                 <span className="font-mono text-slate-200">{p.hits} / {ctx.observations} ({pct(p.rate, 1)})</span>
-              </div>
+              </button>
             ))}
           </div>
         </div>
@@ -886,12 +988,88 @@ function EvidenceInspector({ selection, analysis, exactContext, onSelectExact, o
 
   const family = selection?.kind === 'family' ? analysis.byFamily[selection.key] : null;
   if (!family) {
+    const topExact = analysis.exactNumbers[0] || null;
+    const topFamily = analysis.families[0] || null;
+    const topRoll = analysis.rollAnchors[0] || null;
+    const topDigit = analysis.digits?.mostObserved?.[0] || null;
     return (
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl">
-        <h3 className="text-base font-bold text-white">Evidence inspector</h3>
-        <p className="text-xs text-slate-300 mt-2 leading-relaxed">
-          Select any family, number, Roll prefix, structure, or digit to inspect draw proof and bet tradeoffs.
-        </p>
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
+        <div className="flex items-start justify-between gap-3 flex-wrap">
+          <div>
+            <div className="text-xs text-slate-300 font-semibold">Window overview</div>
+            <h3 className="text-2xl font-extrabold text-white tracking-tight mt-0.5">
+              {analysis.drawsAnalyzed} eligible draws
+            </h3>
+            <p className="text-xs text-slate-300 mt-1">
+              Click any card, row, cell, or bar to lock all 4 cards and visuals onto that focus.
+            </p>
+          </div>
+          <div className="text-right tabular-nums">
+            <div className="text-xl font-extrabold text-emerald-300 font-mono">
+              {analysis.observations.toLocaleString('en-SG')}
+            </div>
+            <div className="text-xs font-medium text-slate-300">winning numbers</div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {topExact && (
+            <button
+              type="button"
+              onClick={() => onSelectExact(topExact.number)}
+              className="text-left bg-slate-950/60 border border-slate-800 hover:border-emerald-500 rounded-xl p-3 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            >
+              <div className="text-xs text-slate-300">Top exact</div>
+              <div className="text-lg font-extrabold font-mono text-white mt-0.5">{topExact.number}</div>
+              <div className="text-xs text-emerald-300 tabular-nums">{topExact.hits} / {analysis.observations}</div>
+            </button>
+          )}
+          {topFamily && (
+            <button
+              type="button"
+              onClick={() => onSelectFamily(topFamily.familyKey)}
+              className="text-left bg-slate-950/60 border border-slate-800 hover:border-emerald-500 rounded-xl p-3 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            >
+              <div className="text-xs text-slate-300">Most active family</div>
+              <div className="text-lg font-extrabold font-mono text-white mt-0.5">{topFamily.familyKey}</div>
+              <div className="text-xs text-emerald-300 tabular-nums">{topFamily.hits} hits · {topFamily.drawCount} draws</div>
+            </button>
+          )}
+          {topRoll && onSelectRoll && (
+            <button
+              type="button"
+              onClick={() => onSelectRoll(topRoll.rollKey)}
+              className="text-left bg-slate-950/60 border border-slate-800 hover:border-emerald-500 rounded-xl p-3 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            >
+              <div className="text-xs text-slate-300">Top 4D Roll</div>
+              <div className="text-lg font-extrabold font-mono text-white mt-0.5">{topRoll.rollKey}</div>
+              <div className="text-xs text-emerald-300 tabular-nums">{topRoll.distinctEndingsSeen}/10 endings</div>
+            </button>
+          )}
+          {topDigit && onSelectDigit && (
+            <button
+              type="button"
+              onClick={() => onSelectDigit(topDigit.digit)}
+              className="text-left bg-slate-950/60 border border-slate-800 hover:border-emerald-500 rounded-xl p-3 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            >
+              <div className="text-xs text-slate-300">Most frequent digit</div>
+              <div className="text-lg font-extrabold font-mono text-white mt-0.5">Digit {topDigit.digit}</div>
+              <div className="text-xs text-emerald-300 tabular-nums">{pct(topDigit.share, 1)} (10% exp)</div>
+            </button>
+          )}
+        </div>
+
+        {topExact && onUseInPlanner && (
+          <button
+            type="button"
+            onClick={() => onUseInPlanner(topExact.number)}
+            className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-lg shadow-emerald-900/30 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+          >
+            Use {topExact.number} in Planner
+          </button>
+        )}
+
+        {topExact && <BetTradeoffsBlock sampleNumber={topExact.number} />}
       </div>
     );
   }
@@ -903,7 +1081,10 @@ function EvidenceInspector({ selection, analysis, exactContext, onSelectExact, o
     <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
-          <div className="text-xs text-slate-300 font-semibold">Permutation family (sorted digits)</div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-slate-300 font-semibold">Permutation family (sorted digits)</span>
+            {resetButton}
+          </div>
           <h3 className="text-3xl font-extrabold text-white font-mono tracking-tight mt-0.5">Family {family.familyKey}</h3>
           <div className="text-xs text-slate-200 mt-1">
             {family.structureLabel} · {family.permCount} arrangement{family.permCount === 1 ? '' : 's'}
@@ -991,13 +1172,14 @@ export default function InsightsExplorer({
   onRefresh,
   onUseInPlanner,
 }) {
-  const [activeLens, setActiveLens] = useState('all'); // 'all' | 'recurrence' | 'roll' | 'structures' | 'digits'
+  const [activeLens, setActiveLens] = useState('recurrence'); // 'recurrence' | 'roll' | 'structures' | 'digits' | 'all'
   const [comboMode, setComboMode] = useState('families'); // 'families' | 'changed' | 'exactRepeats' | 'exact'
   const [query, setQuery] = useState('');
   const [rowLimit, setRowLimit] = useState(8);
   const [rollQuery, setRollQuery] = useState('');
   const [rollLimit, setRollLimit] = useState(8);
-  const [selection, setSelection] = useState(null); // { kind, key }
+  const [selection, setSelection] = useState(null); // { kind, key } | null (Window overview)
+  const [filterToFocus, setFilterToFocus] = useState(false);
   const [mobileSection, setMobileSection] = useState('combos'); // 'combos' | 'roll' | 'structures' | 'digits'
   const [hoveredKey, setHoveredKey] = useState(null);
 
@@ -1012,14 +1194,59 @@ export default function InsightsExplorer({
   const cleanRollQuery = rollQuery.replace(/\D/g, '').slice(0, 3);
   const isExactListMode = comboMode === 'exact' || comboMode === 'exactRepeats';
 
+  const exactRepeatSet = useMemo(
+    () => new Set((analysis?.repeats?.exactRepeats || []).map(e => e.number)),
+    [analysis?.repeats?.exactRepeats],
+  );
+
+  // Keep selection valid across window/mode changes; null represents Window Overview.
+  const activeSelection = useMemo(() => {
+    if (!analysis || analysis.drawsAnalyzed === 0 || !selection) return null;
+    if (selection.kind === 'exact' && isValidFourDigit(selection.key)) return selection;
+    if (selection.kind === 'rollAnchor' && /^\d{3}_$/.test(String(selection.key))) return selection;
+    if (selection.kind === 'family' && analysis.byFamily[selection.key]) return selection;
+    if (selection.kind === 'structure' && analysis.structures.some(s => s.id === selection.key)) return selection;
+    if (selection.kind === 'digit' && analysis.digits?.items?.[Number(selection.key)]) return selection;
+    if (selection.kind === 'pair' && analysis.byPair?.[selection.key]) return selection;
+    return null;
+  }, [analysis, selection]);
+
+  const linkedFocus = useMemo(
+    () => deriveLinkedFocusSummary(activeSelection, analysis),
+    [activeSelection, analysis],
+  );
+
+  useEffect(() => {
+    if (!activeSelection && filterToFocus) {
+      setFilterToFocus(false);
+    }
+  }, [activeSelection, filterToFocus]);
+
+  const exactContext = useMemo(() => {
+    if (!analysis || activeSelection?.kind !== 'exact' || !isValidFourDigit(activeSelection.key)) return null;
+    return numberContextFromAnalysis(activeSelection.key, analysis);
+  }, [analysis, activeSelection]);
+
   const listItems = useMemo(() => {
     if (!analysis || analysis.drawsAnalyzed === 0) return [];
     if (isExactListMode) {
-      const base = comboMode === 'exactRepeats' ? analysis.repeats.exactRepeats : analysis.exactNumbers;
+      let base = comboMode === 'exactRepeats' ? analysis.repeats.exactRepeats : analysis.exactNumbers;
+      if (filterToFocus && linkedFocus?.isFocused && linkedFocus.matchingNumbersSet) {
+        base = base.filter(e => linkedFocus.matchingNumbersSet.has(e.number));
+        if (base.length === 0 && linkedFocus.focusKind === 'exact' && linkedFocus.exact && comboMode === 'exact') {
+          base = [linkedFocus.exact];
+        }
+      }
       if (!cleanQuery) return base;
       return base.filter(e => e.number.includes(cleanQuery) || e.familyKey.includes(cleanQuery));
     }
-    const base = comboMode === 'changed' ? analysis.repeats.changedOrderRepeats : analysis.families;
+    let base = comboMode === 'changed' ? analysis.repeats.changedOrderRepeats : analysis.families;
+    if (filterToFocus && linkedFocus?.isFocused && linkedFocus.matchingFamiliesSet) {
+      base = base.filter(f => linkedFocus.matchingFamiliesSet.has(f.familyKey));
+      if (base.length === 0 && linkedFocus.family && comboMode === 'families') {
+        base = [linkedFocus.family];
+      }
+    }
     if (!cleanQuery) return base;
     const sortedQ = cleanQuery.split('').sort().join('');
     return base.filter(f =>
@@ -1027,52 +1254,37 @@ export default function InsightsExplorer({
       || (cleanQuery.length === 4 && f.familyKey === sortedQ)
       || f.observedArrangements.some(a => a.number.includes(cleanQuery)),
     );
-  }, [analysis, comboMode, isExactListMode, cleanQuery]);
+  }, [analysis, comboMode, isExactListMode, cleanQuery, filterToFocus, linkedFocus]);
 
   const filteredRolls = useMemo(() => {
     if (!analysis?.rollAnchors) return [];
-    if (!cleanRollQuery) return analysis.rollAnchors;
-    return analysis.rollAnchors.filter(r => r.prefix.includes(cleanRollQuery));
-  }, [analysis, cleanRollQuery]);
-
-  const exactRepeatSet = useMemo(
-    () => new Set((analysis?.repeats?.exactRepeats || []).map(e => e.number)),
-    [analysis?.repeats?.exactRepeats],
-  );
-
-  // Keep selection valid across window/mode changes; allow zero-hit exact 4-digit and 3-digit Roll inspection.
-  const activeSelection = useMemo(() => {
-    if (!analysis || analysis.drawsAnalyzed === 0) return null;
-    if (selection?.kind === 'exact' && isValidFourDigit(selection.key)) return selection;
-    if (selection?.kind === 'rollAnchor' && /^\d{3}_$/.test(String(selection.key))) return selection;
-    if (selection?.kind === 'family' && analysis.byFamily[selection.key]) return selection;
-    if (selection?.kind === 'structure' && analysis.structures.some(s => s.id === selection.key)) return selection;
-    if (selection?.kind === 'digit' && analysis.digits?.items?.[Number(selection.key)]) return selection;
-    if (isExactListMode) {
-      if (comboMode === 'exactRepeats' && listItems.length === 0) return null;
-      const firstExact = listItems[0] || (!cleanQuery ? analysis.exactNumbers[0] : null);
-      if (firstExact) return { kind: 'exact', key: firstExact.number };
-      return null;
+    let base = analysis.rollAnchors;
+    if (filterToFocus && linkedFocus?.isFocused && linkedFocus.matchingPrefixesSet) {
+      base = base.filter(r => linkedFocus.matchingPrefixesSet.has(r.rollKey));
+      if (base.length === 0 && linkedFocus.roll) {
+        base = [linkedFocus.roll];
+      }
+    } else if (linkedFocus?.isFocused && linkedFocus.roll && !cleanRollQuery) {
+      // Pin the focused prefix at the top so switching to 4D Roll always surfaces it immediately.
+      const rest = base.filter(r => r.rollKey !== linkedFocus.roll.rollKey);
+      base = [linkedFocus.roll, ...rest];
     }
-    if (comboMode === 'changed' && listItems.length === 0) return null;
-    const firstFam = listItems[0] || (!cleanQuery ? analysis.families[0] : null);
-    if (firstFam) {
-      return { kind: 'family', key: firstFam.familyKey };
-    }
-    return null;
-  }, [analysis, selection, isExactListMode, comboMode, listItems, cleanQuery]);
-
-  const exactContext = useMemo(() => {
-    if (!analysis || activeSelection?.kind !== 'exact' || !isValidFourDigit(activeSelection.key)) return null;
-    return numberContextFromAnalysis(activeSelection.key, analysis);
-  }, [analysis, activeSelection]);
+    if (!cleanRollQuery) return base;
+    return base.filter(r => r.prefix.includes(cleanRollQuery));
+  }, [analysis, cleanRollQuery, filterToFocus, linkedFocus]);
 
   const selectItem = (nextSelection, section, targetLens) => {
     setSelection(nextSelection);
+    if (!nextSelection) setFilterToFocus(false);
     if (section) setMobileSection(section);
     if (targetLens && activeLens !== 'all' && activeLens !== targetLens) {
       setActiveLens(targetLens);
     }
+  };
+
+  const resetFocus = () => {
+    setSelection(null);
+    setFilterToFocus(false);
   };
 
   const switchLens = (lensId) => {
@@ -1091,11 +1303,22 @@ export default function InsightsExplorer({
   const switchComboMode = (nextMode) => {
     setComboMode(nextMode);
     setRowLimit(8);
-    // Clear family/exact selection so the inspector tracks the new list mode, while keeping cross-lens selections intact.
-    setSelection(prev => {
-      if (!prev || prev.kind === 'family' || prev.kind === 'exact') return null;
-      return prev;
-    });
+  };
+
+  const handleHeroCardClick = (cardLens, fallbackSelection) => {
+    if (!fallbackSelection) return;
+    if (!linkedFocus?.isFocused) {
+      selectItem(fallbackSelection, cardLens === 'recurrence' ? 'combos' : cardLens, cardLens);
+      return;
+    }
+    if (activeLens !== 'all' && activeLens !== cardLens) {
+      switchLens(cardLens);
+      return;
+    }
+    if (cardLens === 'digits' && highlightDigits.length > 1) {
+      return;
+    }
+    selectItem(fallbackSelection, cardLens === 'recurrence' ? 'combos' : cardLens, cardLens);
   };
 
   const visibleRows = listItems.slice(0, rowLimit);
@@ -1119,13 +1342,21 @@ export default function InsightsExplorer({
   const topExactTied = topExact
     ? analysis.exactNumbers.filter(e => e.hits === topExact.hits).length
     : 0;
-  const topFamily = analysis?.families?.[0] || null;
-  const topFamilyTied = topFamily
-    ? analysis.families.filter(f => f.hits === topFamily.hits).length
-    : 0;
-  const topRoll = analysis?.rollAnchors?.[0] || null;
   const mostDigits = analysis?.digits?.mostObserved || [];
   const leastDigits = analysis?.digits?.leastObserved || [];
+
+  const heroExact = linkedFocus?.exact || null;
+  const heroFamily = linkedFocus?.family || null;
+  const heroRoll = linkedFocus?.roll || null;
+  const heroStructure = linkedFocus?.structure || null;
+  const highlightDigits = linkedFocus?.highlightDigits || NO_HIGHLIGHTS;
+  const highlightDigitSet = useMemo(() => new Set(highlightDigits), [highlightDigits]);
+  const focusedDigitItems = useMemo(
+    () => (highlightDigits.length > 0 ? digitItems.filter(d => highlightDigitSet.has(d.digit)) : digitItems),
+    [digitItems, highlightDigits.length, highlightDigitSet],
+  );
+  const focusedDigitMin = focusedDigitItems.length ? Math.min(...focusedDigitItems.map(d => d.share)) : null;
+  const focusedDigitMax = focusedDigitItems.length ? Math.max(...focusedDigitItems.map(d => d.share)) : null;
 
   const mobileInspector = (
     <div className="lg:hidden">
@@ -1135,6 +1366,10 @@ export default function InsightsExplorer({
         exactContext={exactContext}
         onSelectExact={(num) => selectItem({ kind: 'exact', key: num }, mobileSection)}
         onSelectFamily={(fk) => selectItem({ kind: 'family', key: fk }, mobileSection)}
+        onSelectRoll={(rk) => selectItem({ kind: 'rollAnchor', key: rk }, mobileSection)}
+        onSelectDigit={(d) => selectItem({ kind: 'digit', key: d }, mobileSection)}
+        onSelectPair={(p) => selectItem({ kind: 'pair', key: p }, mobileSection)}
+        onResetFocus={activeSelection ? resetFocus : null}
         onUseInPlanner={onUseInPlanner}
       />
     </div>
@@ -1146,47 +1381,51 @@ export default function InsightsExplorer({
   const showStructures = activeLens === 'all' || activeLens === 'structures';
   const showDigits = activeLens === 'all' || activeLens === 'digits';
 
-  const topExactActive = Boolean(topExact && activeSelection?.kind === 'exact' && activeSelection?.key === topExact.number);
-  const topFamilyActive = Boolean(topFamily && activeSelection?.kind === 'family' && activeSelection?.key === topFamily.familyKey);
-  const topRollActive = Boolean(topRoll && activeSelection?.kind === 'rollAnchor' && activeSelection?.key === topRoll.rollKey);
-  const digitBalanceActive = Boolean(mostDigits[0] && activeSelection?.kind === 'digit' && activeSelection?.key === mostDigits[0].digit);
-
   return (
     <div className={`space-y-4 animate-in fade-in duration-300 transition-opacity ${isChecking ? 'opacity-85' : 'opacity-100'}`}>
 
       {/* Compact Scope & Freshness Bar */}
-      <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-xl space-y-2.5">
+      <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-xl space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-xl font-bold text-white">Draw Insights</h2>
-              <span className="text-xs text-slate-200 tabular-nums">
-                <strong className="text-white">{analysis.drawsAnalyzed}</strong> eligible draws ({analysis.observations.toLocaleString('en-SG')} numbers)
-                {analysis.dateRange && ` · #${analysis.dateRange.oldestDrawNo}–#${analysis.dateRange.newestDrawNo}`}
-                {` · ${sourceLabel}`}
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-950/70 px-2.5 py-1 text-xs text-slate-200 tabular-nums">
+                <strong className="text-white">{analysis.drawsAnalyzed}</strong> draws · {analysis.observations.toLocaleString('en-SG')} nums
+                {analysis.dateRange && <span className="text-slate-400">(#{analysis.dateRange.oldestDrawNo}–#{analysis.dateRange.newestDrawNo})</span>}
               </span>
               {analysis.drawsExcludedSweep > 0 && (
-                <span className="text-xs text-amber-300 font-medium">{analysis.drawsExcludedSweep} Sweep excluded</span>
+                <span className="inline-flex items-center rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-300 font-medium tabular-nums">
+                  {analysis.drawsExcludedSweep} Sweep excluded
+                </span>
               )}
               {analysis.drawsExcludedInvalid > 0 && (
-                <span className="text-xs text-rose-300 font-medium">{analysis.drawsExcludedInvalid} invalid skipped</span>
+                <span className="inline-flex items-center rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-xs text-rose-300 font-medium tabular-nums">
+                  {analysis.drawsExcludedInvalid} invalid skipped
+                </span>
               )}
             </div>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-300 tabular-nums">
-              <span>Independent draws (past counts never raise odds) · Big 65.9¢ / Small 58.0¢ EV · No ball-set or rotation metadata</span>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
               {analysis.newestLoaded && (
-                <span>
-                  Newest: <strong className="text-white">#{analysis.newestLoaded.drawNo}</strong> ({analysis.newestLoaded.date}{analysis.newestLoaded.isSweepDay ? ', Sweep' : ''})
+                <span className="inline-flex items-center gap-1.5 rounded-md bg-slate-950/60 border border-slate-800 px-2.5 py-1 text-slate-300">
+                  <span className="text-slate-400">Newest</span>
+                  <strong className="text-white font-mono">#{analysis.newestLoaded.drawNo}</strong>
+                  <span>({analysis.newestLoaded.date}{analysis.newestLoaded.isSweepDay ? ', Sweep' : ''})</span>
                 </span>
               )}
               {analysis.newestEligible && analysis.newestLoaded && analysis.newestEligible.drawNo !== analysis.newestLoaded.drawNo && (
-                <span>
-                  Eligible: <strong className="text-white">#{analysis.newestEligible.drawNo}</strong> ({analysis.newestEligible.date})
+                <span className="inline-flex items-center gap-1.5 rounded-md bg-slate-950/60 border border-slate-800 px-2.5 py-1 text-slate-300">
+                  <span className="text-slate-400">Eligible</span>
+                  <strong className="text-white font-mono">#{analysis.newestEligible.drawNo}</strong>
+                  <span>({analysis.newestEligible.date})</span>
                 </span>
               )}
-              {refreshState.lastCheckedAt && (
-                <span>Checked {refreshState.lastCheckedAt}</span>
-              )}
+              <span className="inline-flex items-center gap-1.5 rounded-md bg-slate-950/60 border border-slate-800 px-2.5 py-1 text-slate-300">
+                <span className="text-slate-400">Source</span>
+                <strong className="text-slate-100">{sourceLabel}</strong>
+                {refreshState.lastCheckedAt && <span className="text-slate-400">· {refreshState.lastCheckedAt}</span>}
+              </span>
             </div>
           </div>
 
@@ -1222,6 +1461,10 @@ export default function InsightsExplorer({
           </div>
         </div>
 
+        <div className="text-xs text-slate-300">
+          Independent draws (past counts never raise odds) · Big 65.9¢ / Small 58.0¢ EV · No ball-set or rotation metadata
+        </div>
+
         {refreshState.status !== 'idle' && refreshState.message && (
           <div className={`text-xs rounded-lg px-3 py-2 border ${
             refreshState.status === 'error'
@@ -1247,36 +1490,47 @@ export default function InsightsExplorer({
         )}
       </section>
 
-      {/* 4 Visual Hero Insight Cards */}
-      <section aria-label="Window highlights" className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      {/* 4 Linked Focus Cards (1-to-1 with the 4 visual lenses) */}
+      <section aria-label="Linked focus cards" className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <button
           type="button"
-          disabled={!topExact}
-          aria-pressed={topExactActive}
+          disabled={!heroExact && !topExact}
+          aria-current={activeLens === 'recurrence' ? 'true' : undefined}
           onClick={() => {
-            if (!topExact) return;
-            selectItem({ kind: 'exact', key: topExact.number }, 'combos', 'recurrence');
+            const target = heroExact ? { kind: 'exact', key: heroExact.number } : (topExact ? { kind: 'exact', key: topExact.number } : null);
+            handleHeroCardClick('recurrence', target);
           }}
           className={`text-left rounded-xl p-3.5 border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-60 ${
-            topExactActive
+            activeLens === 'recurrence'
               ? 'border-emerald-500 bg-emerald-500/10'
               : 'bg-slate-900 border-slate-800 hover:border-emerald-500/60'
           }`}
         >
-          <div className="text-xs text-slate-300 font-semibold">Top exact number</div>
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-xs text-slate-300 font-semibold">
+              {linkedFocus?.isFocused
+                ? (linkedFocus.focusKind === 'exact' ? 'Focused exact' : 'Top exact in focus')
+                : 'Top exact number'}
+            </span>
+            {activeLens === 'recurrence' && (
+              <span className="text-xs font-semibold text-emerald-300">Viewing</span>
+            )}
+          </div>
           <div className="text-3xl font-extrabold text-white mt-1 font-mono tracking-tight">
-            {topExact ? topExact.number : '—'}
+            {heroExact ? heroExact.number : '—'}
           </div>
-          <div className="text-xs text-slate-300 mt-0.5">
-            {topExact
-              ? `${topExact.hits} / ${analysis.observations} (${topExact.drawCount} draw${topExact.drawCount === 1 ? '' : 's'})${topExactTied > 1 ? ` · +${topExactTied - 1} tied` : ''}`
-              : 'No eligible draws'}
+          <div className="text-xs text-slate-300 mt-0.5 tabular-nums">
+            {heroExact
+              ? heroExact.hits === 0
+                ? 'Not observed in window'
+                : `${heroExact.hits} / ${analysis.observations} (${heroExact.drawCount} draw${heroExact.drawCount === 1 ? '' : 's'})${!linkedFocus?.isFocused && topExactTied > 1 ? ` · +${topExactTied - 1} tied` : ''}`
+              : 'No hits in focus'}
           </div>
-          {topExact && (
+          {heroExact && (
             <div className="mt-2">
               <DrawTimelineStrip
                 windowDraws={analysis.windowDraws}
-                hitDraws={topExact.draws}
+                hitDraws={heroExact.draws}
                 exactRepeatSet={exactRepeatSet}
                 height={14}
               />
@@ -1286,118 +1540,134 @@ export default function InsightsExplorer({
 
         <button
           type="button"
-          disabled={!topFamily}
-          aria-pressed={topFamilyActive}
+          disabled={!heroFamily && !heroStructure}
+          aria-current={activeLens === 'structures' ? 'true' : undefined}
           onClick={() => {
-            if (!topFamily) return;
-            selectItem({ kind: 'family', key: topFamily.familyKey }, 'combos', 'recurrence');
+            const target = heroFamily
+              ? { kind: 'family', key: heroFamily.familyKey }
+              : (heroStructure ? { kind: 'structure', key: heroStructure.id } : null);
+            handleHeroCardClick('structures', target);
           }}
           className={`text-left rounded-xl p-3.5 border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-60 ${
-            topFamilyActive
+            activeLens === 'structures'
               ? 'border-emerald-500 bg-emerald-500/10'
               : 'bg-slate-900 border-slate-800 hover:border-emerald-500/60'
           }`}
         >
-          <div className="text-xs text-slate-300 font-semibold">Most active family</div>
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-xs text-slate-300 font-semibold">
+              {linkedFocus?.isFocused ? 'Family & structure' : 'Most active family'}
+            </span>
+            {activeLens === 'structures' && (
+              <span className="text-xs font-semibold text-emerald-300">Viewing</span>
+            )}
+          </div>
           <div className="text-3xl font-extrabold text-white mt-1 font-mono tracking-tight">
-            {topFamily ? topFamily.familyKey : '—'}
+            {heroFamily ? heroFamily.familyKey : (heroStructure ? heroStructure.label : '—')}
           </div>
-          <div className="text-xs text-slate-300 mt-0.5">
-            {topFamily
-              ? `${topFamily.hits} hits · ${topFamily.distinctArrangementsSeen}/${topFamily.permCount} seen · coverage ≠ odds`
-              : 'No eligible draws'}
+          <div className="text-xs text-slate-300 mt-0.5 tabular-nums">
+            {heroFamily
+              ? `${heroFamily.hits} hits · ${heroFamily.distinctArrangementsSeen}/${heroFamily.permCount} seen · coverage ≠ odds`
+              : heroStructure
+                ? `${pct(heroStructure.share, 1)} vs ${pct(heroStructure.spaceShare, 1)} exp`
+                : 'No eligible draws'}
           </div>
-          {topFamily && (
-            <div className="mt-2 flex items-center justify-between gap-2">
-              <ArrangementWaffle total={topFamily.permCount} filled={topFamily.distinctArrangementsSeen} compact />
-              <span className="text-xs text-slate-300 font-mono">{topFamily.drawCount} draws</span>
-            </div>
+          <div className="mt-2 flex items-center justify-between gap-2">
+            {heroFamily ? (
+              <ArrangementWaffle total={heroFamily.permCount} filled={heroFamily.distinctArrangementsSeen} compact />
+            ) : <span />}
+            {heroStructure && <StructureGlyph id={heroStructure.id} />}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          disabled={!heroRoll}
+          aria-current={activeLens === 'roll' ? 'true' : undefined}
+          onClick={() => {
+            if (!heroRoll) return;
+            handleHeroCardClick('roll', { kind: 'rollAnchor', key: heroRoll.rollKey });
+          }}
+          className={`text-left rounded-xl p-3.5 border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-60 ${
+            activeLens === 'roll'
+              ? 'border-emerald-500 bg-emerald-500/10'
+              : 'bg-slate-900 border-slate-800 hover:border-emerald-500/60'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-xs text-slate-300 font-semibold">
+              {linkedFocus?.isFocused ? '4D Roll prefix' : 'Top 4D Roll prefix'}
+            </span>
+            {activeLens === 'roll' && (
+              <span className="text-xs font-semibold text-emerald-300">Viewing</span>
+            )}
+          </div>
+          <div className="text-3xl font-extrabold text-white mt-1 font-mono tracking-tight">
+            {heroRoll ? heroRoll.rollKey : '—'}
+          </div>
+          <div className="text-xs text-slate-300 mt-0.5 tabular-nums">
+            {heroRoll
+              ? `${heroRoll.distinctEndingsSeen}/10 endings · ${heroRoll.hits} hits`
+              : 'No prefix in focus'}
+          </div>
+          {heroRoll && (
+            <RollMiniStrip
+              matchingNumbers={heroRoll.matchingNumbers}
+              highlightEnding={linkedFocus?.focusKind === 'exact' ? linkedFocus.focusKey[3] : null}
+            />
           )}
         </button>
 
         <button
           type="button"
-          disabled={!topRoll}
-          aria-pressed={topRollActive}
-          onClick={() => {
-            if (!topRoll) return;
-            selectItem({ kind: 'rollAnchor', key: topRoll.rollKey }, 'roll', 'roll');
-          }}
-          className={`text-left rounded-xl p-3.5 border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-60 ${
-            topRollActive
-              ? 'border-emerald-500 bg-emerald-500/10'
-              : 'bg-slate-900 border-slate-800 hover:border-emerald-500/60'
-          }`}
-        >
-          <div className="text-xs text-slate-300 font-semibold">Top 4D Roll prefix</div>
-          <div className="text-3xl font-extrabold text-white mt-1 font-mono tracking-tight">
-            {topRoll ? topRoll.rollKey : '—'}
-          </div>
-          <div className="text-xs text-slate-300 mt-0.5">
-            {topRoll
-              ? `${topRoll.distinctEndingsSeen}/10 endings · ${topRoll.hits} hits`
-              : 'No eligible draws'}
-          </div>
-          {topRoll && <RollMiniStrip matchingNumbers={topRoll.matchingNumbers} />}
-        </button>
-
-        <button
-          type="button"
           disabled={!mostDigits.length}
-          aria-pressed={digitBalanceActive}
+          aria-current={activeLens === 'digits' ? 'true' : undefined}
           onClick={() => {
-            if (!mostDigits[0]) return;
-            selectItem({ kind: 'digit', key: mostDigits[0].digit }, 'digits', 'digits');
+            const targetDigit = linkedFocus?.digit?.digit || highlightDigits[0] || mostDigits[0]?.digit;
+            if (!targetDigit) return;
+            handleHeroCardClick('digits', { kind: 'digit', key: targetDigit });
           }}
           className={`text-left rounded-xl p-3.5 border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-60 ${
-            digitBalanceActive
+            activeLens === 'digits'
               ? 'border-emerald-500 bg-emerald-500/10'
               : 'bg-slate-900 border-slate-800 hover:border-emerald-500/60'
           }`}
         >
-          <div className="text-xs text-slate-300 font-semibold">Digit spread (10% exp)</div>
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-xs text-slate-300 font-semibold">
+              {linkedFocus?.focusKind === 'digit'
+                ? `Digit ${linkedFocus.focusKey} (10% exp)`
+                : linkedFocus?.focusKind === 'pair'
+                  ? `Pair ${linkedFocus.focusKey} digits`
+                  : highlightDigits.length > 0
+                    ? `Digits ${highlightDigits.join(',')} (10% exp)`
+                    : 'Digit spread (10% exp)'}
+            </span>
+            {activeLens === 'digits' && (
+              <span className="text-xs font-semibold text-emerald-300">Viewing</span>
+            )}
+          </div>
           <div className="text-xl sm:text-2xl xl:text-3xl font-extrabold text-white mt-1 font-mono tracking-tight whitespace-nowrap">
-            {mostDigits.length && leastDigits.length
-              ? `${pct(leastDigits[0].share, 1)}–${pct(mostDigits[0].share, 1)}`
-              : '—'}
+            {linkedFocus?.digit
+              ? pct(linkedFocus.digit.share, 1)
+              : focusedDigitMin !== null && focusedDigitMax !== null
+                ? (focusedDigitMin === focusedDigitMax ? pct(focusedDigitMin, 1) : `${pct(focusedDigitMin, 1)}–${pct(focusedDigitMax, 1)}`)
+                : '—'}
           </div>
-          <div className="text-xs text-slate-300 mt-0.5">
-            {mostDigits.length && leastDigits.length
-              ? `High ${mostDigits.map(d => d.digit).join(',')} · Low ${leastDigits.map(d => d.digit).join(',')}`
-              : 'No eligible draws'}
+          <div className="text-xs text-slate-300 mt-0.5 tabular-nums">
+            {linkedFocus?.digit
+              ? `${linkedFocus.digit.occurrences} / ${analysis.digitObservations} slots`
+              : highlightDigits.length > 0
+                ? (activeLens === 'digits' && highlightDigits.length > 1
+                  ? 'Click a bar below to drill into 1 digit'
+                  : 'Highlighted on 0–9 baseline')
+                : mostDigits.length && leastDigits.length
+                  ? `High ${mostDigits.map(d => d.digit).join(',')} · Low ${leastDigits.map(d => d.digit).join(',')}`
+                  : 'No eligible draws'}
           </div>
-          <DigitMiniSparkline digitItems={digitItems} />
+          <DigitMiniSparkline digitItems={digitItems} highlightDigits={highlightDigits} />
         </button>
       </section>
-
-      {/* Focused Lens Switcher */}
-      {analysis.drawsAnalyzed > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Insight lens">
-            {LENSES.map(lens => {
-              const active = activeLens === lens.id;
-              return (
-                <button
-                  key={lens.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => switchLens(lens.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-                    active
-                      ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
-                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500 hover:text-white'
-                  }`}
-                >
-                  {lens.label}
-                </button>
-              );
-            })}
-          </div>
-          <span className="text-xs text-slate-300">
-            Click any row, cell, or bar to inspect draw proof &amp; bet tradeoffs
-          </span>
-        </div>
-      )}
 
       {/* Main Visual Workspace + Sticky Evidence Inspector */}
       {analysis.drawsAnalyzed === 0 ? (
@@ -1406,7 +1676,64 @@ export default function InsightsExplorer({
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-[1.15fr_0.85fr] gap-5">
-          <div className="space-y-5 min-w-0">
+          <div className="space-y-4 min-w-0">
+
+            {/* Unified Focus & View Bar */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-slate-300">
+                  {linkedFocus?.isFocused ? (
+                    <>Linked: <strong className="text-emerald-300 font-mono">{linkedFocus.focusLabel}</strong></>
+                  ) : (
+                    'Window overview'
+                  )}
+                </span>
+                {linkedFocus?.isFocused && (
+                  <>
+                    <button
+                      type="button"
+                      aria-pressed={filterToFocus}
+                      onClick={() => { setFilterToFocus(v => !v); setRowLimit(8); setRollLimit(8); }}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                        filterToFocus
+                          ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
+                          : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white'
+                      }`}
+                    >
+                      {filterToFocus ? 'Filtered to focus' : 'Filter to focus'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={resetFocus}
+                      className="px-2.5 py-1 rounded-lg text-xs font-semibold border border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                    >
+                      Reset
+                    </button>
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Insight lens">
+                {LENSES.map(lens => {
+                  const active = activeLens === lens.id;
+                  return (
+                    <button
+                      key={lens.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => switchLens(lens.id)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                        active
+                          ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
+                          : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white'
+                      }`}
+                    >
+                      {lens.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
             {/* 1. Recurrence Timeline Matrix */}
             {showRecurrence && (
@@ -1496,11 +1823,40 @@ export default function InsightsExplorer({
                 </div>
 
                 {visibleRows.length === 0 ? (
-                  <p className="text-xs text-slate-300 py-3">
-                    {cleanQuery
-                      ? `No ${isExactListMode ? 'exact numbers' : 'permutation families'} matching “${cleanQuery}” appeared in this view.`
-                      : `No ${comboMode === 'exactRepeats' ? 'exact repeats' : comboMode === 'changed' ? 'changed-order repeats' : 'entries'} occurred in these ${analysis.drawsAnalyzed} eligible draws.`}
-                  </p>
+                  <div className="text-xs text-slate-300 py-3 flex flex-wrap items-center gap-2">
+                    <span>
+                      {cleanQuery
+                        ? `No ${isExactListMode ? 'exact numbers' : 'permutation families'} matching “${cleanQuery}” appeared in this view.`
+                        : filterToFocus && linkedFocus?.isFocused
+                          ? (() => {
+                              const unfilteredCount = comboMode === 'exactRepeats'
+                                ? analysis.repeats.exactRepeats.length
+                                : comboMode === 'changed'
+                                  ? analysis.repeats.changedOrderRepeats.length
+                                  : comboMode === 'exact'
+                                    ? analysis.exactNumbers.length
+                                    : analysis.families.length;
+                              const modeLabel = comboMode === 'exactRepeats'
+                                ? 'exact repeats'
+                                : comboMode === 'changed'
+                                  ? 'changed-order repeats'
+                                  : comboMode === 'exact'
+                                    ? 'exact numbers'
+                                    : 'permutation families';
+                              return `No ${modeLabel} match focus ${linkedFocus.focusLabel} — ${unfilteredCount} exist in these ${analysis.drawsAnalyzed} eligible draws.`;
+                            })()
+                          : `No ${comboMode === 'exactRepeats' ? 'exact repeats' : comboMode === 'changed' ? 'changed-order repeats' : 'entries'} occurred in these ${analysis.drawsAnalyzed} eligible draws.`}
+                    </span>
+                    {filterToFocus && linkedFocus?.isFocused && !cleanQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setFilterToFocus(false)}
+                        className="text-emerald-300 hover:text-emerald-200 font-semibold underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded"
+                      >
+                        Show all in window
+                      </button>
+                    )}
+                  </div>
                 ) : (
                   <div className="space-y-2">
                     <div className="flex sm:hidden items-center justify-between px-1 text-xs font-medium text-slate-300 tabular-nums">
@@ -1521,6 +1877,10 @@ export default function InsightsExplorer({
                     {visibleRows.map(row => {
                       const key = isExactListMode ? row.number : row.familyKey;
                       const isSelected = activeSelection?.kind === (isExactListMode ? 'exact' : 'family') && activeSelection?.key === key;
+                      const isMatch = Boolean(
+                        linkedFocus?.isFocused
+                        && (isExactListMode ? linkedFocus.matchingNumbersSet?.has(key) : linkedFocus.matchingFamiliesSet?.has(key)),
+                      );
                       const isHovered = hoveredKey === `${comboMode}:${key}`;
                       return (
                         <button
@@ -1535,7 +1895,9 @@ export default function InsightsExplorer({
                           className={`w-full text-left rounded-xl border px-3 py-2.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                             isSelected
                               ? 'border-emerald-500 bg-emerald-500/10'
-                              : 'border-slate-800 bg-slate-950/50 hover:border-slate-600'
+                              : isMatch
+                                ? 'border-emerald-500/50 bg-emerald-500/5 hover:border-emerald-400'
+                                : 'border-slate-800 bg-slate-950/50 hover:border-slate-600'
                           }`}
                         >
                           <div className="grid grid-cols-1 sm:grid-cols-[110px_1fr_96px] gap-2 sm:gap-3 items-center">
@@ -1562,9 +1924,13 @@ export default function InsightsExplorer({
                               />
                               <div className="text-xs font-mono text-slate-200 truncate">
                                 {!isExactListMode
-                                  ? row.observedArrangements.slice(0, 5).map(a => `${a.number}${a.hits > 1 ? `(${a.hits}×)` : ''}`).join(' · ')
-                                    + (row.observedArrangements.length > 5 ? ` +${row.observedArrangements.length - 5}` : '')
-                                  : `Family ${row.familyKey} · ${row.draws.slice(0, 4).map(d => `#${d.drawNo}`).join(' · ')}${row.draws.length > 4 ? ` +${row.draws.length - 4}` : ''}`}
+                                  ? (row.observedArrangements.length > 0
+                                    ? row.observedArrangements.slice(0, 5).map(a => `${a.number}${a.hits > 1 ? `(${a.hits}×)` : ''}`).join(' · ')
+                                      + (row.observedArrangements.length > 5 ? ` +${row.observedArrangements.length - 5}` : '')
+                                    : '0 arrangements observed in this window')
+                                  : `Family ${row.familyKey} · ${row.draws.length > 0
+                                    ? `${row.draws.slice(0, 4).map(d => `#${d.drawNo}`).join(' · ')}${row.draws.length > 4 ? ` +${row.draws.length - 4}` : ''}`
+                                    : '0 hits in this window'}`}
                               </div>
                             </div>
 
@@ -1586,7 +1952,9 @@ export default function InsightsExplorer({
 
                           {isHovered && (
                             <div className="mt-1.5 text-xs text-emerald-200 tabular-nums">
-                              Last seen #{row.lastSeenDrawNo} ({row.lastSeenDate}) · click to inspect draw proof &amp; bet tradeoffs
+                              {row.lastSeenDrawNo != null
+                                ? `Last seen #${row.lastSeenDrawNo} (${row.lastSeenDate}) · click to inspect draw proof & bet tradeoffs`
+                                : 'Not observed in this window · click to inspect draw proof & bet tradeoffs'}
                             </div>
                           )}
                         </button>
@@ -1674,9 +2042,24 @@ export default function InsightsExplorer({
                 </div>
 
                 {visibleRolls.length === 0 ? (
-                  <p className="text-xs text-slate-300 py-2">
-                    No 3-digit prefixes matching “{cleanRollQuery}” appeared in these {analysis.drawsAnalyzed} eligible draws.
-                  </p>
+                  <div className="text-xs text-slate-300 py-2 flex flex-wrap items-center gap-2">
+                    <span>
+                      {cleanRollQuery
+                        ? `No 3-digit prefixes matching “${cleanRollQuery}” appeared in these ${analysis.drawsAnalyzed} eligible draws.`
+                        : filterToFocus && linkedFocus?.isFocused
+                          ? `No 3-digit prefixes match focus ${linkedFocus.focusLabel} — ${analysis.rollAnchors.length} exist in these ${analysis.drawsAnalyzed} eligible draws.`
+                          : `No 3-digit prefixes appeared in these ${analysis.drawsAnalyzed} eligible draws.`}
+                    </span>
+                    {filterToFocus && linkedFocus?.isFocused && !cleanRollQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setFilterToFocus(false)}
+                        className="text-emerald-300 hover:text-emerald-200 font-semibold underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded"
+                      >
+                        Show all in window
+                      </button>
+                    )}
+                  </div>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full min-w-[460px] text-xs tabular-nums border-separate border-spacing-y-1.5">
@@ -1693,6 +2076,7 @@ export default function InsightsExplorer({
                       <tbody>
                         {visibleRolls.map(r => {
                           const isSelected = activeSelection?.kind === 'rollAnchor' && activeSelection?.key === r.rollKey;
+                          const isMatch = Boolean(linkedFocus?.isFocused && linkedFocus.matchingPrefixesSet?.has(r.rollKey));
                           const hitByEnding = new Map(r.matchingNumbers.map(m => [m.number[3], m.hits]));
                           return (
                             <tr key={r.rollKey}>
@@ -1704,7 +2088,9 @@ export default function InsightsExplorer({
                                   className={`px-2.5 py-1.5 rounded-lg border font-mono text-sm font-extrabold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                                     isSelected
                                       ? 'border-emerald-500 bg-emerald-500/15 text-white'
-                                      : 'border-slate-800 bg-slate-950/60 text-white hover:border-slate-600'
+                                      : isMatch
+                                        ? 'border-emerald-500/60 bg-emerald-500/10 text-emerald-200 hover:border-emerald-400'
+                                        : 'border-slate-800 bg-slate-950/60 text-white hover:border-slate-600'
                                   }`}
                                 >
                                   {r.rollKey}
@@ -1814,6 +2200,7 @@ export default function InsightsExplorer({
                 <div className="space-y-2">
                   {analysis.structures.map(s => {
                     const isSelected = activeSelection?.kind === 'structure' && activeSelection?.key === s.id;
+                    const isMatch = Boolean(linkedFocus?.isFocused && linkedFocus.matchingStructureId === s.id);
                     const scaleMax = 0.6; // 60% axis covers 50.4% max share cleanly
                     const expPct = Math.min(100, (s.spaceShare / scaleMax) * 100);
                     const obsPct = Math.min(100, (s.share / scaleMax) * 100);
@@ -1831,7 +2218,9 @@ export default function InsightsExplorer({
                         className={`w-full text-left rounded-xl border px-3.5 py-3 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                           isSelected
                             ? 'border-emerald-500 bg-emerald-500/10'
-                            : 'border-slate-800 bg-slate-950/50 hover:border-slate-600'
+                            : isMatch
+                              ? 'border-emerald-500/60 bg-emerald-500/5 hover:border-emerald-400'
+                              : 'border-slate-800 bg-slate-950/50 hover:border-slate-600'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1839,6 +2228,11 @@ export default function InsightsExplorer({
                             <StructureGlyph id={s.id} />
                             <span className="text-sm font-bold text-white">{s.label}</span>
                             <span className="text-xs text-slate-300 font-mono">{s.permCount}p</span>
+                            {isMatch && !isSelected && (
+                              <span className="text-xs font-semibold text-emerald-300 bg-emerald-500/15 border border-emerald-500/40 rounded px-1.5 py-0.5">
+                                Focus
+                              </span>
+                            )}
                             <div className="flex flex-wrap gap-1">
                               {pills.map(p => (
                                 <span
@@ -1928,6 +2322,8 @@ export default function InsightsExplorer({
                   <div className="grid grid-cols-5 sm:grid-cols-10 gap-1.5">
                     {digitItems.map(d => {
                       const isSelected = activeSelection?.kind === 'digit' && activeSelection?.key === d.digit;
+                      const isHighlighted = highlightDigits.length > 0 && highlightDigitSet.has(d.digit);
+                      const isDimmed = highlightDigits.length > 0 && !isHighlighted;
                       const dev = d.share - 0.1;
                       const devPp = dev * 100;
                       const barPx = Math.max(3, Math.round((Math.abs(dev) / maxDigitDev) * 26));
@@ -1941,14 +2337,18 @@ export default function InsightsExplorer({
                           title={`Digit ${d.digit}: ${d.occurrences} (${pct(d.share, 1)}, ${devPp >= 0 ? '+' : ''}${devPp.toFixed(1)}%)`}
                           className={`flex flex-col items-center rounded-lg border p-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                             isSelected
-                              ? 'border-emerald-500 bg-emerald-500/10'
-                              : 'border-slate-800 bg-slate-900/60 hover:border-slate-600'
+                              ? 'border-emerald-500 bg-emerald-500/15'
+                              : isHighlighted
+                                ? 'border-emerald-500/60 bg-emerald-500/10 hover:border-emerald-400'
+                                : isDimmed
+                                  ? 'border-slate-800/70 bg-slate-900/40 hover:border-slate-600'
+                                  : 'border-slate-800 bg-slate-900/60 hover:border-slate-600'
                           }`}
                         >
                           <span className="text-xs font-mono font-semibold text-slate-200 tabular-nums">
                             {devPp >= 0 ? '+' : ''}{devPp.toFixed(1)}%
                           </span>
-                          <div className="w-full h-14 flex flex-col justify-center items-center my-1">
+                          <div className={`w-full h-14 flex flex-col justify-center items-center my-1 transition-opacity ${isDimmed ? 'opacity-35' : 'opacity-100'}`}>
                             <div className="h-7 w-full flex items-end justify-center">
                               {above && (
                                 <div
@@ -1982,6 +2382,7 @@ export default function InsightsExplorer({
                         <th className="text-left font-semibold pr-2">Pos</th>
                         {digitItems.map(d => {
                           const isSelected = activeSelection?.kind === 'digit' && activeSelection?.key === d.digit;
+                          const isHighlighted = highlightDigits.length > 0 && highlightDigitSet.has(d.digit);
                           return (
                             <th key={d.digit} className="text-center font-mono">
                               <button
@@ -1989,7 +2390,7 @@ export default function InsightsExplorer({
                                 aria-pressed={isSelected}
                                 onClick={() => selectItem({ kind: 'digit', key: d.digit }, 'digits')}
                                 className={`w-full py-1 rounded font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-                                  isSelected ? 'bg-emerald-500/20 text-emerald-200' : 'text-white hover:bg-slate-800'
+                                  isSelected || isHighlighted ? 'bg-emerald-500/20 text-emerald-200' : 'text-white hover:bg-slate-800'
                                 }`}
                               >
                                 {d.digit}
@@ -2011,6 +2412,8 @@ export default function InsightsExplorer({
                               const intensity = (cnt - minPosCount) / posSpan;
                               const alpha = (0.12 + intensity * 0.48).toFixed(2);
                               const isSelected = activeSelection?.kind === 'digit' && activeSelection?.key === d.digit;
+                              const isPosMatch = linkedFocus?.highlightPositions?.[pos] === d.digit;
+                              const isHighlighted = highlightDigits.length > 0 && highlightDigitSet.has(d.digit);
                               return (
                                 <td key={d.digit} className="p-0">
                                   <button
@@ -2019,7 +2422,11 @@ export default function InsightsExplorer({
                                     onClick={() => selectItem({ kind: 'digit', key: d.digit }, 'digits')}
                                     title={`${POSITION_LABELS[pos]} digit ${d.digit}: ${cnt} / ${analysis.observations}`}
                                     className={`w-full py-1.5 rounded font-mono font-semibold text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-                                      isSelected ? 'ring-1 ring-emerald-400' : ''
+                                      isPosMatch
+                                        ? 'ring-2 ring-white'
+                                        : isSelected || isHighlighted
+                                          ? 'ring-1 ring-emerald-400'
+                                          : ''
                                     }`}
                                     style={{ backgroundColor: `rgba(4, 120, 87, ${alpha})` }}
                                   >
@@ -2051,6 +2458,10 @@ export default function InsightsExplorer({
                 exactContext={exactContext}
                 onSelectExact={(num) => selectItem({ kind: 'exact', key: num }, mobileSection)}
                 onSelectFamily={(fk) => selectItem({ kind: 'family', key: fk }, mobileSection)}
+                onSelectRoll={(rk) => selectItem({ kind: 'rollAnchor', key: rk }, mobileSection)}
+                onSelectDigit={(d) => selectItem({ kind: 'digit', key: d }, mobileSection)}
+                onSelectPair={(p) => selectItem({ kind: 'pair', key: p }, mobileSection)}
+                onResetFocus={activeSelection ? resetFocus : null}
                 onUseInPlanner={onUseInPlanner}
               />
             </div>

@@ -12,7 +12,8 @@ import {
 } from '../src/engines/fourd/betMath.js';
 import {
   chiSquareByPosition, chiSquareUpperTail, numberInsights, digitFrequencies,
-  validateDrawRecord, shouldAcceptHostedArchive, analyzeDraws, numberContextFromAnalysis, pairsOfNumber,
+  validateDrawRecord, shouldAcceptHostedArchive, analyzeDraws, numberContextFromAnalysis,
+  deriveLinkedFocusSummary, pairsOfNumber,
 } from '../src/engines/fourd/drawStats.js';
 import fs from 'node:fs';
 import { plan, MODES } from '../src/engines/fourd/budgetPlanner.js';
@@ -1109,6 +1110,27 @@ check('shouldAcceptHostedArchive accepts >=80% payloads and rejects empty or tru
   shouldAcceptHostedArchive(baseline10.slice(0, 8), baseline10).ok === true
   && shouldAcceptHostedArchive(baseline10.slice(0, 7), baseline10).reason === 'truncated'
   && shouldAcceptHostedArchive([], baseline10).reason === 'empty');
+
+const linkOverview = deriveLinkedFocusSummary(null, hosted30);
+const linkExact = deriveLinkedFocusSummary({ kind: 'exact', key: '0529' }, hosted30);
+const linkZero = deriveLinkedFocusSummary({ kind: 'exact', key: '9999' }, recMulti);
+const linkFamily = deriveLinkedFocusSummary({ kind: 'family', key: '0012' }, recMulti);
+const linkRoll = deriveLinkedFocusSummary({ kind: 'rollAnchor', key: '001_' }, rollFixture);
+const linkStruct = deriveLinkedFocusSummary({ kind: 'structure', key: '4-alike' }, hosted30);
+const linkPair = deriveLinkedFocusSummary({ kind: 'pair', key: '01' }, recSingle);
+const linkDigit = deriveLinkedFocusSummary({ kind: 'digit', key: '1' }, recSingle);
+check('deriveLinkedFocusSummary links overview and all 6 selection kinds with complete synthetic keys',
+  linkOverview.isFocused === false && linkOverview.exact.number === hosted30.exactNumbers[0].number
+  && linkExact.isFocused === true && linkExact.exact.hits === hosted30.byExact['0529'].hits
+  && linkExact.family.familyKey === '0259' && linkExact.roll.rollKey === '052_'
+  && linkExact.highlightPositions.join('') === '0529'
+  && linkZero.exact.hits === 0 && linkZero.exact.lastSeenDrawNo === null && linkZero.exact.lastSeenDate === null
+  && Array.isArray(linkZero.exact.evidence) && linkZero.family.familyKey === '9999' && linkZero.roll.rollKey === '999_'
+  && linkFamily.family.hits === 3 && linkFamily.exact.number === '0012' && linkFamily.roll.rollKey === '001_'
+  && linkRoll.roll.hits === 4 && linkRoll.exact.number === '0012' && linkRoll.highlightPositions.slice(0, 3).join('') === '001'
+  && linkStruct.structure.id === '4-alike' && linkStruct.matchingStructureId === '4-alike'
+  && linkPair.pair.pair === '01' && linkPair.highlightDigits.join(',') === '0,1'
+  && linkDigit.digit.digit === '1' && linkDigit.matchingFamiliesSet.has('0012'));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {

@@ -881,6 +881,278 @@ export function numberContextFromAnalysis(number, analysis) {
   };
 }
 
+function emptyExactRecord(num) {
+  const fk = familyKeyOf(num);
+  const perms = permCount(num);
+  const struct = structureOf(num);
+  return {
+    number: num,
+    familyKey: fk,
+    permCount: perms,
+    structure: struct.id,
+    structureLabel: struct.label,
+    hits: 0,
+    drawCount: 0,
+    rate: 0,
+    lastSeenGap: null,
+    lastSeenDrawNo: null,
+    lastSeenDate: null,
+    isExactRepeat: false,
+    evidence: [],
+    draws: [],
+  };
+}
+
+function emptyFamilyRecord(fk) {
+  const perms = permCount(fk);
+  const struct = structureOf(fk);
+  return {
+    familyKey: fk,
+    permCount: perms,
+    structure: struct.id,
+    structureLabel: struct.label,
+    hits: 0,
+    drawCount: 0,
+    rate: 0,
+    observedArrangements: [],
+    distinctArrangementsSeen: 0,
+    hasCrossDrawRecurrence: false,
+    hasExactRepeat: false,
+    hasChangedOrderRepeat: false,
+    lastSeenGap: null,
+    lastSeenDrawNo: null,
+    lastSeenDate: null,
+    evidence: [],
+    draws: [],
+  };
+}
+
+function emptyRollRecord(rollKey, observations = 0) {
+  return {
+    rollKey,
+    prefix: rollKey.slice(0, 3),
+    hits: 0,
+    drawCount: 0,
+    distinctEndingsSeen: 0,
+    observedEndings: [],
+    rate: 0,
+    expectedInWindow: observations * (10 / NUMBER_SPACE),
+    lastSeenGap: null,
+    lastSeenDrawNo: null,
+    lastSeenDate: null,
+    matchingNumbers: [],
+    evidence: [],
+    draws: [],
+  };
+}
+
+export function deriveLinkedFocusSummary(selection, analysis) {
+  if (!analysis || analysis.drawsAnalyzed === 0) return null;
+
+  const topExact = analysis.exactNumbers[0] || null;
+  const topFamily = analysis.families[0] || null;
+  const topRoll = analysis.rollAnchors[0] || null;
+  const topStructure = analysis.structures[0] || null;
+
+  const makeFocus = (overrides) => ({
+    isFocused: true,
+    focusKind: 'overview',
+    focusKey: null,
+    focusLabel: 'Window leaders',
+    exact: null,
+    family: null,
+    roll: null,
+    structure: topStructure,
+    digit: null,
+    pair: null,
+    highlightDigits: [],
+    highlightPositions: null,
+    matchingNumbersSet: null,
+    matchingFamiliesSet: null,
+    matchingPrefixesSet: null,
+    matchingStructureId: null,
+    ...overrides,
+  });
+
+  if (!selection) {
+    return makeFocus({
+      isFocused: false,
+      exact: topExact,
+      family: topFamily,
+      roll: topRoll,
+      structure: topStructure,
+    });
+  }
+
+  if (selection.kind === 'exact' && isValidFourDigit(selection.key)) {
+    const num = selection.key;
+    const exact = analysis.byExact?.[num] || emptyExactRecord(num);
+    const fk = exact.familyKey;
+    const family = analysis.byFamily?.[fk] || emptyFamilyRecord(fk);
+    const rollKey = `${num.slice(0, 3)}_`;
+    const roll = analysis.byRollAnchor?.[rollKey] || emptyRollRecord(rollKey, analysis.observations);
+    const structure = analysis.structures.find(s => s.id === exact.structure) || topStructure;
+    return makeFocus({
+      focusKind: 'exact',
+      focusKey: num,
+      focusLabel: `Number ${num}`,
+      exact,
+      family,
+      roll,
+      structure,
+      highlightDigits: [...new Set(num.split(''))],
+      highlightPositions: num.split(''),
+      matchingNumbersSet: new Set([num, ...family.observedArrangements.map(a => a.number)]),
+      matchingFamiliesSet: new Set([fk]),
+      matchingPrefixesSet: new Set([rollKey, ...family.observedArrangements.map(a => `${a.number.slice(0, 3)}_`)]),
+      matchingStructureId: exact.structure,
+    });
+  }
+
+  if (selection.kind === 'family' && analysis.byFamily?.[selection.key]) {
+    const family = analysis.byFamily[selection.key];
+    const topArrNum = family.observedArrangements[0]?.number || family.familyKey;
+    const exact = analysis.byExact?.[topArrNum] || emptyExactRecord(topArrNum);
+    const prefixCounts = new Map();
+    for (const arr of family.observedArrangements) {
+      const rk = `${arr.number.slice(0, 3)}_`;
+      prefixCounts.set(rk, (prefixCounts.get(rk) || 0) + arr.hits);
+    }
+    const bestRollKey = [...prefixCounts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] || `${topArrNum.slice(0, 3)}_`;
+    const roll = analysis.byRollAnchor?.[bestRollKey] || emptyRollRecord(bestRollKey, analysis.observations);
+    const structure = analysis.structures.find(s => s.id === family.structure) || topStructure;
+    return makeFocus({
+      focusKind: 'family',
+      focusKey: family.familyKey,
+      focusLabel: `Family ${family.familyKey}`,
+      exact,
+      family,
+      roll,
+      structure,
+      highlightDigits: [...new Set(family.familyKey.split(''))],
+      matchingNumbersSet: new Set(family.observedArrangements.map(a => a.number)),
+      matchingFamiliesSet: new Set([family.familyKey]),
+      matchingPrefixesSet: new Set(family.observedArrangements.map(a => `${a.number.slice(0, 3)}_`)),
+      matchingStructureId: family.structure,
+    });
+  }
+
+  if (selection.kind === 'rollAnchor' && /^\d{3}_$/.test(String(selection.key))) {
+    const rollKey = selection.key;
+    const roll = analysis.byRollAnchor?.[rollKey] || emptyRollRecord(rollKey, analysis.observations);
+    const topMatchNum = roll.matchingNumbers[0]?.number || `${roll.prefix}0`;
+    const exact = analysis.byExact?.[topMatchNum] || emptyExactRecord(topMatchNum);
+    const famKeys = new Set(roll.matchingNumbers.map(m => familyKeyOf(m.number)));
+    const family = analysis.families.find(f => famKeys.has(f.familyKey))
+      || analysis.byFamily?.[exact.familyKey]
+      || emptyFamilyRecord(exact.familyKey);
+    const structure = analysis.structures.find(s => s.id === family.structure) || topStructure;
+    return makeFocus({
+      focusKind: 'rollAnchor',
+      focusKey: rollKey,
+      focusLabel: `4D Roll ${rollKey}`,
+      exact,
+      family,
+      roll,
+      structure,
+      highlightDigits: [...new Set(roll.prefix.split(''))],
+      highlightPositions: [roll.prefix[0], roll.prefix[1], roll.prefix[2], null],
+      matchingNumbersSet: new Set(roll.matchingNumbers.map(m => m.number)),
+      matchingFamiliesSet: famKeys.size > 0 ? famKeys : new Set([family.familyKey]),
+      matchingPrefixesSet: new Set([rollKey]),
+      matchingStructureId: family.structure,
+    });
+  }
+
+  if (selection.kind === 'structure') {
+    const structure = analysis.structures.find(s => s.id === selection.key);
+    if (structure) {
+      const matchingNums = new Set(structure.matchingNumbers.map(m => m.number));
+      const exact = structure.matchingNumbers[0] ? analysis.byExact?.[structure.matchingNumbers[0].number] : null;
+      const family = analysis.families.find(f => f.structure === structure.id) || null;
+      const roll = analysis.rollAnchors.find(r => r.matchingNumbers.some(m => matchingNums.has(m.number))) || null;
+      return makeFocus({
+        focusKind: 'structure',
+        focusKey: structure.id,
+        focusLabel: structure.label,
+        exact,
+        family,
+        roll,
+        structure,
+        matchingNumbersSet: matchingNums,
+        matchingFamiliesSet: new Set(analysis.families.filter(f => f.structure === structure.id).map(f => f.familyKey)),
+        matchingPrefixesSet: new Set(structure.matchingNumbers.map(m => `${m.number.slice(0, 3)}_`)),
+        matchingStructureId: structure.id,
+      });
+    }
+  }
+
+  if (selection.kind === 'digit') {
+    const digitRec = analysis.digits?.items?.[Number(selection.key)];
+    if (digitRec) {
+      const d = digitRec.digit;
+      const matchingNums = new Set(digitRec.matchingNumbers.map(m => m.number));
+      const exact = digitRec.matchingNumbers[0] ? analysis.byExact?.[digitRec.matchingNumbers[0].number] : null;
+      const family = analysis.families.find(f => f.familyKey.includes(d)) || null;
+      const roll = analysis.rollAnchors.find(r => r.prefix.includes(d) || r.matchingNumbers.some(m => m.number.includes(d))) || null;
+      const structure = exact ? analysis.structures.find(s => s.id === exact.structure) : topStructure;
+      return makeFocus({
+        focusKind: 'digit',
+        focusKey: d,
+        focusLabel: `Digit ${d}`,
+        exact,
+        family,
+        roll,
+        structure,
+        digit: digitRec,
+        highlightDigits: [d],
+        matchingNumbersSet: matchingNums,
+        matchingFamiliesSet: new Set(analysis.families.filter(f => f.familyKey.includes(d)).map(f => f.familyKey)),
+        matchingPrefixesSet: new Set(
+          analysis.rollAnchors
+            .filter(r => r.prefix.includes(d) || r.matchingNumbers.some(m => m.number.includes(d)))
+            .map(r => r.rollKey),
+        ),
+      });
+    }
+  }
+
+  if (selection.kind === 'pair' && analysis.byPair?.[selection.key]) {
+    const pairRec = analysis.byPair[selection.key];
+    const matchingNums = new Set(pairRec.matchingNumbers.map(m => m.number));
+    const exact = pairRec.matchingNumbers[0] ? analysis.byExact?.[pairRec.matchingNumbers[0].number] : null;
+    const family = analysis.families.find(f => f.observedArrangements.some(a => matchingNums.has(a.number))) || null;
+    const roll = analysis.rollAnchors.find(r => r.matchingNumbers.some(m => matchingNums.has(m.number))) || null;
+    const structure = exact ? analysis.structures.find(s => s.id === exact.structure) : topStructure;
+    const uniqueDigits = pairRec.pair[0] === pairRec.pair[1] ? [pairRec.pair[0]] : [pairRec.pair[0], pairRec.pair[1]];
+    return makeFocus({
+      focusKind: 'pair',
+      focusKey: pairRec.pair,
+      focusLabel: `Pair ${pairRec.pair}`,
+      exact,
+      family,
+      roll,
+      structure,
+      pair: pairRec,
+      highlightDigits: uniqueDigits,
+      matchingNumbersSet: matchingNums,
+      matchingFamiliesSet: new Set(
+        analysis.families
+          .filter(f => f.observedArrangements.some(a => matchingNums.has(a.number)))
+          .map(f => f.familyKey),
+      ),
+      matchingPrefixesSet: new Set(
+        analysis.rollAnchors
+          .filter(r => r.matchingNumbers.some(m => matchingNums.has(m.number)))
+          .map(r => r.rollKey),
+      ),
+    });
+  }
+
+  return null;
+}
+
 // ---------- archive context for legacy callers (descriptive only) -----------
 
 // Times a number appeared in the archive vs expected (draws × 23/10000 on
