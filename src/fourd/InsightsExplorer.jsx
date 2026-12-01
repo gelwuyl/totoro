@@ -1171,8 +1171,9 @@ export default function InsightsExplorer({
   refreshState = { status: 'idle', lastCheckedAt: null, message: null },
   onRefresh,
   onUseInPlanner,
+  initialLens = 'recurrence',
 }) {
-  const [activeLens, setActiveLens] = useState('recurrence'); // 'recurrence' | 'roll' | 'structures' | 'digits' | 'all'
+  const [activeLens, setActiveLens] = useState(initialLens); // 'recurrence' | 'roll' | 'structures' | 'digits' | 'all'
   const [comboMode, setComboMode] = useState('families'); // 'families' | 'changed' | 'exactRepeats' | 'exact'
   const [query, setQuery] = useState('');
   const [rowLimit, setRowLimit] = useState(8);
@@ -2295,7 +2296,7 @@ export default function InsightsExplorer({
 
             {(activeLens === 'structures' || (activeLens === 'all' && mobileSection === 'structures')) && mobileInspector}
 
-            {/* 4. Digits & Positions — 10% Deviation Chart + 4x10 Positional Heatmap */}
+            {/* 4. Digits & Positions — 10% Deviation Chart + 10x4 Positional Heatmap */}
             {showDigits && (
               <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xl space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -2380,51 +2381,49 @@ export default function InsightsExplorer({
                   </div>
                 </div>
 
-                {/* 4x10 Positional Heatmap */}
+                {/* 10x4 Positional Heatmap (digits 0-9 as rows, 1st-4th as columns) */}
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[480px] text-xs tabular-nums border-separate border-spacing-1">
+                  <table className="w-full text-xs tabular-nums border-separate border-spacing-1">
                     <thead>
                       <tr className="text-slate-300">
-                        <th className="text-left font-semibold pr-2">Pos</th>
-                        {digitItems.map(d => {
-                          const isSelected = activeSelection?.kind === 'digit' && activeSelection?.key === d.digit;
-                          const isHighlighted = highlightDigits.length > 0 && highlightDigitSet.has(d.digit);
-                          return (
-                            <th key={d.digit} className="text-center font-mono">
+                        <th scope="col" className="text-left font-semibold pr-2">Digit</th>
+                        {[0, 1, 2, 3].map(pos => (
+                          <th key={pos} scope="col" className="text-center font-semibold">
+                            {POSITION_SHORT[pos]}
+                          </th>
+                        ))}
+                        <th scope="col" className="text-right font-semibold pl-2">Total</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {digitItems.map(d => {
+                        const isSelected = activeSelection?.kind === 'digit' && activeSelection?.key === d.digit;
+                        const isHighlighted = highlightDigits.length > 0 && highlightDigitSet.has(d.digit);
+                        return (
+                          <tr key={d.digit}>
+                            <th scope="row" className="p-0 text-left font-mono">
                               <button
                                 type="button"
                                 aria-pressed={isSelected}
                                 onClick={() => selectItem({ kind: 'digit', key: d.digit }, 'digits')}
-                                className={`w-full py-1 rounded font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                                className={`w-full py-1.5 px-2 rounded font-bold text-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                                   isSelected || isHighlighted ? 'bg-emerald-500/20 text-emerald-200' : 'text-white hover:bg-slate-800'
                                 }`}
                               >
                                 {d.digit}
                               </button>
                             </th>
-                          );
-                        })}
-                        <th className="text-right font-semibold pl-2">All-draw p</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {[0, 1, 2, 3].map(pos => {
-                        const chiRow = chi[pos];
-                        return (
-                          <tr key={pos}>
-                            <td className="font-semibold text-slate-200 pr-2 whitespace-nowrap">{POSITION_SHORT[pos]}</td>
-                            {digitItems.map(d => {
+                            {[0, 1, 2, 3].map(pos => {
                               const cnt = d.positionCounts[pos];
                               const intensity = (cnt - minPosCount) / posSpan;
                               const alpha = (0.12 + intensity * 0.48).toFixed(2);
-                              const isSelected = activeSelection?.kind === 'digit' && activeSelection?.key === d.digit;
                               const isPosMatch = linkedFocus?.highlightPositions?.[pos] === d.digit;
-                              const isHighlighted = highlightDigits.length > 0 && highlightDigitSet.has(d.digit);
                               return (
-                                <td key={d.digit} className="p-0">
+                                <td key={pos} className="p-0">
                                   <button
                                     type="button"
                                     aria-pressed={isSelected}
+                                    aria-label={`${POSITION_LABELS[pos]} digit ${d.digit}: ${cnt} of ${analysis.observations}`}
                                     onClick={() => selectItem({ kind: 'digit', key: d.digit }, 'digits')}
                                     title={`${POSITION_LABELS[pos]} digit ${d.digit}: ${cnt} / ${analysis.observations}`}
                                     className={`w-full py-1.5 rounded font-mono font-semibold text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
@@ -2442,12 +2441,32 @@ export default function InsightsExplorer({
                               );
                             })}
                             <td className="pl-2 text-right font-mono text-slate-200 whitespace-nowrap">
-                              {chiRow?.p === null ? '—' : chiRow.p >= 0.001 ? chiRow.p.toFixed(2) : chiRow.p.toExponential(1)}
+                              {d.occurrences} <span className="text-slate-300">({pct(d.share, 1)})</span>
                             </td>
                           </tr>
                         );
                       })}
                     </tbody>
+                    <tfoot>
+                      <tr className="text-slate-300">
+                        <th
+                          scope="row"
+                          title="Chi-square p-value across all eligible loaded draws"
+                          className="border-t border-slate-800 pt-2 pr-2 text-left font-semibold whitespace-nowrap"
+                        >
+                          All-draw p
+                        </th>
+                        {[0, 1, 2, 3].map(pos => {
+                          const chiRow = chi[pos];
+                          return (
+                            <td key={pos} className="border-t border-slate-800 pt-2 text-center font-mono text-slate-200 whitespace-nowrap">
+                              {chiRow?.p === null ? '—' : chiRow.p >= 0.001 ? chiRow.p.toFixed(2) : chiRow.p.toExponential(1)}
+                            </td>
+                          );
+                        })}
+                        <td className="border-t border-slate-800 pt-2 pl-2" />
+                      </tr>
+                    </tfoot>
                   </table>
                 </div>
               </section>
