@@ -49,6 +49,8 @@ analyzeDraws(draws, { window = 30, excludeSweep = true } = {}) -> {
   dateRange,                // { newestDrawNo, newestDate, oldestDrawNo, oldestDate } | null
   newestLoaded,             // { drawNo, date, isSweepDay } | null
   newestEligible,           // { drawNo, date } | null
+  eligibleDraws,            // all validated eligible draws (pre-window, used by Fairness audit)
+  windowDraws,              // newest D eligible draws in the active window
   exactNumbers,             // ranked exact-number summaries + dated tier evidence
   families,                 // ranked permutation-family summaries + distinct-draw/repeat flags
   pairs,                    // all 55 unordered pairs (00..99) with presence counts & matching numbers
@@ -57,6 +59,7 @@ analyzeDraws(draws, { window = 30, excludeSweep = true } = {}) -> {
   repeats,                  // cross-draw family recurrences, exact repeats, changed-order repeats
   byExact,                  // lookup index for exact numbers
   byFamily,                 // lookup index for permutation families
+  byPair,                   // lookup index for unordered pairs
 }
 
 // Exact-number context derived strictly from the shared snapshot
