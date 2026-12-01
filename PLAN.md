@@ -53,12 +53,14 @@ analyzeDraws(draws, { window = 30, excludeSweep = true } = {}) -> {
   windowDraws,              // newest D eligible draws in the active window
   exactNumbers,             // ranked exact-number summaries + dated tier evidence
   families,                 // ranked permutation-family summaries + distinct-draw/repeat flags
+  rollAnchors,              // ranked 3-digit 4D Roll prefixes (ABC_, 4th digit rolls) + observed endings
   pairs,                    // all 55 unordered pairs (00..99) with presence counts & matching numbers
   digits,                   // overall 0..9 counts (out of 4N) + positional 4x10 counts (out of N) + matching numbers
   structures,               // all 5 structure classes with observed counts/shares & space sizes
   repeats,                  // cross-draw family recurrences, exact repeats, changed-order repeats
   byExact,                  // lookup index for exact numbers
   byFamily,                 // lookup index for permutation families
+  byRollAnchor,             // lookup index for 3-digit 4D Roll anchors
   byPair,                   // lookup index for unordered pairs
 }
 
@@ -97,12 +99,12 @@ numberContextFromAnalysis(number, analysis) -> {
 - **Replay isolation:** `slipReplay` continues to run over the full loaded archive including Sweep draws by default; the Insights window never filters replay.
 - **Hosted validation & session import overlay:** Hosted JSON rows pass `validateDrawRecord` before entering shared state; invalid rows cannot displace valid rows or reach `Records`. Local CSV imports live in an in-session overlay keyed by `drawNo`. Hosted refreshes update the underlying hosted layer while local overrides retain precedence for matching `drawNo` values (including when a delayed initial fetch resolves after an import). Refresh failures preserve existing data and update only check status.
 - **Separate status timestamps:** Track and display `lastCheckedAt` / refresh outcome (`advanced` | `unchanged` | `error` | `checking`), `newestLoaded`, `newestEligible`, and dataset source (`seed` | `hosted` | `imported` | `mixed`) separately. Never claim a successful hosted check proves Singapore Pools has published no newer draw.
-- **Audit separation:** Fairness Check (live chi-square over all validated eligible loaded draws, withholding verdicts when `D === 0`) and Edge Tester (`4d_signal_report.json`, offline walk-forward audit with its own generation timestamp and draw count) live inside a collapsed optional audit disclosure, explicitly labeled as separate from the selected explorer window and any local CSV import.
+- **Audit separation:** Fairness Check (live chi-square over all validated eligible loaded draws, withholding verdicts when `D === 0`) and Edge Tester (`4d_signal_report.json`, offline walk-forward audit with its own generation timestamp and draw count) are integrated directly where they substantiate the UI—Fairness status inside `Individual digits & positions` and the combined Fairness & Edge proof strip inside the top `Draw Insights` card—with explicit scope labels separating them from the selected explorer window and local CSV imports.
 
 ### UI & Interaction Architecture
 
-- **Single connected workspace:** One left-aligned scope bar (`10` / `30` / `100` / `all` eligible draws, actual date span, `D` draws / `N` winning numbers, source/freshness status, and explicit `Refresh` button) governs every view below it.
-- **Explorer flow:** Combination families and exact numbers lead, paired with a selectable evidence panel (side-by-side on desktop, stacked cleanly at `375px`), followed by unordered pair presence, five-structure breakdown, individual-digit/position drill-down, dated recurrence history (exact vs changed-order repeats), and mathematical bet-type tradeoffs.
+- **Single connected workspace:** One left-aligned scope bar (`10` / `30` / `100` / `all` eligible draws, actual date span, `D` draws / `N` winning numbers, source/freshness status, explicit `Refresh` button, and inline Fairness & Edge proof strip) governs every view below it. Section descriptions are phrased as the concrete questions each view answers.
+- **Cohesive explorer flow:** One unified `Combinations & recurrence` card (`All families`, `Changed-order repeats`, `Exact repeats`, `Exact numbers`) leads alongside a sticky `EvidenceInspector` (`AppShell` uses `overflow-x-clip` so `position: sticky` stays pinned beside every section on desktop, stacked cleanly under the active section at `375px`), followed by `4D Roll anchors (3 fixed + 4th digit rolls)` (`ABC_` prefixes aligned 1-to-1 with `ROLL_POSITION = 3`), `Number structures & bet-type fit` (all 5 classes with bet-type alignment), and `Individual digits & positions` (with integrated positional uniformity status and expandable chi-square table). Unordered 2-digit pairs remain contextual inside exact-number inspection and `PlannerNumberContext` rather than cluttering the main scroll flow.
 - **Visual & accessibility discipline:** Retain the dark slate/emerald palette (`#0f172a` surface, validated `#059669` single-series chart mark), system typography, proportional display figures with `tabular-nums` in aligned tables, keyboard-operable controls, hover/focus parity, and full numeric equivalents without relying on color alone.
 
 ## Testing Decisions

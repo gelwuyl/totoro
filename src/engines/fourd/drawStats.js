@@ -394,6 +394,7 @@ export function analyzeDraws(draws, { window = 30, excludeSweep = true } = {}) {
 
   const exactMap = new Map();
   const familyMap = new Map();
+  const rollAnchorMap = new Map();
   const pairMap = new Map(
     ALL_CANONICAL_PAIRS.map(pair => {
       const isDouble = pair[0] === pair[1];
@@ -488,6 +489,37 @@ export function analyzeDraws(draws, { window = 30, excludeSweep = true } = {}) {
       fam.drawSet.add(draw.drawNo);
       fam.arrangements.set(num, (fam.arrangements.get(num) || 0) + 1);
       fam.evidence.push({
+        drawNo: draw.drawNo,
+        date: draw.date,
+        number: num,
+        tier: item.tier,
+        tierLabel: item.tierLabel,
+      });
+
+      // 4D Roll anchor aggregation (3 fixed digits + 4th digit rolls, matching ROLL_POSITION = 3)
+      const prefix = num.slice(0, 3);
+      const rollKey = `${prefix}_`;
+      let ra = rollAnchorMap.get(rollKey);
+      if (!ra) {
+        ra = {
+          rollKey,
+          prefix,
+          hits: 0,
+          drawSet: new Set(),
+          endings: new Set(),
+          matchingMap: new Map(),
+          lastSeenIndex: drawIdx,
+          lastSeenDrawNo: draw.drawNo,
+          lastSeenDate: draw.date,
+          evidence: [],
+        };
+        rollAnchorMap.set(rollKey, ra);
+      }
+      ra.hits++;
+      ra.drawSet.add(draw.drawNo);
+      ra.endings.add(num[3]);
+      ra.matchingMap.set(num, (ra.matchingMap.get(num) || 0) + 1);
+      ra.evidence.push({
         drawNo: draw.drawNo,
         date: draw.date,
         number: num,
@@ -656,6 +688,27 @@ export function analyzeDraws(draws, { window = 30, excludeSweep = true } = {}) {
     };
   });
 
+  const rollAnchors = [...rollAnchorMap.values()]
+    .map(ra => ({
+      rollKey: ra.rollKey,
+      prefix: ra.prefix,
+      hits: ra.hits,
+      drawCount: ra.drawSet.size,
+      distinctEndingsSeen: ra.endings.size,
+      observedEndings: [...ra.endings].sort(),
+      rate: observations > 0 ? ra.hits / observations : 0,
+      expectedInWindow: observations * (10 / NUMBER_SPACE),
+      lastSeenGap: ra.lastSeenIndex,
+      lastSeenDrawNo: ra.lastSeenDrawNo,
+      lastSeenDate: ra.lastSeenDate,
+      matchingNumbers: toMatchingList(ra.matchingMap),
+      evidence: ra.evidence,
+      draws: groupEvidenceByDraw(ra.evidence),
+    }))
+    .sort((a, b) => b.hits - a.hits || b.distinctEndingsSeen - a.distinctEndingsSeen || a.rollKey.localeCompare(b.rollKey));
+
+  const byRollAnchor = Object.fromEntries(rollAnchors.map(r => [r.rollKey, r]));
+
   const repeats = {
     crossDrawFamilies: families
       .filter(f => f.hasCrossDrawRecurrence)
@@ -684,12 +737,14 @@ export function analyzeDraws(draws, { window = 30, excludeSweep = true } = {}) {
     windowDraws,
     exactNumbers,
     families,
+    rollAnchors,
     pairs,
     digits,
     structures,
     repeats,
     byExact,
     byFamily,
+    byRollAnchor,
     byPair,
   };
 }

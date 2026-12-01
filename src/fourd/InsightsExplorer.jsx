@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { validateReport, verdictCopy, liftCopy } from '../engines/fourd/signalLab.js';
+import { NUMBER_SPACE } from '../engines/fourd/constants.js';
 import {
   betTradeoffsFor,
   chiSquareByPosition,
@@ -33,7 +34,7 @@ function VerdictBadge({ kind, children, title }) {
   );
 }
 
-function EdgeTesterPanel() {
+function useEdgeReport() {
   const [state, setState] = useState({ status: 'loading', report: null });
   useEffect(() => {
     let cancelled = false;
@@ -43,152 +44,151 @@ function EdgeTesterPanel() {
       .catch(() => { if (!cancelled) setState({ status: 'missing', report: null }); });
     return () => { cancelled = true; };
   }, []);
-
-  const verdictKind = { 'no-edge': 'good', inconclusive: 'watch', suspicious: 'bad' };
-
-  return (
-    <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3">
-      <div className="flex items-center gap-2 flex-wrap">
-        <h3 className="text-base font-bold text-white">Edge Tester (offline CI audit)</h3>
-        <span className="text-[11px] bg-slate-800 text-slate-300 border border-slate-700 px-2 py-0.5 rounded-full font-semibold">
-          walk-forward · uniform baseline · FDR-corrected
-        </span>
-      </div>
-      <p className="text-xs text-slate-400 leading-relaxed">
-        Scope: published offline report (<code className="bg-slate-800 px-1 rounded text-emerald-300">4d_signal_report.json</code>).
-        It reflects the CI archive snapshot at generation time — not your selected explorer window or any local CSV imports.
-      </p>
-
-      {state.status === 'loading' && <div className="text-xs text-slate-400">Checking for the latest battery report…</div>}
-
-      {state.status === 'missing' && (
-        <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 text-xs text-slate-400 leading-relaxed">
-          No published battery report found. With only the {FOURD_SEED_DRAWS.length} seeded draws, walk-forward tests lack power; the CI pipeline publishes <code className="bg-slate-800 px-1 rounded text-emerald-300">4d_signal_report.json</code> after archive refreshes.
-        </div>
-      )}
-
-      {state.status === 'loaded' && (() => {
-        const v = validateReport(state.report);
-        if (!v.ok) {
-          return (
-            <div className="bg-rose-950/40 border border-rose-800/60 rounded-lg p-3 text-xs text-rose-200">
-              The published report failed the contract check and is withheld: {v.errors.join('; ')}.
-            </div>
-          );
-        }
-        const r = state.report;
-        return (
-          <div className="space-y-3">
-            <div className={`rounded-lg p-3 border ${r.overall.verdict === 'no-edge' ? 'bg-emerald-950/30 border-emerald-800/60' : r.overall.verdict === 'inconclusive' ? 'bg-amber-950/30 border-amber-800/60' : 'bg-rose-950/30 border-rose-800/60'}`}>
-              <div className="flex items-center gap-2 flex-wrap">
-                <VerdictBadge kind={verdictKind[r.overall.verdict]}>Overall: {r.overall.verdict}</VerdictBadge>
-                <span className="text-xs text-slate-400">
-                  {r.drawsAnalyzed} draws · {Number.isFinite(Number(r.testSteps)) ? `${r.testSteps} walk-forward steps` : 'walk-forward'} · generated {r.generatedAt || 'n/a'}
-                </span>
-              </div>
-              <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">{r.overall.note}</p>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs tabular-nums">
-                <thead>
-                  <tr className="text-left text-slate-400 border-b border-slate-800">
-                    <th className="py-1.5 pr-3 font-semibold">Model</th>
-                    <th className="py-1.5 pr-3 font-semibold text-right">Log-loss</th>
-                    <th className="py-1.5 pr-3 font-semibold text-right">Baseline</th>
-                    <th className="py-1.5 pr-3 font-semibold text-right">Lift</th>
-                    <th className="py-1.5 pr-3 font-semibold text-right">Accuracy</th>
-                    <th className="py-1.5 pr-3 font-semibold text-right">ECE</th>
-                    <th className="py-1.5 pr-3 font-semibold text-right">FDR q</th>
-                    <th className="py-1.5 font-semibold">Verdict</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {r.battery.map((b, i) => (
-                    <tr key={i} className="border-b border-slate-800/50 text-slate-300">
-                      <td className="py-1.5 pr-3 font-semibold text-white capitalize">{b.name}</td>
-                      <td className="py-1.5 pr-3 text-right font-mono">{Number(b.metric.model).toFixed(4)}</td>
-                      <td className="py-1.5 pr-3 text-right font-mono text-slate-400">{Number(b.metric.baseline).toFixed(4)}</td>
-                      <td className="py-1.5 pr-3 text-right font-mono">{liftCopy(b.liftPct).replace(' vs uniform baseline', '')}</td>
-                      <td className="py-1.5 pr-3 text-right font-mono">
-                        {Number.isFinite(Number(b.accuracy)) ? pct(b.accuracy, 1) : '—'}
-                        {' '}<span className="text-slate-500">/ {Number.isFinite(Number(b.chanceAccuracy)) ? pct(b.chanceAccuracy, 0) : pct(0.1, 0)}</span>
-                      </td>
-                      <td className="py-1.5 pr-3 text-right font-mono">{Number(b.calibration.ece).toFixed(4)}</td>
-                      <td className="py-1.5 pr-3 text-right font-mono">{Number(b.fdrQ).toFixed(3)}</td>
-                      <td className="py-1.5"><VerdictBadge kind={verdictKind[b.verdict]} title={verdictCopy(b.verdict)}>{b.verdict}</VerdictBadge></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        );
-      })()}
-    </div>
-  );
+  return state;
 }
 
-function FairnessAuditPanel({ eligibleDraws }) {
-  const chi = useMemo(() => chiSquareByPosition(eligibleDraws, { excludeSweep: true }), [eligibleDraws]);
-  const verdictKind = { consistent: 'good', watch: 'watch', outlier: 'bad' };
-  const drawsCounted = eligibleDraws.length;
+function summarizeFairness(chi, drawsCounted) {
+  const pValues = chi.map(c => c.p).filter(p => p !== null);
+  if (drawsCounted === 0 || pValues.length === 0) {
+    return { kind: 'neutral', label: 'Withheld (0 eligible draws)', minP: null };
+  }
+  const verdicts = chi.map(c => c.verdict).filter(Boolean);
+  const minP = Math.min(...pValues);
+  if (verdicts.includes('outlier')) {
+    return { kind: 'bad', label: `Outlier position (${drawsCounted} draws · min p = ${minP < 0.001 ? minP.toExponential(2) : minP.toFixed(2)})`, minP };
+  }
+  if (verdicts.includes('watch')) {
+    return { kind: 'watch', label: `Watch position (${drawsCounted} draws · min p = ${minP.toFixed(2)})`, minP };
+  }
+  return { kind: 'good', label: `All 4 positions uniform (${drawsCounted} draws · min p = ${minP.toFixed(2)})`, minP };
+}
+
+function EmpiricalProofStrip({ chi, drawsCounted, edgeState }) {
+  const [open, setOpen] = useState(false);
+  const fairness = summarizeFairness(chi, drawsCounted);
+  const verdictKind = { 'no-edge': 'good', inconclusive: 'watch', suspicious: 'bad' };
+  const reportCheck = edgeState.status === 'loaded' ? validateReport(edgeState.report) : null;
+  const validReport = reportCheck?.ok ? edgeState.report : null;
+
+  const edgeSummary = edgeState.status === 'loading'
+    ? 'Checking offline Edge Tester report…'
+    : edgeState.status === 'missing'
+      ? `Offline Edge Tester report unavailable (seed snapshot has ${FOURD_SEED_DRAWS.length} draws)`
+      : !reportCheck?.ok
+        ? `Offline Edge Tester report withheld (${reportCheck?.errors?.join('; ')})`
+        : `Walk-forward models (${validReport.battery.map(b => `${b.name} ${liftCopy(b.liftPct).replace(' vs uniform baseline', '')}`).join(', ')}): ${validReport.overall.verdict}`;
 
   return (
-    <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3">
-      <div>
-        <h3 className="text-base font-bold text-white">Fairness check (chi-square by digit position)</h3>
-        <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-          Scope: all {drawsCounted} validated eligible loaded draws (independent of the explorer window above; local CSV imports are included; Sweep-derived draws excluded). Tests positional uniformity over 0–9 (9 degrees of freedom).
-        </p>
-      </div>
-      {drawsCounted === 0 ? (
-        <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 text-xs text-slate-300">
-          No eligible non-Sweep draws are loaded — fairness verdict withheld.
+    <div className="border-t border-slate-800/80 pt-3 space-y-2.5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-slate-300">
+          <span className="font-semibold text-slate-200">Do draws or models show any edge?</span>
+          <VerdictBadge kind={fairness.kind}>{fairness.label}</VerdictBadge>
+          <span className="text-slate-400">{edgeSummary}</span>
         </div>
-      ) : (
-        <>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs tabular-nums">
-              <thead>
-                <tr className="text-left text-slate-400 border-b border-slate-800">
-                  <th className="py-1.5 pr-3 font-semibold">Position</th>
-                  <th className="py-1.5 pr-3 font-semibold text-right">Digits counted</th>
-                  <th className="py-1.5 pr-3 font-semibold text-right">χ²</th>
-                  <th className="py-1.5 pr-3 font-semibold text-right">df</th>
-                  <th className="py-1.5 pr-3 font-semibold text-right">p-value</th>
-                  <th className="py-1.5 font-semibold">Verdict</th>
-                </tr>
-              </thead>
-              <tbody>
-                {chi.map(c => (
-                  <tr key={c.position} className="border-b border-slate-800/50 text-slate-300">
-                    <td className="py-1.5 pr-3 font-semibold text-white">{POSITION_LABELS[c.position]}</td>
-                    <td className="py-1.5 pr-3 text-right font-mono">{c.digitCount}</td>
-                    <td className="py-1.5 pr-3 text-right font-mono">{c.chi2 === null ? '—' : c.chi2.toFixed(2)}</td>
-                    <td className="py-1.5 pr-3 text-right font-mono">{c.df}</td>
-                    <td className="py-1.5 pr-3 text-right font-mono">
-                      {c.p === null ? '—' : c.p >= 0.001 ? c.p.toFixed(4) : c.p.toExponential(2)}
-                    </td>
-                    <td className="py-1.5">
-                      {c.verdict ? (
-                        <VerdictBadge kind={verdictKind[c.verdict]} title="p >= 0.05 consistent · p >= 0.01 watch · p < 0.01 outlier">
-                          {c.verdict}
-                        </VerdictBadge>
-                      ) : (
-                        <span className="text-slate-500">—</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {drawsCounted < 30 && (
-            <div className="text-xs text-amber-300 bg-amber-950/30 border border-amber-800/50 rounded-lg p-3">
-              Only {drawsCounted} eligible draws are loaded — chi-square tests are underpowered at this sample size.
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls="insights-audit-details"
+          onClick={() => setOpen(v => !v)}
+          className="self-start sm:self-auto shrink-0 px-2.5 py-1 rounded-lg text-xs font-semibold border border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+        >
+          {open ? 'Hide audit details' : 'Audit details'}
+        </button>
+      </div>
+
+      {open && (
+        <div id="insights-audit-details" className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-1">
+          <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
+            <div>
+              <h3 className="text-sm font-bold text-white">Fairness check (chi-square by digit position)</h3>
+              <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                Do all {drawsCounted} validated eligible loaded draws look uniform across 1st–4th digit positions (0–9, 9 df)? Independent of the explorer window above; local CSV imports are included; Sweep-derived draws excluded.
+              </p>
             </div>
-          )}
-        </>
+            {drawsCounted === 0 ? (
+              <div className="text-xs text-slate-300">No eligible non-Sweep draws are loaded — fairness verdict withheld.</div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs tabular-nums">
+                  <thead>
+                    <tr className="text-left text-slate-400 border-b border-slate-800">
+                      <th className="py-1 pr-2 font-semibold">Position</th>
+                      <th className="py-1 pr-2 font-semibold text-right">Digits</th>
+                      <th className="py-1 pr-2 font-semibold text-right">χ²</th>
+                      <th className="py-1 pr-2 font-semibold text-right">p-value</th>
+                      <th className="py-1 font-semibold">Verdict</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {chi.map(c => (
+                      <tr key={c.position} className="border-b border-slate-800/50 text-slate-300">
+                        <td className="py-1 pr-2 font-semibold text-white">{POSITION_LABELS[c.position]}</td>
+                        <td className="py-1 pr-2 text-right font-mono">{c.digitCount}</td>
+                        <td className="py-1 pr-2 text-right font-mono">{c.chi2 === null ? '—' : c.chi2.toFixed(2)}</td>
+                        <td className="py-1 pr-2 text-right font-mono">
+                          {c.p === null ? '—' : c.p >= 0.001 ? c.p.toFixed(4) : c.p.toExponential(2)}
+                        </td>
+                        <td className="py-1">
+                          {c.verdict ? (
+                            <VerdictBadge kind={{ consistent: 'good', watch: 'watch', outlier: 'bad' }[c.verdict]} title="p >= 0.05 consistent · p >= 0.01 watch · p < 0.01 outlier">
+                              {c.verdict}
+                            </VerdictBadge>
+                          ) : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h3 className="text-sm font-bold text-white">Edge Tester (offline CI audit)</h3>
+              {validReport && (
+                <VerdictBadge kind={verdictKind[validReport.overall.verdict]}>Overall: {validReport.overall.verdict}</VerdictBadge>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              Did walk-forward models beat uniform random chance in the offline CI battery? Reflects <code className="bg-slate-800 px-1 rounded text-emerald-300">4d_signal_report.json</code> at generation time — not your selected window or local CSV imports.
+            </p>
+            {validReport ? (
+              <>
+                <div className="text-[11px] text-slate-400">
+                  {validReport.drawsAnalyzed} draws · {Number.isFinite(Number(validReport.testSteps)) ? `${validReport.testSteps} walk-forward steps` : 'walk-forward'} · generated {validReport.generatedAt || 'n/a'}
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs tabular-nums">
+                    <thead>
+                      <tr className="text-left text-slate-400 border-b border-slate-800">
+                        <th className="py-1 pr-2 font-semibold">Model</th>
+                        <th className="py-1 pr-2 font-semibold text-right">Log-loss</th>
+                        <th className="py-1 pr-2 font-semibold text-right">Lift</th>
+                        <th className="py-1 pr-2 font-semibold text-right">FDR q</th>
+                        <th className="py-1 font-semibold">Verdict</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {validReport.battery.map((b, i) => (
+                        <tr key={i} className="border-b border-slate-800/50 text-slate-300">
+                          <td className="py-1 pr-2 font-semibold text-white capitalize">{b.name}</td>
+                          <td className="py-1 pr-2 text-right font-mono">{Number(b.metric.model).toFixed(4)}</td>
+                          <td className="py-1 pr-2 text-right font-mono">{liftCopy(b.liftPct).replace(' vs uniform baseline', '')}</td>
+                          <td className="py-1 pr-2 text-right font-mono">{Number(b.fdrQ).toFixed(3)}</td>
+                          <td className="py-1"><VerdictBadge kind={verdictKind[b.verdict]} title={verdictCopy(b.verdict)}>{b.verdict}</VerdictBadge></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            ) : (
+              <div className="text-xs text-slate-400">{edgeSummary}</div>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );
@@ -205,13 +205,18 @@ function BetTradeoffsBlock({ sampleNumber }) {
   ];
   return (
     <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-2">
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        <span className="text-xs font-semibold text-slate-200">
-          Bet-type tradeoffs for <span className="font-mono text-white">{tradeoffs.number}</span>
-        </span>
-        <span className="text-[11px] text-slate-400">
-          {tradeoffs.structure.label} · {tradeoffs.permCount} perm{tradeoffs.permCount === 1 ? '' : 's'}
-        </span>
+      <div>
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <span className="text-xs font-semibold text-slate-200">
+            Bet-type tradeoffs for <span className="font-mono text-white">{tradeoffs.number}</span>
+          </span>
+          <span className="text-[11px] text-slate-400">
+            {tradeoffs.structure.label} · {tradeoffs.permCount} perm{tradeoffs.permCount === 1 ? '' : 's'}
+          </span>
+        </div>
+        <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+          How do Ordinary, System Entry, iBet, and 4D Roll compare in cost, coverage, and payout for {tradeoffs.number}?
+        </p>
       </div>
       <div className="space-y-1.5">
         {rows.map(r => (
@@ -265,74 +270,113 @@ function EvidenceInspector({ selection, analysis, onSelectExact, onSelectFamily,
     );
   }
 
-  if (selection?.kind === 'pair') {
-    const pairRec = analysis.byPair?.[selection.key];
-    if (pairRec) {
-      return (
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
-          <div className="flex items-start justify-between gap-3 flex-wrap">
-            <div>
-              <div className="text-xs text-slate-400 font-semibold">Unordered digit pair</div>
-              <h3 className="text-2xl font-extrabold text-white font-mono tracking-wide mt-0.5">Pair {pairRec.pair}</h3>
-              <div className="text-xs text-slate-300 mt-1">
-                {pairRec.isDouble ? 'Repeated-digit double (requires two copies)' : 'Mixed digit pair'} · random baseline {pct(pairRec.baselineShare, 2)}
-              </div>
-            </div>
-            <div className="text-right tabular-nums">
-              <div className="text-lg font-bold text-emerald-300 font-mono">
-                {pairRec.hits} / {analysis.observations}
-              </div>
-              <div className="text-xs text-slate-400">
-                {pct(pairRec.rate)} · {pairRec.drawCount} draw{pairRec.drawCount === 1 ? '' : 's'}
-              </div>
+  if (selection?.kind === 'rollAnchor' && /^\d{3}_$/.test(String(selection.key))) {
+    const rollKey = selection.key;
+    const prefix = rollKey.slice(0, 3);
+    const rec = analysis.byRollAnchor?.[rollKey] || null;
+    const hits = rec ? rec.hits : 0;
+    const drawCount = rec ? rec.drawCount : 0;
+    const rate = rec ? rec.rate : 0;
+    const expected = rec ? rec.expectedInWindow : analysis.observations * (10 / NUMBER_SPACE);
+    const matchingNumbers = rec ? rec.matchingNumbers : [];
+    const draws = rec ? rec.draws : [];
+    const observedByNum = Object.fromEntries(matchingNumbers.map(m => [m.number, m]));
+    const sampleNum = matchingNumbers[0]?.number || `${prefix}0`;
+
+    return (
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
+        <div className="flex items-start justify-between gap-3 flex-wrap">
+          <div>
+            <div className="text-xs text-slate-400 font-semibold">4D Roll anchor (4th digit rolls)</div>
+            <h3 className="text-2xl font-extrabold text-white font-mono tracking-wide mt-0.5">{rollKey}</h3>
+            <div className="text-xs text-slate-300 mt-1">
+              Covers {prefix}0–{prefix}9 (10 numbers · 0.1% of space)
             </div>
           </div>
-
-          <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-200">Matching winning numbers</span>
-              <span className="text-xs text-slate-400 tabular-nums">{pairRec.matchingNumbers.length} distinct</span>
+          <div className="text-right tabular-nums">
+            <div className="text-lg font-bold text-emerald-300 font-mono">
+              {hits} / {analysis.observations}
             </div>
-            <MatchingNumbersChips
-              numbers={pairRec.matchingNumbers}
-              onSelectExact={onSelectExact}
-              emptyText={`Pair ${pairRec.pair} was not observed in these ${analysis.drawsAnalyzed} eligible draws.`}
-            />
+            <div className="text-xs text-slate-400">
+              {pct(rate)} · {drawCount} draw{drawCount === 1 ? '' : 's'} · exp {expected.toFixed(2)}
+            </div>
           </div>
-
-          {pairRec.draws.length > 0 && (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-200">Dated draw evidence</span>
-                <span className="text-xs text-slate-400 tabular-nums">{pairRec.draws.length} distinct draw{pairRec.draws.length === 1 ? '' : 's'}</span>
-              </div>
-              <div className="max-h-64 overflow-y-auto space-y-1.5 pr-1">
-                {pairRec.draws.map(d => (
-                  <div key={d.drawNo} className="bg-slate-950/60 border border-slate-800/80 rounded-lg px-3 py-2 flex items-center justify-between gap-2 flex-wrap text-xs">
-                    <div className="tabular-nums">
-                      <span className="font-bold text-white">#{d.drawNo}</span>{' '}
-                      <span className="text-slate-400">{d.date}</span>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {d.items.map((it, idx) => (
-                        <button
-                          key={`${it.number}-${it.tier}-${idx}`}
-                          type="button"
-                          onClick={() => onSelectExact(it.number)}
-                          className="font-mono bg-slate-900 hover:border-emerald-500 border border-slate-700 text-slate-200 px-2 py-0.5 rounded"
-                        >
-                          {it.number} · {it.tierLabel}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
-      );
-    }
+
+        {onUseInPlanner && (
+          <button
+            type="button"
+            onClick={() => onUseInPlanner(sampleNum)}
+            className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-lg shadow-emerald-900/30 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+          >
+            Use {sampleNum} in Planner (4D Roll covers {prefix}0–{prefix}9)
+          </button>
+        )}
+
+        <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-xs font-semibold text-slate-200">All 10 numbers in {rollKey}</span>
+            <span className="text-xs text-slate-400 tabular-nums">
+              {rec ? rec.distinctEndingsSeen : 0} of 10 endings seen
+            </span>
+          </div>
+          <div className="grid grid-cols-5 gap-1.5">
+            {Array.from({ length: 10 }, (_, d) => {
+              const num = `${prefix}${d}`;
+              const hit = observedByNum[num];
+              return (
+                <button
+                  key={num}
+                  type="button"
+                  onClick={() => onSelectExact(num)}
+                  className={`rounded-lg border px-2 py-1.5 text-center font-mono text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                    hit
+                      ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200 font-bold hover:border-emerald-400'
+                      : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                  }`}
+                >
+                  <div>{num}</div>
+                  <div className="text-[10px] tabular-nums">{hit ? `${hit.hits}×` : '0×'}</div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {draws.length > 0 && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-200">Dated draw evidence</span>
+              <span className="text-xs text-slate-400 tabular-nums">{draws.length} distinct draw{draws.length === 1 ? '' : 's'}</span>
+            </div>
+            <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+              {draws.map(d => (
+                <div key={d.drawNo} className="bg-slate-950/60 border border-slate-800/80 rounded-lg px-3 py-2 flex items-center justify-between gap-2 flex-wrap text-xs">
+                  <div className="tabular-nums">
+                    <span className="font-bold text-white">#{d.drawNo}</span>{' '}
+                    <span className="text-slate-400">{d.date}</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {d.items.map((it, idx) => (
+                      <button
+                        key={`${it.number}-${it.tier}-${idx}`}
+                        type="button"
+                        onClick={() => onSelectExact(it.number)}
+                        className="font-mono bg-slate-900 hover:border-emerald-500 border border-slate-700 text-slate-200 px-2 py-0.5 rounded"
+                      >
+                        {it.number} · {it.tierLabel}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <BetTradeoffsBlock sampleNumber={sampleNum} />
+      </div>
+    );
   }
 
   if (selection?.kind === 'structure') {
@@ -581,7 +625,7 @@ function EvidenceInspector({ selection, analysis, onSelectExact, onSelectFamily,
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl">
         <h3 className="text-base font-bold text-white">Evidence inspector</h3>
         <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-          Select any permutation family, exact number, pair, structure, or digit to inspect its observed arrangements and dated draw evidence.
+          Which draws produced a selection, and how do the 4D bet types compare for it? Select any family, exact number, structure, or digit on the left.
         </p>
       </div>
     );
@@ -678,6 +722,12 @@ function EvidenceInspector({ selection, analysis, onSelectExact, onSelectFamily,
   );
 }
 
+function betFitForStructure(permCount) {
+  return permCount > 1
+    ? `iBet / System ${permCount} / Ordinary / Roll`
+    : 'Ordinary / Roll only (Rule 2.5)';
+}
+
 export default function InsightsExplorer({
   analysis,
   insightsWindow,
@@ -687,85 +737,90 @@ export default function InsightsExplorer({
   onRefresh,
   onUseInPlanner,
 }) {
-  const [comboMode, setComboMode] = useState('families'); // 'families' | 'exact'
+  const [comboMode, setComboMode] = useState('families'); // 'families' | 'changed' | 'exactRepeats' | 'exact'
   const [query, setQuery] = useState('');
   const [showAllRows, setShowAllRows] = useState(false);
-  const [pairView, setPairView] = useState('top'); // 'top' | 'matrix'
-  const [pairQuery, setPairQuery] = useState('');
-  const [repeatFilter, setRepeatFilter] = useState('changed'); // 'changed' | 'exact' | 'cross'
-  const [showAllRepeats, setShowAllRepeats] = useState(false);
+  const [rollQuery, setRollQuery] = useState('');
+  const [showAllRolls, setShowAllRolls] = useState(false);
   const [showDigitTable, setShowDigitTable] = useState(false);
   const [selection, setSelection] = useState(null); // { kind, key }
-  const [mobileSection, setMobileSection] = useState('combos'); // 'combos' | 'pairs' | 'digits' | 'repeats'
+  const [mobileSection, setMobileSection] = useState('combos'); // 'combos' | 'roll' | 'structures' | 'digits'
   const [hoveredKey, setHoveredKey] = useState(null);
 
+  const edgeState = useEdgeReport();
+  const chi = useMemo(
+    () => chiSquareByPosition(analysis?.eligibleDraws || [], { excludeSweep: true }),
+    [analysis?.eligibleDraws],
+  );
+  const fairnessSummary = summarizeFairness(chi, analysis?.eligibleDraws?.length || 0);
+
   const cleanQuery = query.replace(/\D/g, '').slice(0, 4);
-  const cleanPairQuery = pairQuery.replace(/\D/g, '').slice(0, 2);
+  const cleanRollQuery = rollQuery.replace(/\D/g, '').slice(0, 3);
+  const isExactListMode = comboMode === 'exact' || comboMode === 'exactRepeats';
 
   const listItems = useMemo(() => {
     if (!analysis || analysis.drawsAnalyzed === 0) return [];
-    if (comboMode === 'families') {
-      const base = analysis.families;
+    if (isExactListMode) {
+      const base = comboMode === 'exactRepeats' ? analysis.repeats.exactRepeats : analysis.exactNumbers;
       if (!cleanQuery) return base;
-      const sortedQ = cleanQuery.split('').sort().join('');
-      return base.filter(f =>
-        f.familyKey.includes(cleanQuery)
-        || (cleanQuery.length === 4 && f.familyKey === sortedQ)
-        || f.observedArrangements.some(a => a.number.includes(cleanQuery)),
-      );
+      return base.filter(e => e.number.includes(cleanQuery) || e.familyKey.includes(cleanQuery));
     }
-    const base = analysis.exactNumbers;
+    const base = comboMode === 'changed' ? analysis.repeats.changedOrderRepeats : analysis.families;
     if (!cleanQuery) return base;
-    return base.filter(e => e.number.includes(cleanQuery) || e.familyKey.includes(cleanQuery));
-  }, [analysis, comboMode, cleanQuery]);
+    const sortedQ = cleanQuery.split('').sort().join('');
+    return base.filter(f =>
+      f.familyKey.includes(cleanQuery)
+      || (cleanQuery.length === 4 && f.familyKey === sortedQ)
+      || f.observedArrangements.some(a => a.number.includes(cleanQuery)),
+    );
+  }, [analysis, comboMode, isExactListMode, cleanQuery]);
 
-  const filteredPairs = useMemo(() => {
-    if (!analysis) return [];
-    if (!cleanPairQuery) return analysis.pairs;
-    if (cleanPairQuery.length === 2) {
-      const sorted = cleanPairQuery.split('').sort().join('');
-      return analysis.pairs.filter(p => p.pair === sorted || p.pair.includes(cleanPairQuery));
-    }
-    return analysis.pairs.filter(p => p.pair.includes(cleanPairQuery));
-  }, [analysis, cleanPairQuery]);
+  const filteredRolls = useMemo(() => {
+    if (!analysis?.rollAnchors) return [];
+    if (!cleanRollQuery) return analysis.rollAnchors;
+    return analysis.rollAnchors.filter(r => r.prefix.includes(cleanRollQuery));
+  }, [analysis, cleanRollQuery]);
 
-  const repeatItems = useMemo(() => {
-    if (!analysis) return [];
-    if (repeatFilter === 'exact') return analysis.repeats.exactRepeats;
-    if (repeatFilter === 'cross') return analysis.repeats.crossDrawFamilies;
-    return analysis.repeats.changedOrderRepeats;
-  }, [analysis, repeatFilter]);
-
-  // Keep selection valid across window/mode changes; allow zero-hit exact 4-digit inspection.
+  // Keep selection valid across window/mode changes; allow zero-hit exact 4-digit and 3-digit Roll inspection.
   const activeSelection = useMemo(() => {
     if (!analysis || analysis.drawsAnalyzed === 0) return null;
     if (selection?.kind === 'exact' && isValidFourDigit(selection.key)) return selection;
+    if (selection?.kind === 'rollAnchor' && /^\d{3}_$/.test(String(selection.key))) return selection;
     if (selection?.kind === 'family' && analysis.byFamily[selection.key]) return selection;
-    if (selection?.kind === 'pair' && analysis.byPair[selection.key]) return selection;
     if (selection?.kind === 'structure' && analysis.structures.some(s => s.id === selection.key)) return selection;
     if (selection?.kind === 'digit' && analysis.digits?.items?.[Number(selection.key)]) return selection;
-    if (comboMode === 'exact' && analysis.exactNumbers[0]) {
-      return { kind: 'exact', key: analysis.exactNumbers[0].number };
+    if (isExactListMode) {
+      const firstExact = listItems[0] || (!cleanQuery ? analysis.exactNumbers[0] : null);
+      if (firstExact) return { kind: 'exact', key: firstExact.number };
     }
-    if (analysis.families[0]) {
-      return { kind: 'family', key: analysis.families[0].familyKey };
+    const firstFam = (!isExactListMode && listItems[0]) || (!cleanQuery ? analysis.families[0] : null);
+    if (firstFam) {
+      return { kind: 'family', key: firstFam.familyKey };
     }
     return null;
-  }, [analysis, selection, comboMode]);
+  }, [analysis, selection, isExactListMode, listItems, cleanQuery]);
 
   const selectItem = (nextSelection, section) => {
     setSelection(nextSelection);
     if (section) setMobileSection(section);
   };
 
+  const switchComboMode = (nextMode) => {
+    setComboMode(nextMode);
+    setShowAllRows(false);
+    setSelection(prev => {
+      if (!prev || prev.kind === 'family' || prev.kind === 'exact') return null;
+      return prev;
+    });
+  };
+
   const visibleRows = showAllRows ? listItems : listItems.slice(0, 10);
   const maxHits = Math.max(...visibleRows.map(r => r.hits), 1);
-  const visiblePairs = filteredPairs.slice(0, 12);
-  const maxPairHits = Math.max(...visiblePairs.map(p => p.hits), 1);
+  const visibleRolls = showAllRolls ? filteredRolls : filteredRolls.slice(0, 8);
+  const maxRollHits = Math.max(...visibleRolls.map(r => r.hits), 1);
   const maxStructHits = Math.max(...(analysis?.structures || []).map(s => s.hits), 1);
   const digitItems = analysis?.digits?.items || [];
   const maxDigitOcc = Math.max(...digitItems.map(d => d.occurrences), 1);
-  const visibleRepeats = showAllRepeats ? repeatItems : repeatItems.slice(0, 10);
 
   const topExact = analysis?.exactNumbers?.[0] || null;
   const topExactTied = topExact
@@ -813,8 +868,8 @@ export default function InsightsExplorer({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-xl font-bold text-white">Draw Insights</h2>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Descriptive history of past non-Sweep draws — combinations and pairings first, then individual digits and bet-type tradeoffs.
+            <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
+              What opened in recent non-Sweep draws, which digit sets repeated verbatim or in shuffled order, and how do those patterns map to 4D bet types?
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Eligible draw window">
@@ -825,7 +880,7 @@ export default function InsightsExplorer({
                   key={String(w.id)}
                   type="button"
                   aria-pressed={active}
-                  onClick={() => { onWindowChange(w.id); setShowAllRows(false); setShowAllRepeats(false); }}
+                  onClick={() => { onWindowChange(w.id); setShowAllRows(false); }}
                   className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                     active
                       ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
@@ -897,6 +952,12 @@ export default function InsightsExplorer({
           Every draw is independent with fixed expected return per $1 (Big 65.9¢ / Small 58.0¢). Past counts describe what opened; they do not raise next-draw odds, and the archive contains no ball-set or rotation metadata.
         </p>
 
+        <EmpiricalProofStrip
+          chi={chi}
+          drawsCounted={analysis?.eligibleDraws?.length || 0}
+          edgeState={edgeState}
+        />
+
         {analysis.drawsAnalyzed > 0 && analysis.drawsAnalyzed < 10 && (
           <div className="text-xs text-amber-300 bg-amber-950/30 border border-amber-800/50 rounded-lg p-3">
             Only {analysis.drawsAnalyzed} eligible draw{analysis.drawsAnalyzed === 1 ? '' : 's'} loaded — short-window counts fluctuate widely.
@@ -963,49 +1024,48 @@ export default function InsightsExplorer({
         </button>
       </section>
 
-      {/* Main Explorer + Evidence Inspector */}
+      {/* Main Explorer + Sticky Evidence Inspector */}
       {analysis.drawsAnalyzed === 0 ? (
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 text-sm text-slate-300">
           No eligible non-Sweep draws are loaded in this dataset. Import valid 4D draws in Data &amp; Sync or refresh the hosted archive.
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-[1.15fr_0.85fr] gap-5 items-start">
+        <div className="grid grid-cols-1 lg:grid-cols-[1.15fr_0.85fr] gap-5">
           <div className="space-y-5 min-w-0">
 
-            {/* 1. Combinations & Permutation Families */}
+            {/* 1. Unified Combinations & Recurrence */}
             <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xl space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-3">
                 <div>
-                  <h3 className="text-lg font-bold text-white">Combinations &amp; exact numbers</h3>
+                  <h3 className="text-lg font-bold text-white">Combinations &amp; recurrence</h3>
                   <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
-                    A 4-distinct family covers 24 numbers while 4-alike covers 1 — raw family hits scale with arrangement count, not next-draw odds.
+                    Which 4-digit numbers or permutation families opened most often—and did they repeat verbatim (Ordinary) or return in shuffled orders across draws (iBet / System Entry)? Cross-draw recurrence requires ≥2 distinct draws (multiple arrangements in one draw count as hits, not recurrence); changed-order repeats require ≥2 distinct arrangements across ≥2 distinct draws (and can coexist with an exact repeat); 4-distinct families cover 24 numbers vs 1 for 4-alike, so family counts scale with arrangement count, not next-draw odds.
                   </p>
                 </div>
-                <div className="flex gap-1.5 shrink-0" role="group" aria-label="Combination view">
-                  <button
-                    type="button"
-                    aria-pressed={comboMode === 'families'}
-                    onClick={() => { setComboMode('families'); setShowAllRows(false); }}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-                      comboMode === 'families'
-                        ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
-                        : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500'
-                    }`}
-                  >
-                    Permutation families
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={comboMode === 'exact'}
-                    onClick={() => { setComboMode('exact'); setShowAllRows(false); }}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-                      comboMode === 'exact'
-                        ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
-                        : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500'
-                    }`}
-                  >
-                    Exact numbers
-                  </button>
+                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Combination and recurrence view">
+                  {[
+                    { id: 'families', label: `All families (${analysis.families.length})` },
+                    { id: 'changed', label: `Changed-order repeats (${analysis.repeats.changedOrderRepeats.length})` },
+                    { id: 'exactRepeats', label: `Exact repeats (${analysis.repeats.exactRepeats.length})` },
+                    { id: 'exact', label: `Exact numbers (${analysis.exactNumbers.length})` },
+                  ].map(tab => {
+                    const active = comboMode === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => switchComboMode(tab.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                          active
+                            ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
+                            : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1042,14 +1102,15 @@ export default function InsightsExplorer({
 
               {visibleRows.length === 0 ? (
                 <p className="text-xs text-slate-400 py-3">
-                  No {comboMode === 'families' ? 'permutation families' : 'exact numbers'} matching “{cleanQuery}” appeared in these {analysis.drawsAnalyzed} eligible draws.
+                  {cleanQuery
+                    ? `No ${isExactListMode ? 'exact numbers' : 'permutation families'} matching “${cleanQuery}” appeared in this view.`
+                    : `No ${comboMode === 'exactRepeats' ? 'exact repeats' : comboMode === 'changed' ? 'changed-order repeats' : 'entries'} occurred in these ${analysis.drawsAnalyzed} eligible draws.`}
                 </p>
               ) : (
                 <div className="space-y-2">
                   {visibleRows.map(row => {
-                    const isFam = comboMode === 'families';
-                    const key = isFam ? row.familyKey : row.number;
-                    const isSelected = activeSelection?.kind === (isFam ? 'family' : 'exact') && activeSelection?.key === key;
+                    const key = isExactListMode ? row.number : row.familyKey;
+                    const isSelected = activeSelection?.kind === (isExactListMode ? 'exact' : 'family') && activeSelection?.key === key;
                     const isHovered = hoveredKey === `${comboMode}:${key}`;
                     const widthPct = Math.max(4, (row.hits / maxHits) * 100);
                     return (
@@ -1057,7 +1118,7 @@ export default function InsightsExplorer({
                         key={key}
                         type="button"
                         aria-pressed={isSelected}
-                        onClick={() => selectItem({ kind: isFam ? 'family' : 'exact', key }, 'combos')}
+                        onClick={() => selectItem({ kind: isExactListMode ? 'exact' : 'family', key }, 'combos')}
                         onMouseEnter={() => setHoveredKey(`${comboMode}:${key}`)}
                         onMouseLeave={() => setHoveredKey(null)}
                         onFocus={() => setHoveredKey(`${comboMode}:${key}`)}
@@ -1069,12 +1130,22 @@ export default function InsightsExplorer({
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <div className="flex items-center gap-2 min-w-0">
+                          <div className="flex items-center gap-2 min-w-0 flex-wrap">
                             <span className="font-mono text-sm font-bold text-white">{key}</span>
                             <span className="text-[11px] text-slate-300 bg-slate-800 border border-slate-700 rounded px-1.5 py-0.5">
                               {row.permCount} perm{row.permCount === 1 ? '' : 's'} · {row.structureLabel}
                             </span>
-                            {isFam && row.hasCrossDrawRecurrence && (
+                            {!isExactListMode && row.hasCrossDrawRecurrence && (
+                              <span className="text-[11px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded px-1.5 py-0.5">
+                                {row.drawCount} draws
+                              </span>
+                            )}
+                            {!isExactListMode && row.hasExactRepeat && (
+                              <span className="text-[11px] text-slate-200 bg-slate-800 border border-slate-600 rounded px-1.5 py-0.5">
+                                + exact repeat
+                              </span>
+                            )}
+                            {isExactListMode && row.isExactRepeat && (
                               <span className="text-[11px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded px-1.5 py-0.5">
                                 {row.drawCount} draws
                               </span>
@@ -1084,17 +1155,22 @@ export default function InsightsExplorer({
                             {row.hits} / {analysis.observations} <span className="text-slate-400">({pct(row.rate)})</span>
                           </div>
                         </div>
-                        <div className="mt-2 h-2.5 w-full bg-slate-900 rounded-r overflow-hidden">
+                        <div className="mt-2 h-2 w-full bg-slate-900 rounded-r overflow-hidden">
                           <div
                             className="h-full rounded-r transition-all"
                             style={{ width: `${widthPct}%`, backgroundColor: BAR_COLOR }}
                           />
                         </div>
+                        <div className="mt-1.5 text-[11px] text-slate-400 font-mono truncate">
+                          {!isExactListMode
+                            ? `Observed (${row.distinctArrangementsSeen}/${row.permCount}): ${row.observedArrangements.map(a => `${a.number} (${a.hits}×)`).join(', ')}`
+                            : `Family ${row.familyKey} · ${row.draws.map(d => `#${d.drawNo}`).join(', ')}`}
+                        </div>
                         {isHovered && (
-                          <div className="mt-1.5 text-[11px] text-slate-300 tabular-nums">
-                            {isFam
-                              ? `${row.distinctArrangementsSeen} of ${row.permCount} arrangements seen across ${row.drawCount} draw${row.drawCount === 1 ? '' : 's'} · last seen #${row.lastSeenDrawNo}`
-                              : `Family ${row.familyKey} · seen in ${row.drawCount} draw${row.drawCount === 1 ? '' : 's'} · last seen #${row.lastSeenDrawNo} (${row.lastSeenDate})`}
+                          <div className="mt-1 text-[11px] text-slate-300 tabular-nums">
+                            {!isExactListMode
+                              ? `Last seen #${row.lastSeenDrawNo} (${row.lastSeenDate}) · click to inspect draw proof & bet tradeoffs`
+                              : `Last seen #${row.lastSeenDrawNo} (${row.lastSeenDate}) · click to inspect or send to Planner`}
                           </div>
                         )}
                       </button>
@@ -1116,196 +1192,180 @@ export default function InsightsExplorer({
 
             {mobileSection === 'combos' && mobileInspector}
 
-            {/* 2. Pairings & Number Structures */}
-            <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xl space-y-5">
-              <div className="space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <h3 className="text-lg font-bold text-white">Unordered digit pairings</h3>
-                    <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
-                      Presence out of {analysis.observations} winning numbers (counted once per number; doubles like 00 require two zeroes). Random baseline: mixed pairs 9.74% vs doubles 5.23%.
-                    </p>
-                  </div>
-                  <div className="flex gap-1.5 shrink-0" role="group" aria-label="Pairings view">
-                    <button
-                      type="button"
-                      aria-pressed={pairView === 'top'}
-                      onClick={() => setPairView('top')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-                        pairView === 'top'
-                          ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
-                          : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500'
-                      }`}
-                    >
-                      Top pairs
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={pairView === 'matrix'}
-                      onClick={() => setPairView('matrix')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-                        pairView === 'matrix'
-                          ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
-                          : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500'
-                      }`}
-                    >
-                      All 55 pairs
-                    </button>
-                  </div>
-                </div>
+            {/* 2. 4D Roll Anchors (Option B — 3 fixed + 4th digit rolls) */}
+            <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xl space-y-4">
+              <div>
+                <h3 className="text-lg font-bold text-white">4D Roll anchors (3 fixed + 4th digit rolls)</h3>
+                <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
+                  Which 3-digit prefixes (<span className="font-mono text-slate-300">ABC_</span>) opened across multiple 4th digits—matching the 10 numbers covered by a 4D Roll bet? Each prefix covers 10 of {NUMBER_SPACE.toLocaleString('en-SG')} numbers (0.1% of space; expected {(analysis.observations * (10 / NUMBER_SPACE)).toFixed(2)} hits in {analysis.observations} numbers), so past clusters do not raise next-draw odds.
+                </p>
+              </div>
 
-                {pairView === 'top' ? (
-                  <div className="space-y-3">
-                    <div className="flex items-center gap-2">
-                      <label htmlFor="insights-pair-filter" className="sr-only">Filter pairs</label>
-                      <input
-                        id="insights-pair-filter"
-                        type="text"
-                        inputMode="numeric"
-                        value={pairQuery}
-                        onChange={(e) => setPairQuery(e.target.value)}
-                        placeholder="Filter pair (e.g. 00 or 58)"
-                        className="w-full sm:max-w-xs bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
-                      />
-                      {pairQuery && (
-                        <button
-                          type="button"
-                          onClick={() => setPairQuery('')}
-                          className="text-xs text-slate-400 hover:text-white px-2 py-1 rounded border border-slate-700"
-                        >
-                          Clear
-                        </button>
-                      )}
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {visiblePairs.map(p => {
-                        const isSelected = activeSelection?.kind === 'pair' && activeSelection?.key === p.pair;
-                        const widthPct = p.hits === 0 ? 0 : Math.max(4, (p.hits / maxPairHits) * 100);
-                        return (
-                          <button
-                            key={p.pair}
-                            type="button"
-                            aria-pressed={isSelected}
-                            onClick={() => selectItem({ kind: 'pair', key: p.pair }, 'pairs')}
-                            className={`text-left rounded-xl border px-3 py-2 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-                              isSelected
-                                ? 'border-emerald-500 bg-emerald-500/10'
-                                : 'border-slate-800 bg-slate-950/50 hover:border-slate-600'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-2">
-                                <span className="font-mono text-sm font-bold text-white">{p.pair}</span>
-                                <span className="text-[11px] text-slate-400">
-                                  {p.isDouble ? 'double · 5.23% base' : 'mixed · 9.74% base'}
-                                </span>
-                              </div>
-                              <span className="text-xs font-mono text-slate-200 tabular-nums">
-                                {p.hits} ({pct(p.rate, 1)})
-                              </span>
-                            </div>
-                            <div className="mt-1.5 h-2 w-full bg-slate-900 rounded-r overflow-hidden">
-                              <div
-                                className="h-full rounded-r"
-                                style={{ width: `${widthPct}%`, backgroundColor: BAR_COLOR }}
-                              />
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-5 sm:grid-cols-11 gap-1.5">
-                    {analysis.pairs.map(p => {
-                      const isSelected = activeSelection?.kind === 'pair' && activeSelection?.key === p.pair;
-                      return (
-                        <button
-                          key={p.pair}
-                          type="button"
-                          aria-pressed={isSelected}
-                          onClick={() => selectItem({ kind: 'pair', key: p.pair }, 'pairs')}
-                          title={`Pair ${p.pair}: ${p.hits} / ${analysis.observations} (${pct(p.rate, 1)})`}
-                          className={`rounded-lg border px-1.5 py-1.5 text-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-                            isSelected
-                              ? 'border-emerald-500 bg-emerald-500/20 text-white'
-                              : 'border-slate-800 bg-slate-950/60 hover:border-slate-600 text-slate-200'
-                          }`}
-                        >
-                          <div className="font-mono text-[11px] font-bold">{p.pair}</div>
-                          <div className="font-mono text-[11px] text-emerald-300 tabular-nums">{p.hits}</div>
-                        </button>
-                      );
-                    })}
-                  </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <label htmlFor="insights-roll-filter" className="sr-only">Filter 3-digit Roll prefix</label>
+                <input
+                  id="insights-roll-filter"
+                  type="text"
+                  inputMode="numeric"
+                  value={rollQuery}
+                  onChange={(e) => setRollQuery(e.target.value)}
+                  placeholder="Filter 3-digit prefix (e.g. 806 or 334)"
+                  className="w-full sm:max-w-xs bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                />
+                {cleanRollQuery.length === 3 && (
+                  <button
+                    type="button"
+                    onClick={() => selectItem({ kind: 'rollAnchor', key: `${cleanRollQuery}_` }, 'roll')}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-emerald-600/60 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                  >
+                    Inspect {cleanRollQuery}_
+                  </button>
+                )}
+                {rollQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setRollQuery('')}
+                    className="text-xs text-slate-400 hover:text-white px-2 py-1 rounded border border-slate-700"
+                  >
+                    Clear
+                  </button>
                 )}
               </div>
 
-              <div className="border-t border-slate-800 pt-4 space-y-3">
-                <div>
-                  <h4 className="text-base font-bold text-white">Number structures (all 5 classes)</h4>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Observed share out of {analysis.observations} winning numbers compared with the 10,000-number space.
-                  </p>
-                </div>
+              {visibleRolls.length === 0 ? (
+                <p className="text-xs text-slate-400 py-2">
+                  No 3-digit prefixes matching “{cleanRollQuery}” appeared in these {analysis.drawsAnalyzed} eligible draws.
+                </p>
+              ) : (
                 <div className="space-y-2">
-                  {analysis.structures.map(s => {
-                    const isSelected = activeSelection?.kind === 'structure' && activeSelection?.key === s.id;
-                    const widthPct = s.hits === 0 ? 0 : Math.max(4, (s.hits / maxStructHits) * 100);
+                  {visibleRolls.map(r => {
+                    const isSelected = activeSelection?.kind === 'rollAnchor' && activeSelection?.key === r.rollKey;
+                    const widthPct = Math.max(4, (r.hits / maxRollHits) * 100);
                     return (
                       <button
-                        key={s.id}
+                        key={r.rollKey}
                         type="button"
                         aria-pressed={isSelected}
-                        onClick={() => selectItem({ kind: 'structure', key: s.id }, 'pairs')}
-                        className={`w-full text-left rounded-xl border px-3 py-2 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                        onClick={() => selectItem({ kind: 'rollAnchor', key: r.rollKey }, 'roll')}
+                        className={`w-full text-left rounded-xl border px-3 py-2.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                           isSelected
                             ? 'border-emerald-500 bg-emerald-500/10'
                             : 'border-slate-800 bg-slate-950/50 hover:border-slate-600'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-white">{s.label}</span>
-                            <span className="text-[11px] text-slate-400">
-                              {s.permCount} perm{s.permCount === 1 ? '' : 's'} · {pct(s.spaceShare, 1)} of space
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono text-sm font-bold text-white">{r.rollKey}</span>
+                            <span className="text-[11px] text-slate-300 bg-slate-800 border border-slate-700 rounded px-1.5 py-0.5">
+                              10 nums · 4th digit rolls
+                            </span>
+                            <span className="text-[11px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded px-1.5 py-0.5">
+                              {r.distinctEndingsSeen}/10 endings · {r.drawCount} draw{r.drawCount === 1 ? '' : 's'}
                             </span>
                           </div>
-                          <span className="font-mono text-slate-200 tabular-nums">
-                            {s.hits} / {analysis.observations} ({pct(s.share, 1)})
+                          <span className="text-xs font-mono text-slate-200 tabular-nums">
+                            {r.hits} / {analysis.observations} <span className="text-slate-400">({pct(r.rate)})</span>
                           </span>
                         </div>
-                        <div className="mt-1.5 h-2 w-full bg-slate-900 rounded-r overflow-hidden">
+                        <div className="mt-2 h-2 w-full bg-slate-900 rounded-r overflow-hidden">
                           <div
-                            className="h-full rounded-r"
+                            className="h-full rounded-r transition-all"
                             style={{ width: `${widthPct}%`, backgroundColor: BAR_COLOR }}
                           />
+                        </div>
+                        <div className="mt-1.5 text-[11px] text-slate-400 font-mono truncate">
+                          Opened: {r.matchingNumbers.map(m => `${m.number} (${m.hits}×)`).join(', ')}
                         </div>
                       </button>
                     );
                   })}
                 </div>
+              )}
+
+              {filteredRolls.length > 8 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllRolls(v => !v)}
+                  className="text-xs font-semibold text-emerald-300 hover:text-emerald-200 underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded"
+                >
+                  {showAllRolls ? 'Show top 8' : `Show all ${filteredRolls.length} prefixes`}
+                </button>
+              )}
+            </section>
+
+            {mobileSection === 'roll' && mobileInspector}
+
+            {/* 3. Number Structures & Bet-Type Fit */}
+            <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xl space-y-3">
+              <div>
+                <h3 className="text-lg font-bold text-white">Number structures &amp; bet-type fit</h3>
+                <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
+                  How often did each of the 5 number structures open compared with its share of all 10,000 numbers—and which bet types fit each structure? Select any row to inspect matching numbers and exact bet tradeoffs.
+                </p>
+              </div>
+              <div className="space-y-2">
+                {analysis.structures.map(s => {
+                  const isSelected = activeSelection?.kind === 'structure' && activeSelection?.key === s.id;
+                  const widthPct = s.hits === 0 ? 0 : Math.max(4, (s.hits / maxStructHits) * 100);
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => selectItem({ kind: 'structure', key: s.id }, 'structures')}
+                      className={`w-full text-left rounded-xl border px-3 py-2 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                        isSelected
+                          ? 'border-emerald-500 bg-emerald-500/10'
+                          : 'border-slate-800 bg-slate-950/50 hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-white">{s.label}</span>
+                          <span className="text-[11px] text-slate-400">
+                            {s.permCount} perm{s.permCount === 1 ? '' : 's'} · {pct(s.spaceShare, 1)} of space
+                          </span>
+                          <span className="text-[11px] text-slate-300 bg-slate-800/80 border border-slate-700 rounded px-1.5 py-0.5">
+                            {betFitForStructure(s.permCount)}
+                          </span>
+                        </div>
+                        <span className="font-mono text-slate-200 tabular-nums">
+                          {s.hits} / {analysis.observations} ({pct(s.share, 1)})
+                        </span>
+                      </div>
+                      <div className="mt-1.5 h-2 w-full bg-slate-900 rounded-r overflow-hidden">
+                        <div
+                          className="h-full rounded-r"
+                          style={{ width: `${widthPct}%`, backgroundColor: BAR_COLOR }}
+                        />
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </section>
 
-            {mobileSection === 'pairs' && mobileInspector}
+            {mobileSection === 'structures' && mobileInspector}
 
-            {/* 3. Individual Digits & Positions */}
+            {/* 4. Individual Digits, Positions & Fairness */}
             <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xl space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-lg font-bold text-white">Individual digits &amp; positions</h3>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Total digit occurrences across {analysis.digitObservations.toLocaleString('en-SG')} digit slots (4 × {analysis.observations}). Select any digit to inspect positions and matching numbers.
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-lg font-bold text-white">Individual digits &amp; positions</h3>
+                    <VerdictBadge kind={fairnessSummary.kind}>{fairnessSummary.label}</VerdictBadge>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
+                    Which digits (0–9) appeared most or least across all {analysis.digitObservations.toLocaleString('en-SG')} digit slots (4 × {analysis.observations}), and do all {analysis.eligibleDraws.length} eligible draws look uniform across 1st–4th positions?
                   </p>
                 </div>
                 <button
                   type="button"
                   aria-pressed={showDigitTable}
                   onClick={() => setShowDigitTable(v => !v)}
-                  className="self-start sm:self-auto px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                  className="self-start sm:self-auto shrink-0 px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                 >
-                  {showDigitTable ? 'Hide position table' : 'Show position table'}
+                  {showDigitTable ? 'Hide position & fairness table' : 'Show position & fairness table'}
                 </button>
               </div>
 
@@ -1340,169 +1400,92 @@ export default function InsightsExplorer({
               </div>
 
               {showDigitTable && (
-                <div className="overflow-x-auto border-t border-slate-800 pt-3">
-                  <table className="w-full text-xs tabular-nums">
-                    <thead>
-                      <tr className="text-left text-slate-400 border-b border-slate-800">
-                        <th className="py-1.5 pr-3 font-semibold">Digit</th>
-                        <th className="py-1.5 pr-3 font-semibold text-right">Total (4N)</th>
-                        <th className="py-1.5 pr-3 font-semibold text-right">1st pos</th>
-                        <th className="py-1.5 pr-3 font-semibold text-right">2nd pos</th>
-                        <th className="py-1.5 pr-3 font-semibold text-right">3rd pos</th>
-                        <th className="py-1.5 font-semibold text-right">4th pos</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {digitItems.map(d => (
-                        <tr key={d.digit} className="border-b border-slate-800/50 text-slate-300">
-                          <td className="py-1.5 pr-3 font-mono font-bold text-white">{d.digit}</td>
-                          <td className="py-1.5 pr-3 text-right font-mono">{d.occurrences} ({pct(d.share, 1)})</td>
-                          {d.positionCounts.map((c, idx) => (
-                            <td key={idx} className="py-1.5 pr-3 last:pr-0 text-right font-mono">{c}</td>
-                          ))}
+                <div className="space-y-4 border-t border-slate-800 pt-3">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs tabular-nums">
+                      <thead>
+                        <tr className="text-left text-slate-400 border-b border-slate-800">
+                          <th className="py-1.5 pr-3 font-semibold">Digit</th>
+                          <th className="py-1.5 pr-3 font-semibold text-right">Total (4N)</th>
+                          <th className="py-1.5 pr-3 font-semibold text-right">1st pos</th>
+                          <th className="py-1.5 pr-3 font-semibold text-right">2nd pos</th>
+                          <th className="py-1.5 pr-3 font-semibold text-right">3rd pos</th>
+                          <th className="py-1.5 font-semibold text-right">4th pos</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {digitItems.map(d => (
+                          <tr key={d.digit} className="border-b border-slate-800/50 text-slate-300">
+                            <td className="py-1.5 pr-3 font-mono font-bold text-white">{d.digit}</td>
+                            <td className="py-1.5 pr-3 text-right font-mono">{d.occurrences} ({pct(d.share, 1)})</td>
+                            {d.positionCounts.map((c, idx) => (
+                              <td key={idx} className="py-1.5 pr-3 last:pr-0 text-right font-mono">{c}</td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-2">
+                    <div className="text-xs font-semibold text-slate-200">
+                      Positional uniformity check across all {analysis.eligibleDraws.length} eligible loaded draws (local CSV imports included; Sweep excluded)
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs tabular-nums">
+                        <thead>
+                          <tr className="text-left text-slate-400 border-b border-slate-800">
+                            <th className="py-1 pr-3 font-semibold">Position</th>
+                            <th className="py-1 pr-3 font-semibold text-right">Digits counted</th>
+                            <th className="py-1 pr-3 font-semibold text-right">χ²</th>
+                            <th className="py-1 pr-3 font-semibold text-right">df</th>
+                            <th className="py-1 pr-3 font-semibold text-right">p-value</th>
+                            <th className="py-1 font-semibold">Verdict</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {chi.map(c => (
+                            <tr key={c.position} className="border-b border-slate-800/50 text-slate-300">
+                              <td className="py-1 pr-3 font-semibold text-white">{POSITION_LABELS[c.position]}</td>
+                              <td className="py-1 pr-3 text-right font-mono">{c.digitCount}</td>
+                              <td className="py-1 pr-3 text-right font-mono">{c.chi2 === null ? '—' : c.chi2.toFixed(2)}</td>
+                              <td className="py-1 pr-3 text-right font-mono">{c.df}</td>
+                              <td className="py-1 pr-3 text-right font-mono">
+                                {c.p === null ? '—' : c.p >= 0.001 ? c.p.toFixed(4) : c.p.toExponential(2)}
+                              </td>
+                              <td className="py-1">
+                                {c.verdict ? (
+                                  <VerdictBadge kind={{ consistent: 'good', watch: 'watch', outlier: 'bad' }[c.verdict]} title="p >= 0.05 consistent · p >= 0.01 watch · p < 0.01 outlier">
+                                    {c.verdict}
+                                  </VerdictBadge>
+                                ) : '—'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
                 </div>
               )}
             </section>
 
             {mobileSection === 'digits' && mobileInspector}
-
-            {/* 4. Recurrence & Bet-Type Tradeoffs */}
-            <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xl space-y-4">
-              <div className="space-y-2">
-                <h3 className="text-lg font-bold text-white">Permutation recurrence &amp; bet-type tradeoffs</h3>
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  Cross-draw recurrence requires at least 2 distinct eligible draws. Multiple arrangements in one draw count as multiple hits, not recurrence. Changed-order repeats require at least 2 distinct arrangements across at least 2 distinct draws (and can coexist with an exact repeat).
-                </p>
-              </div>
-
-              <div className="flex flex-wrap gap-1.5" role="group" aria-label="Recurrence filter">
-                <button
-                  type="button"
-                  aria-pressed={repeatFilter === 'changed'}
-                  onClick={() => { setRepeatFilter('changed'); setShowAllRepeats(false); }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-                    repeatFilter === 'changed'
-                      ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
-                      : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500'
-                  }`}
-                >
-                  Changed-order ({analysis.repeats.changedOrderRepeats.length})
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={repeatFilter === 'exact'}
-                  onClick={() => { setRepeatFilter('exact'); setShowAllRepeats(false); }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-                    repeatFilter === 'exact'
-                      ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
-                      : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500'
-                  }`}
-                >
-                  Exact repeats ({analysis.repeats.exactRepeats.length})
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={repeatFilter === 'cross'}
-                  onClick={() => { setRepeatFilter('cross'); setShowAllRepeats(false); }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-                    repeatFilter === 'cross'
-                      ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
-                      : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500'
-                  }`}
-                >
-                  All cross-draw families ({analysis.repeats.crossDrawFamilies.length})
-                </button>
-              </div>
-
-              {visibleRepeats.length === 0 ? (
-                <p className="text-xs text-slate-400 py-2">
-                  No {repeatFilter === 'exact' ? 'exact repeats' : repeatFilter === 'changed' ? 'changed-order repeats' : 'cross-draw family recurrences'} occurred in these {analysis.drawsAnalyzed} eligible draws.
-                </p>
-              ) : (
-                <div className="space-y-2">
-                  {visibleRepeats.map(item => {
-                    const isExactMode = repeatFilter === 'exact';
-                    const key = isExactMode ? item.number : item.familyKey;
-                    const isSelected = activeSelection?.kind === (isExactMode ? 'exact' : 'family') && activeSelection?.key === key;
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        aria-pressed={isSelected}
-                        onClick={() => selectItem({ kind: isExactMode ? 'exact' : 'family', key }, 'repeats')}
-                        className={`w-full text-left rounded-xl border px-3 py-2.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-                          isSelected
-                            ? 'border-emerald-500 bg-emerald-500/10'
-                            : 'border-slate-800 bg-slate-950/50 hover:border-slate-600'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-mono text-sm font-bold text-white">{key}</span>
-                            <span className="text-[11px] text-slate-300 bg-slate-800 border border-slate-700 rounded px-1.5 py-0.5">
-                              {item.permCount} perm{item.permCount === 1 ? '' : 's'} · {item.structureLabel}
-                            </span>
-                            {!isExactMode && item.hasExactRepeat && (
-                              <span className="text-[11px] text-slate-200 bg-slate-800 border border-slate-600 rounded px-1.5 py-0.5">
-                                + exact repeat
-                              </span>
-                            )}
-                          </div>
-                          <span className="text-xs font-mono text-emerald-300 tabular-nums">
-                            {item.drawCount} draws · {item.hits} hits
-                          </span>
-                        </div>
-                        <div className="mt-1.5 text-[11px] text-slate-400 font-mono">
-                          {isExactMode
-                            ? `Draws: ${item.draws.map(d => `#${d.drawNo}`).join(', ')}`
-                            : `Observed: ${item.observedArrangements.map(a => `${a.number} (${a.hits}×)`).join(', ')}`}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {repeatItems.length > 10 && (
-                <button
-                  type="button"
-                  onClick={() => setShowAllRepeats(v => !v)}
-                  className="text-xs font-semibold text-emerald-300 hover:text-emerald-200 underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded"
-                >
-                  {showAllRepeats ? 'Show top 10' : `Show all ${repeatItems.length} entries`}
-                </button>
-              )}
-            </section>
-
-            {mobileSection === 'repeats' && mobileInspector}
           </div>
 
-          <div className="hidden lg:block lg:sticky lg:top-4">
-            <EvidenceInspector
-              selection={activeSelection}
-              analysis={analysis}
-              onSelectExact={(num) => selectItem({ kind: 'exact', key: num }, mobileSection)}
-              onSelectFamily={(fk) => selectItem({ kind: 'family', key: fk }, mobileSection)}
-              onUseInPlanner={onUseInPlanner}
-            />
+          <div className="hidden lg:block">
+            <div className="sticky top-4 max-h-[calc(100vh-2rem)] overflow-y-auto pr-1">
+              <EvidenceInspector
+                selection={activeSelection}
+                analysis={analysis}
+                onSelectExact={(num) => selectItem({ kind: 'exact', key: num }, mobileSection)}
+                onSelectFamily={(fk) => selectItem({ kind: 'family', key: fk }, mobileSection)}
+                onUseInPlanner={onUseInPlanner}
+              />
+            </div>
           </div>
         </div>
       )}
-
-      {/* Collapsed Optional Audits */}
-      <details className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xl">
-        <summary className="cursor-pointer select-none text-sm font-bold text-slate-200 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded">
-          Optional statistical audits — Fairness check &amp; offline Edge Tester (separate scope)
-        </summary>
-        <div className="mt-4 space-y-4">
-          <FairnessAuditPanel eligibleDraws={analysis.eligibleDraws} />
-          <EdgeTesterPanel />
-        </div>
-      </details>
     </div>
   );
 }

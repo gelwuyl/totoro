@@ -1074,15 +1074,27 @@ check('hosted archive invariants: all rows valid, Sweep + eligible = loaded',
   && hostedAll.drawsExcludedInvalid === 0
   && hostedAll.drawsLoaded === hostedAll.drawsExcludedSweep + hostedAll.drawsEligibleTotal
   && hostedAll.drawsAnalyzed === hostedAll.drawsEligibleTotal);
-check('hosted window=30 conservation: 4N digits, N pos0, N structures, 55 pairs <= N',
+const sumRoll30 = hosted30.rollAnchors.reduce((s, r) => s + r.hits, 0);
+check('hosted window=30 conservation: 4N digits, N pos0, N structures, N rollAnchors, 55 pairs <= N',
   hosted30.drawsAnalyzed === Math.min(30, hostedAll.drawsEligibleTotal)
   && hosted30.observations === hosted30.drawsAnalyzed * NUMBERS_PER_DRAW
   && sumDigits30 === 4 * hosted30.observations
   && sumPos0_30 === hosted30.observations
   && sumStruct30 === hosted30.observations
+  && sumRoll30 === hosted30.observations
+  && hosted30.rollAnchors.every(r => r.distinctEndingsSeen >= 1 && r.distinctEndingsSeen <= 10 && r.rollKey === `${r.prefix}_`)
   && hosted30.pairs.length === 55
   && hosted30.pairs.every(p => p.hits <= hosted30.observations)
   && hosted30.byPair['00'].baselineShare === 0.0523 && hosted30.byPair['01'].baselineShare === 0.0974);
+const rollFixture = analyzeDraws([
+  mkDraw(8101, '01 Nov 2026', false, { '1st': '0012', '2nd': '0019', '3rd': '0012' }),
+  mkDraw(8102, '04 Nov 2026', false, { '1st': '0015', '2nd': '1234', '3rd': '5678' }),
+], { window: 10 });
+check('4D Roll anchor 001_ aggregates 4 hits across 2 draws and 3 distinct endings (2, 5, 9)',
+  rollFixture.byRollAnchor['001_'].hits === 4
+  && rollFixture.byRollAnchor['001_'].drawCount === 2
+  && rollFixture.byRollAnchor['001_'].distinctEndingsSeen === 3
+  && rollFixture.byRollAnchor['001_'].observedEndings.join(',') === '2,5,9');
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {

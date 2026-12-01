@@ -225,11 +225,16 @@ function PlannerNumberContext({ number, missingDigits, analysis, insightsWindow 
 
   return (
     <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-xl space-y-3">
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        <h2 className="text-base font-bold text-white">Number context</h2>
-        <span className="text-[11px] text-slate-300 bg-slate-950 border border-slate-700 rounded-full px-2.5 py-0.5 font-semibold">
-          {windowLabel}
-        </span>
+      <div>
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <h2 className="text-base font-bold text-white">Number context</h2>
+          <span className="text-[11px] text-slate-300 bg-slate-950 border border-slate-700 rounded-full px-2.5 py-0.5 font-semibold">
+            {windowLabel}
+          </span>
+        </div>
+        <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+          How has this number (and its permutation family) appeared in recent eligible draws, and what does each bet type cover?
+        </p>
       </div>
 
       {missingDigits > 0 ? (

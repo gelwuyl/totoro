@@ -66,7 +66,7 @@ export default function AppShell() {
   const go = (id) => { window.location.hash = `#/${id}`; };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 font-sans p-3 sm:p-6 md:p-8 overflow-x-hidden">
+    <div className="min-h-screen bg-slate-950 text-slate-100 font-sans p-3 sm:p-6 md:p-8 overflow-x-clip">
       <div className="max-w-7xl mx-auto space-y-6">
 
         {/* Global shell bar: brand + game switcher */}
