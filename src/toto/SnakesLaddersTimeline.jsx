@@ -126,12 +126,13 @@ function SnakeRow({ row, selected, inWindowLag, focusedBall, lookbackK, includeB
     <div
       className={cls}
       onClick={() => onSelectDraw(d.drawNo)}
-      role="button"
-      tabIndex={0}
-      onKeyDown={(e) => { if (e.key === 'Enter') onSelectDraw(d.drawNo); }}
-      title={`Draw #${d.drawNo} — click to inspect`}
     >
-      <div className="flex flex-row lg:flex-col justify-between lg:justify-start items-center lg:items-start gap-1.5 min-w-0">
+      <button
+        type="button"
+        onClick={(e) => { e.stopPropagation(); onSelectDraw(d.drawNo); }}
+        title={`Draw #${d.drawNo} — click to inspect`}
+        className="flex flex-row lg:flex-col justify-between lg:justify-start items-center lg:items-start gap-1.5 min-w-0 text-left rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+      >
         <div className="flex items-center gap-1.5 flex-wrap min-w-0">
           <span className="text-sm font-extrabold text-slate-100 tabular-nums">#{d.drawNo}</span>
           {!row.isContext && d.drawNo === newestNo && (
@@ -145,7 +146,7 @@ function SnakeRow({ row, selected, inWindowLag, focusedBall, lookbackK, includeB
           )}
         </div>
         <span className="text-[12px] text-slate-500 tabular-nums">{d.date}</span>
-      </div>
+      </button>
 
       <div className="flex flex-wrap items-center gap-1.5 min-w-0">
         {d.numbers.map((n) => (
