@@ -1,5 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 
+import { isValidDraw, parseTotoCSV } from './engines/toto/lookback.js';
+
 
 
 // ============================================================================
@@ -726,21 +728,7 @@ const getBallStyle = (num) => {
 
 
 
-// Validate a parsed draw row; enforce 1..49, 6 unique main + 1 additional.
-
-const isValidDraw = (d) => {
-
-  if (!d || !Array.isArray(d.numbers) || d.numbers.length !== 6) return false;
-
-  const all = [...d.numbers, d.additional];
-
-  if (all.some((n) => !Number.isInteger(n) || n < 1 || n > 49)) return false;
-
-  if (new Set(d.numbers).size !== 6) return false;
-
-  return true;
-
-};
+// isValidDraw now lives in ./engines/toto/lookback.js (shared pure engine).
 
 
 
@@ -859,7 +847,9 @@ function TotoAnalyzerApp() {
 
   const [activeTab, setActiveTab] = useState('overview'); // 'overview', 'history', 'planner', 'stats', 'data'
 
-  const [includeBonus, setIncludeBonus] = useState(true); 
+  const [includeBonus, setIncludeBonus] = useState(true);
+
+  const [lookbackK, setLookbackK] = useState(3); // shared lookback window 1..5
 
   const [selectedMatchFilter, setSelectedMatchFilter] = useState(null); 
 
@@ -901,9 +891,10 @@ function TotoAnalyzerApp() {
 
         if (cancelled) return;
 
-        const parsed = parseCSVData(text, true);
+        // Pure parse only: the silent mount merge must never switch tab or set status.
+        const { draws: parsed } = parseTotoCSV(text);
 
-        if (parsed && parsed.length) {
+        if (parsed.length) {
 
           const merged = [...parsed, ...BASE_HISTORICAL_DRAWS]
 
@@ -1621,69 +1612,14 @@ function TotoAnalyzerApp() {
 
       setSyncMessage('');
 
-      const lines = text.split(/\r?\n/).filter(line => line.trim() !== '');
-
-      if (lines.length < 2) {
-
-        setCsvError('CSV file must contain at least a header and draw rows.');
-
-        return;
-
-      }
-
-      
-
-      const parsedDraws = [];
-
       // Expected parse_toto.py Output: DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional
 
-      for (let i = 1; i < lines.length; i++) {
+      const { draws: parsedDraws, errors } = parseTotoCSV(text);
 
-        const cols = lines[i].split(',').map(c => c.trim().replace(/^["']|["']$/g, ''));
+      // The last parser error is the one surfaced (same as the previous inline parser).
+      if (errors.length) setCsvError(errors[errors.length - 1]);
 
-        if (cols.length >= 9) {
-
-          const drawNo = parseInt(cols[0], 10);
-
-          const date = cols[1];
-
-          const numbers = [
-
-            parseInt(cols[2], 10), parseInt(cols[3], 10), parseInt(cols[4], 10),
-
-            parseInt(cols[5], 10), parseInt(cols[6], 10), parseInt(cols[7], 10)
-
-          ];
-
-          const additional = parseInt(cols[8], 10);
-
-          
-
-          const draw = { drawNo, date, numbers, additional };
-
-          if (isValidDraw(draw)) {
-
-            parsedDraws.push(draw);
-
-          } else {
-
-            setCsvError(`Skipped row ${i} (draw ${drawNo || '?'}): numbers must be 6 unique integers from 1-49.`);
-
-          }
-
-        }
-
-      }
-
-
-
-      if (parsedDraws.length === 0) {
-
-        setCsvError('Could not find valid TOTO draw rows. Ensure your CSV matches the python script output and uses numbers 1-49.');
-
-        return;
-
-      }
+      if (parsedDraws.length === 0) return;
 
       setCustomDataset(parsedDraws);
 

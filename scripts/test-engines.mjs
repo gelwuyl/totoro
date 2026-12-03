@@ -27,6 +27,10 @@ import {
 } from '../src/engines/fourd/slip.js';
 import { validateReport } from '../src/engines/fourd/signalLab.js';
 import { FOURD_SEED_DRAWS } from '../src/fourd/seedDraws.js';
+import {
+  isValidDraw as totoIsValidDraw, parseTotoCSV, drawPool, computeLookbackRows,
+  computeRollingBasket, buildSystemSuggestions, computeWalkForwardBaseline,
+} from '../src/engines/toto/lookback.js';
 
 let passed = 0;
 let failed = 0;
@@ -1140,6 +1144,370 @@ check('deriveLinkedFocusSummary links overview and all 7 selection kinds with co
   && linkDigitPos.highlightPositions[1] === '0' && linkDigitPos.highlightPositions[0] === null
   && linkDigitPos.matchingNumbersSet.has('0012') && !linkDigitPos.matchingNumbersSet.has('0102')
   && linkDigitPosZero.digitPos.hits === 0 && linkDigitPosZero.exact === null && linkDigitPosZero.matchingNumbersSet.size === 0);
+
+// ===========================================================================
+// TOTO engine (src/engines/toto/lookback.js) — ticket #9 / T1
+// ===========================================================================
+const totoCsvText = fs.readFileSync(new URL('../public/toto_official.csv', import.meta.url), 'utf8');
+const mkT = (drawNo, numbers, additional) => ({ drawNo, date: '2026-01-01', numbers, additional });
+const sameArr = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+const allFinite = (v) => {
+  if (typeof v === 'number') return Number.isFinite(v);
+  if (Array.isArray(v)) return v.every(allFinite);
+  if (v && typeof v === 'object') return Object.values(v).every(allFinite);
+  return true;
+};
+
+console.log('\n== TOTO: isValidDraw / parseTotoCSV ==');
+check('isValidDraw accepts 6 unique mains + distinct additional in 1..49',
+  totoIsValidDraw(mkT(1, [1, 2, 3, 4, 5, 49], 48)) === true);
+check('isValidDraw rejects out-of-range, duplicate mains, additional==main, wrong length, non-integers, null',
+  !totoIsValidDraw(mkT(1, [0, 2, 3, 4, 5, 6], 7)) && !totoIsValidDraw(mkT(1, [1, 2, 3, 4, 5, 50], 7))
+  && !totoIsValidDraw(mkT(1, [1, 1, 3, 4, 5, 6], 7)) && !totoIsValidDraw(mkT(1, [1, 2, 3, 4, 5, 6], 6))
+  && !totoIsValidDraw(mkT(1, [1, 2, 3, 4, 5], 7)) && !totoIsValidDraw(mkT(1, [1, 2, 3, 4, 5, 6.5], 7))
+  && !totoIsValidDraw(mkT(1, [1, 2, 3, 4, 5, 6], 0)) && !totoIsValidDraw(mkT(1, [1, 2, 3, 4, 5, 6], NaN))
+  && !totoIsValidDraw(null) && !totoIsValidDraw({}));
+
+const messyCsv = [
+  'DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional',
+  '"4003", 2026-01-01 ,"30",5,"12",1,49,20,7',   // valid, quoted + unsorted
+  '4005,2026-01-08,1,2,3,4,5,6,7',                 // valid, newest
+  '4003,2026-01-01,9,9,9,9,9,9,9',                 // duplicate drawNo (first wins) and invalid
+  '4004,2026-01-04,1,2,3,4,5,50,7',                // 50 out of range
+  '4006,2026-01-09,1,1,3,4,5,6,7',                 // duplicate main
+  '4007,2026-01-10,1,2,3,4,5,6,6',                 // additional equals a main
+  'abc,2026-01-11,1,2,3,4,5,6,7',                  // bad drawNo
+  '4008,2026-01-12,1,2,3',                         // short row
+  '4002,2026-01-01,8,9,10,11,12,13,14',            // valid, oldest
+  '',
+].join('\r\n');
+const messy = parseTotoCSV(messyCsv);
+check('parseTotoCSV keeps only valid rows, newest-first, numbers sorted, trimmed, deduplicated by drawNo',
+  sameArr(messy.draws.map((d) => d.drawNo), [4005, 4003, 4002])
+  && sameArr(messy.draws[1].numbers, [1, 5, 12, 20, 30, 49]) && messy.draws[1].additional === 7
+  && messy.draws[1].date === '2026-01-01');
+check('parseTotoCSV reports skipped rows in errors (never throws)',
+  messy.errors.length === 5 && messy.errors.every((e) => e.startsWith('Skipped row')));
+const emptyish = ['', '   ', 'DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional', null, undefined, 42, 'garbage\nmore,garbage', '\n\n\n']
+  .map((x) => parseTotoCSV(x));
+check('parseTotoCSV on empty/header-only/non-string/garbage input returns no draws, at least one error, never throws',
+  emptyish.every((r) => Array.isArray(r.draws) && r.draws.length === 0 && r.errors.length >= 1));
+const totoParsed = parseTotoCSV(totoCsvText);
+const D = totoParsed.draws;
+check('parseTotoCSV(public/toto_official.csv): 348 draws, zero errors, strictly newest-first, newest is 4239',
+  D.length === 348 && totoParsed.errors.length === 0
+  && D.every((d, i) => i === 0 || D[i - 1].drawNo > d.drawNo)
+  && D[0].drawNo === 4239 && sameArr(D[0].numbers, [5, 7, 9, 14, 48, 49]) && D[0].additional === 17);
+check('every official draw has 7 distinct balls (additional never equals a main)',
+  D.every((d) => new Set([...d.numbers, d.additional]).size === 7));
+check('drawPool: 7 balls with bonus, 6 mains without; does not mutate the draw',
+  sameArr(drawPool(D[0], true), [5, 7, 9, 14, 48, 49, 17]) && sameArr(drawPool(D[0], false), [5, 7, 9, 14, 48, 49])
+  && D[0].numbers.length === 6);
+
+console.log('\n== TOTO: computeLookbackRows ==');
+// Newest-first fixture (105 newest). Expected values worked out by hand from the ball lists.
+const FX = [
+  mkT(105, [1, 9, 24, 25, 26, 27], 14),
+  mkT(104, [2, 3, 20, 21, 22, 23], 7),
+  mkT(103, [7, 8, 9, 17, 18, 19], 1),
+  mkT(102, [1, 2, 3, 4, 5, 6], 7),
+  mkT(101, [10, 11, 12, 13, 14, 15], 16),
+];
+const fxRows3 = computeLookbackRows(FX, 3, true);
+const r105 = fxRows3[0];
+const r104 = fxRows3[1];
+check('fixture row 105 (K=3, 7 balls): matched [1,9], nearestLag 2, links 1@L2(cross) 9@L2 1@L3',
+  sameArr(r105.matched, [1, 9]) && r105.matchCount === 2 && r105.nearestLag === 2 && r105.hasWindow === true
+  && r105.links.length === 3
+  && r105.links.some((l) => l.num === 1 && l.lag === 2 && l.cross === true && l.drawNo === 103)
+  && r105.links.some((l) => l.num === 9 && l.lag === 2 && l.cross === false)
+  && r105.links.some((l) => l.num === 1 && l.lag === 3 && l.cross === false && l.drawNo === 102));
+check('fixture row 104 (K=3): 7 flips Additional->Main-> cross at L1, plain Additional echo at L2 is not cross',
+  sameArr(r104.matched, [2, 3, 7]) && r104.nearestLag === 1
+  && r104.links.some((l) => l.num === 7 && l.lag === 1 && l.cross === true && l.isAdd === true && l.prevIsAdd === false)
+  && r104.links.some((l) => l.num === 7 && l.lag === 2 && l.cross === false && l.isAdd && l.prevIsAdd)
+  && r104.pairEchoes.length === 1 && r104.pairEchoes[0].lag === 2 && sameArr(r104.pairEchoes[0].nums, [2, 3, 7]));
+check('fixture edge rows: older draws lack a full window; oldest has no prior, matched [] and nearestLag null',
+  fxRows3[3].hasWindow === false && fxRows3[3].priorDraws.length === 1
+  && fxRows3[4].priorDraws.length === 0 && fxRows3[4].matchCount === 0 && fxRows3[4].nearestLag === null
+  && fxRows3[2].hasWindow === false && fxRows3[1].hasWindow === true);
+check('fixture K=1 vs K=4: K=1 row 105 has no echo; K=4 adds 14 as a cross link at L4 (Additional now, Main then)',
+  computeLookbackRows(FX, 1, true)[0].matchCount === 0 && computeLookbackRows(FX, 1, true)[0].nearestLag === null
+  && (() => { const r = computeLookbackRows(FX, 4, true)[0]; const l = r.links.find((x) => x.num === 14);
+    return !!l && l.lag === 4 && l.cross === true && l.isAdd === true && l.prevIsAdd === false && sameArr(r.matched, [1, 9, 14]); })());
+check('fixture 6-ball mode drops Additional echoes: row 105 K=3 matched [1,9] via 9@L2 and 1@L3 only, no cross flags',
+  (() => { const r = computeLookbackRows(FX, 3, false)[0];
+    return sameArr(r.matched, [1, 9]) && r.links.length === 2 && r.links.every((l) => l.cross === false && !l.isAdd && !l.prevIsAdd)
+      && !r.links.some((l) => l.num === 1 && l.lag === 2); })());
+check('computeLookbackRows clamps K to 1..5 and defaults non-numbers to 3; normalizes order/duplicates',
+  computeLookbackRows(FX, 0, true)[0].priorDraws.length === 1 && computeLookbackRows(FX, 99, true)[0].priorDraws.length === 4
+  && computeLookbackRows(D, 99, true)[0].priorDraws.length === 5 && computeLookbackRows(D, NaN, true)[0].priorDraws.length === 3
+  && computeLookbackRows(D, undefined, true)[0].priorDraws.length === 3
+  && sameArr(computeLookbackRows([...FX].reverse().concat([FX[0]]), 3, true).map((r) => r.draw.drawNo), [105, 104, 103, 102, 101])
+  && computeLookbackRows([], 3, true).length === 0);
+
+// Full-archive independence: link counts from a naive intersection count over all 348 draws.
+let lookbackNaiveOk = true;
+let crossOk = true;
+let parityOk = true;
+let windowOk = true;
+const roleOf = (draw, n) => (draw.additional === n ? 'add' : 'main');
+for (const incl of [true, false]) {
+  for (let K = 1; K <= 5; K++) {
+    const rows = computeLookbackRows(D, K, incl);
+    const rowsMainOnly = computeLookbackRows(D, K, false);
+    if (rows.length !== D.length) lookbackNaiveOk = false;
+    rows.forEach((row, i) => {
+      let naive = 0;
+      for (let lag = 1; lag <= K && i + lag < D.length; lag++) {
+        const a = new Set(drawPool(D[i], incl));
+        naive += drawPool(D[i + lag], incl).filter((n) => a.has(n)).length;
+      }
+      if (row.links.length !== naive || row.draw !== D[i] || row.idx !== i) lookbackNaiveOk = false;
+      if (row.hasWindow !== (i + K < D.length)) windowOk = false;
+      for (const l of row.links) {
+        const prev = D[i + l.lag];
+        const expectCross = incl && ((roleOf(D[i], l.num) === 'add') !== (roleOf(prev, l.num) === 'add'));
+        if (l.cross !== expectCross || l.drawNo !== prev.drawNo) crossOk = false;
+      }
+      if (incl) {
+        const mainOnlyFromBonus = row.links.filter((l) => !l.isAdd && !l.prevIsAdd).length;
+        if (mainOnlyFromBonus !== rowsMainOnly[i].links.length) parityOk = false;
+      }
+    });
+  }
+}
+check('K=1..5 x 6/7-ball: every row link count equals an independent naive intersection count over the full 348-draw archive',
+  lookbackNaiveOk);
+check('cross flag equals (isAdd XOR prevIsAdd) on every real link; never set in 6-ball mode', crossOk);
+check('6-ball links equal the Main-only subset of the 7-ball links on every row and K', parityOk);
+check('hasWindow is true exactly when all K prior draws exist (real data, K=1..5, 6/7 balls)', windowOk);
+let sliceOk = true;
+for (const i of [0, 1, 10, 100, 250, 342, 343, 347]) {
+  for (const K of [1, 3, 5]) {
+    const full = computeLookbackRows(D, K, true)[i];
+    const sliced = computeLookbackRows(D.slice(i), K, true)[0];
+    if (full.links.length !== sliced.links.length || !sameArr(full.matched, sliced.matched)) sliceOk = false;
+  }
+}
+check('pagination independence: a draw\'s links are the same computed over all 348 draws or over its own tail slice', sliceOk);
+check('real data: newest row 4239 at K=3 matches hand count (17 Add@4239 vs Main@4238 cross, 48@L1, 49@L2, 17@L2 add-add)',
+  (() => { const r = computeLookbackRows(D, 3, true)[0];
+    return sameArr(r.matched, [17, 48, 49]) && r.nearestLag === 1 && r.links.length === 4
+      && r.links.filter((l) => l.cross).length === 1; })());
+
+console.log('\n== TOTO: computeRollingBasket ==');
+const b105 = computeRollingBasket(FX, 105, 3, true);
+const cellOf = (b, n) => b.cells[n - 1];
+check('basket anchor 105 K=3: window is 104,103,102 with lags 1,2,3; priorCount 3; not partial; 49 cells',
+  b105.anchor.drawNo === 105 && sameArr(b105.windowDraws.map((w) => w.lag), [1, 2, 3])
+  && sameArr(b105.windowDraws.map((w) => w.draw.drawNo), [104, 103, 102])
+  && b105.priorCount === 3 && b105.isPartialWindow === false && b105.cells.length === 49
+  && b105.cells.every((c, i) => c.num === i + 1));
+check('basket number 7: Additional@L1(104), Main@L2(103), Additional@L3(102) with isAdd flags',
+  (() => { const c = cellOf(b105, 7);
+    return c.count === 3 && c.hits.length === 3
+      && c.hits[0].lag === 1 && c.hits[0].drawNo === 104 && c.hits[0].isAdd === true
+      && c.hits[1].lag === 2 && c.hits[1].drawNo === 103 && c.hits[1].isAdd === false
+      && c.hits[2].lag === 3 && c.hits[2].drawNo === 102 && c.hits[2].isAdd === true; })());
+check('basket anchor echoes: 1 is a Main of 105 repeating, 14 is the anchor Additional with no hit, 49 is neither',
+  cellOf(b105, 1).inAnchor && !cellOf(b105, 1).isAnchorAdd && cellOf(b105, 1).count === 2
+  && cellOf(b105, 14).inAnchor && cellOf(b105, 14).isAnchorAdd && cellOf(b105, 14).count === 0
+  && !cellOf(b105, 49).inAnchor && cellOf(b105, 49).count === 0);
+check('basket union/multi counts: 16 balls active, 4 repeated (1,2,3,7)',
+  b105.activeCount === 16 && b105.multiCount === 4);
+const b105m = computeRollingBasket(FX, 105, 3, false);
+check('basket 6-ball mode: Additionals vanish (7 appears only as Main@L2, no isAdd, 14 not in anchor), active 16 multi 2',
+  cellOf(b105m, 7).count === 1 && cellOf(b105m, 7).hits[0].lag === 2 && cellOf(b105m, 7).hits[0].isAdd === false
+  && !cellOf(b105m, 14).inAnchor && !cellOf(b105m, 14).isAnchorAdd
+  && b105m.activeCount === 16 && b105m.multiCount === 2);
+const bEdge = computeRollingBasket(FX, 102, 3, true);
+const bOldest = computeRollingBasket(FX, 101, 3, true);
+check('basket edge anchors: 102 has 1 of 3 prior draws (partial); oldest 101 has 0 (partial, empty cells)',
+  bEdge.priorCount === 1 && bEdge.isPartialWindow === true && bOldest.priorCount === 0 && bOldest.isPartialWindow === true
+  && bOldest.activeCount === 0 && bOldest.cells.length === 49);
+check('basket default anchor is the newest draw; unknown anchor falls back to newest; empty input is null',
+  computeRollingBasket(FX, undefined, 3, true).anchor.drawNo === 105
+  && computeRollingBasket(FX, 99999, 3, true).anchor.drawNo === 105
+  && computeRollingBasket([], 1, 3, true) === null);
+check('real data basket: every K=1..5, count sums equal ball pool sizes (7K with bonus, 6K without) for every anchor with full window',
+  (() => { for (let K = 1; K <= 5; K++) for (const incl of [true, false]) for (const i of [0, 7, 120, 342]) {
+    const b = computeRollingBasket(D, D[i].drawNo, K, incl);
+    const total = b.cells.reduce((s, c) => s + c.count, 0);
+    if (b.priorCount !== K || total !== K * (incl ? 7 : 6) || b.anchor.drawNo !== D[i].drawNo) return false; }
+    return true; })());
+
+console.log('\n== TOTO: buildSystemSuggestions ==');
+// Hand-derived K=1 fixture: newest draw 105 -> window pool {1,9,24,25,26,27 | 14}.
+const sg1 = buildSystemSuggestions(FX, 1, true);
+check('suggestions K=1 (7 balls) Recency Core: S7 = the 7 window balls, S8 adds 7 (highest archive co-occurrence) flagged Archive',
+  sameArr(sg1.sys7[0].nums, [1, 9, 14, 24, 25, 26, 27]) && sg1.sys7[0].archiveDerivedNums.length === 0
+  && sameArr(sg1.sys8[0].nums, [1, 7, 9, 14, 24, 25, 26, 27]) && sameArr(sg1.sys8[0].archiveDerivedNums, [7])
+  && sg1.activeCount === 7 && sameArr(sg1.win.map((d) => d.drawNo), [105]));
+check('suggestions K=1 (7 balls) Band-Balanced: one ball per decade band round-robin (1,9 | 14 | 24,25 | 31 | 41), extras are Archive',
+  sameArr(sg1.sys7[1].nums, [1, 9, 14, 24, 25, 31, 41]) && sameArr(sg1.sys7[1].archiveDerivedNums, [31, 41])
+  && sameArr(sg1.sys8[1].nums, [1, 9, 14, 17, 24, 25, 31, 41]) && sameArr(sg1.sys8[1].archiveDerivedNums, [17, 31, 41]));
+check('suggestions K=1 (7 balls) Cluster Companions: anchors 1,9,24 then strongest co-occurrence companions',
+  sameArr(sg1.sys7[2].anchors, [1, 9, 24]) && sameArr(sg1.sys7[2].nums, [1, 9, 14, 24, 25, 26, 27])
+  && sameArr(sg1.sys8[2].nums, [1, 7, 9, 14, 24, 25, 26, 27]) && sameArr(sg1.sys8[2].archiveDerivedNums, [7]));
+check('suggestions K=1 (6 balls) Recency S7: 6 mains plus tie-broken archive ball 2 (all co=1, lowest number)',
+  (() => { const s = buildSystemSuggestions(FX, 1, false).sys7[0];
+    return sameArr(s.nums, [1, 2, 9, 24, 25, 26, 27]) && sameArr(s.archiveDerivedNums, [2]); })());
+
+let sgShapeOk = true;
+let sgDistinctOk = true;
+let sgArchiveOk = true;
+let sgMetaOk = true;
+const sgDetail = [];
+for (const incl of [true, false]) {
+  for (let K = 1; K <= 5; K++) {
+    const sg = buildSystemSuggestions(D, K, incl);
+    const winPool = new Set(D.slice(0, K).flatMap((d) => drawPool(d, incl)));
+    for (const [list, size] of [[sg.sys7, 7], [sg.sys8, 8]]) {
+      if (list.length !== 3) sgShapeOk = false;
+      const keys = list.map((s) => s.nums.join(','));
+      if (new Set(keys).size !== 3) { sgDistinctOk = false; sgDetail.push(`K${K}/${incl}/S${size}`); }
+      for (const s of list) {
+        if (s.nums.length !== size || new Set(s.nums).size !== size
+          || !s.nums.every((n) => Number.isInteger(n) && n >= 1 && n <= 49)
+          || !sameArr(s.nums, [...s.nums].sort((a, b) => a - b))) sgShapeOk = false;
+        if (!sameArr(s.archiveDerivedNums, s.nums.filter((n) => !winPool.has(n)))) sgArchiveOk = false;
+        if (s.sys !== size || s.lines !== (size === 7 ? 7 : 28) || s.cost !== s.lines
+          || s.clusterHits !== s.nums.filter((n) => winPool.has(n)).length) sgMetaOk = false;
+      }
+      if (!sameArr(list.map((s) => s.strategyKey), ['recency', 'band', 'cluster'])
+        || !sameArr(list.map((s) => s.label), ['Recency Core (1/lag)', 'Band-Balanced Basket', 'Cluster Companions'])) sgMetaOk = false;
+    }
+    if (!sameArr(sg.win.map((d) => d.drawNo), D.slice(0, K).map((d) => d.drawNo)) || sg.activeCount !== winPool.size) sgMetaOk = false;
+  }
+}
+check('suggestions on public/toto_official.csv: 3 pairwise-distinct builders per system for ALL K=1..5 x 6/7 balls',
+  sgDistinctOk, sgDetail.join(' '));
+check('suggestions: every System 7/8 line has exactly 7/8 unique sorted integers in 1..49', sgShapeOk);
+check('suggestions: archiveDerivedNums are exactly the picked balls absent from the K-draw window (all K x 6/7 balls)', sgArchiveOk);
+check('suggestions: ids/labels/strategy order, lines 7/28, cost, clusterHits, window and activeCount are consistent', sgMetaOk);
+check('suggestions are independent of input order and of duplicate rows',
+  JSON.stringify(buildSystemSuggestions([...D].reverse().concat([D[0]]), 3, true).sys8.map((s) => s.nums))
+  === JSON.stringify(buildSystemSuggestions(D, 3, true).sys8.map((s) => s.nums))
+  && buildSystemSuggestions([], 3, true).sys7.length === 0);
+
+console.log('\n== TOTO: computeWalkForwardBaseline ==');
+// Independent reference: every target is predicted by the *live* builder run on its own
+// prefix only (the archive older than the target), so it cannot see the target or the future.
+function referenceBaseline(draws, incl, k) {
+  const chrono = [...draws].reverse();
+  const acc = { n: 0, basket: 0, actual: 0, expected: 0, zero: 0, s7: 0, s8: 0,
+    st: { recency: [0, 0], band: [0, 0], cluster: [0, 0] } };
+  for (let t = k; t < chrono.length; t++) {
+    const target = chrono[t];
+    const prior = chrono.slice(0, t).reverse(); // newest-first prefix
+    const basket = new Set(prior.slice(0, k).flatMap((d) => drawPool(d, incl)));
+    const pool = drawPool(target, incl);
+    const actual = pool.filter((n) => basket.has(n)).length;
+    acc.n++; acc.basket += basket.size; acc.actual += actual;
+    acc.expected += (pool.length * basket.size) / 49;
+    if (actual === 0) acc.zero++;
+    const sg = buildSystemSuggestions(prior, k, incl);
+    const hits = (s) => s.nums.filter((n) => target.numbers.includes(n)).length;
+    sg.sys7.forEach((s) => { acc.st[s.strategyKey][0] += hits(s); acc.s7 += hits(s) / 3; });
+    sg.sys8.forEach((s) => { acc.st[s.strategyKey][1] += hits(s); acc.s8 += hits(s) / 3; });
+  }
+  return acc;
+}
+const wfClose = (a, b) => Math.abs(a - b) < 1e-9;
+const wfBonus = computeWalkForwardBaseline(D, true);
+const wfMain = computeWalkForwardBaseline(D, false);
+let wfRefOk = true;
+const wfRefDetail = [];
+for (const [wf, incl] of [[wfBonus, true], [wfMain, false]]) {
+  for (let k = 1; k <= 5; k++) {
+    const row = wf.byK[k - 1];
+    const ref = referenceBaseline(D, incl, k);
+    const ok = row && row.k === k && row.intervals === ref.n && row.intervals === 348 - k
+      && wfClose(row.avgBasket, ref.basket / ref.n) && wfClose(row.actualAvg, ref.actual / ref.n)
+      && wfClose(row.expectedAvg, ref.expected / ref.n) && wfClose(row.zeroPct, (ref.zero / ref.n) * 100)
+      && wfClose(row.sys7AvgHits, ref.s7 / ref.n) && wfClose(row.sys8AvgHits, ref.s8 / ref.n)
+      && ['recency', 'band', 'cluster'].every((key) => wfClose(row.byStrategy[key].s7, ref.st[key][0] / ref.n)
+        && wfClose(row.byStrategy[key].s8, ref.st[key][1] / ref.n));
+    if (!ok) { wfRefOk = false; wfRefDetail.push(`k${k}/${incl}`); }
+  }
+}
+check('walk-forward over public/toto_official.csv matches the independent per-prefix reference for K=1..5 x 6/7 balls (every metric, every strategy)',
+  wfRefOk, wfRefDetail.join(' '));
+const pin = (x, v) => Math.abs(x - v) < 5.1e-4;
+const wfB = wfBonus.byK;
+check('walk-forward pinned values (7 balls): intervals 347..343; K=1 basket 7 and expected exactly 1.000; actual avg 0.965/1.789/2.522/3.215/3.758',
+  wfBonus.totalDraws === 348 && sameArr(wfB.map((r) => r.intervals), [347, 346, 345, 344, 343])
+  && wfClose(wfB[0].avgBasket, 7) && wfClose(wfB[0].expectedAvg, 1)
+  && pin(wfB[0].actualAvg, 0.965) && pin(wfB[1].actualAvg, 1.789) && pin(wfB[2].actualAvg, 2.522)
+  && pin(wfB[3].actualAvg, 3.215) && pin(wfB[4].actualAvg, 3.758)
+  && Math.abs(wfB[0].zeroPct - 33.1) < 0.051 && Math.abs(wfB[2].zeroPct - 4.1) < 0.051 && pin(wfB[2].expectedAvg, 2.607));
+check('walk-forward pinned System hits (7 balls) stay near chance: S7 ~ 0.83-0.86 and S8 ~ 0.95-0.97 main hits per draw',
+  wfB.every((r) => r.sys7AvgHits > 0.8 && r.sys7AvgHits < 0.9 && r.sys8AvgHits > 0.93 && r.sys8AvgHits < 1.0)
+  && pin(wfB[2].sys7AvgHits, 0.847) && pin(wfB[2].sys8AvgHits, 0.960));
+check('walk-forward 6-ball mode: K=1 basket is 6 balls and expected exactly 36/49',
+  wfClose(wfMain.byK[0].avgBasket, 6) && wfClose(wfMain.byK[0].expectedAvg, 36 / 49));
+
+const smallDatasetOk = (n, nullFrom) => {
+  const r = computeWalkForwardBaseline(D.slice(0, n), true);
+  return r.totalDraws === n && r.byK.length === 5
+    && r.byK.every((row, i) => (i + 1 >= nullFrom ? row === null : row !== null && row.intervals === n - (i + 1) && allFinite(row)));
+};
+check('small datasets: 0 and 1 draws -> every K row is null (no NaN/Infinity)',
+  smallDatasetOk(0, 1) && smallDatasetOk(1, 1));
+check('small datasets: 5 draws -> K=1..4 present, K=5 null; 6 draws -> K=1..5 present with 1 interval at K=5; all numbers finite',
+  smallDatasetOk(5, 5) && smallDatasetOk(6, 6)
+  && computeWalkForwardBaseline(D.slice(0, 6), true).byK[4].intervals === 1);
+check('walk-forward full-archive result contains no NaN/Infinity and handles malformed input',
+  allFinite(wfBonus) && allFinite(wfMain) && computeWalkForwardBaseline(null, true).totalDraws === 0
+  && computeWalkForwardBaseline([{ drawNo: 1 }], true).byK.every((r) => r === null));
+
+// --- Synthetic lookahead-leakage test (K=1, 7 balls) ---------------------------------
+// A=1, X=9. Before target T (1001) ball 1 never appeared with 9; after T, six futures pair 1 with 9.
+// A leaky engine would let those pairs pull 9 into T's Cluster Companions and change T's hits.
+const leakC1 = mkT(1000, [1, 2, 3, 4, 5, 6], 7);
+const leakT = mkT(1001, [1, 8, 9, 10, 11, 12], 13);
+const leakFuture = [1, 2, 3, 4, 5, 6].map((j) => mkT(1001 + j, [1, 9, 30, 31, 32, 33], 40 + j));
+const leakA = [leakT, leakC1];                       // newest-first: only T is evaluated
+const leakB = [...leakFuture].reverse().concat(leakA); // T followed by six futures
+const wfA = computeWalkForwardBaseline(leakA, true).byK[0];
+// Hand-derived for T (window c1 pool {1..7}, co = c1 only): Recency S7 {1..7}=1 hit, S8 {1..8}=2;
+// Band S7 {1,2,11,12,21,31,41}=3 hits (1,11,12), S8 adds 22 =3; Cluster anchors 1,2,3 + 4,5,6,7 -> 1 hit, S8 adds 8 -> 2.
+check('leak fixture, T only: hand-derived hits per strategy (recency 1/2, band 3/3, cluster 1/2) and one interval',
+  wfA.intervals === 1 && wfClose(wfA.byStrategy.recency.s7, 1) && wfClose(wfA.byStrategy.recency.s8, 2)
+  && wfClose(wfA.byStrategy.band.s7, 3) && wfClose(wfA.byStrategy.band.s8, 3)
+  && wfClose(wfA.byStrategy.cluster.s7, 1) && wfClose(wfA.byStrategy.cluster.s8, 2)
+  && wfClose(wfA.sys7AvgHits, 5 / 3) && wfClose(wfA.sys8AvgHits, 7 / 3));
+const causalT = buildSystemSuggestions([leakC1], 1, true);
+check('leak fixture, causal prediction for T excludes 9 from Cluster Companions (S7 = {1..7})',
+  sameArr(causalT.sys7[2].nums, [1, 2, 3, 4, 5, 6, 7]) && !causalT.sys8[2].nums.includes(9));
+// Probe: if the six future (1,9) pairs WERE visible (archive = futures + T), cluster would pick 9.
+const leakProbe = [mkT(2000, [1, 2, 3, 4, 5, 6], 7), ...[...leakFuture].reverse(), leakT, leakC1];
+check('leak probe proves the fixture discriminates: with futures visible Cluster Companions would include 9',
+  buildSystemSuggestions(leakProbe, 1, true).sys7[2].nums.includes(9));
+// Telescoping: S(T+futures) - S(T only) must equal the futures' own causal contributions
+// (from the per-prefix live builder). Any future->T leakage would break this equality.
+const wfBk = computeWalkForwardBaseline(leakB, true).byK[0];
+const refB = referenceBaseline(leakB, true, 1);
+const refA = referenceBaseline(leakA, true, 1);
+const incrementsOk = ['recency', 'band', 'cluster'].every((key) => {
+  const sumB7 = wfBk.byStrategy[key].s7 * wfBk.intervals;
+  const sumA7 = wfA.byStrategy[key].s7 * wfA.intervals;
+  const sumB8 = wfBk.byStrategy[key].s8 * wfBk.intervals;
+  const sumA8 = wfA.byStrategy[key].s8 * wfA.intervals;
+  return wfClose(sumB7 - sumA7, ref7(refB, key) - ref7(refA, key)) && wfClose(sumB8 - sumA8, ref8(refB, key) - ref8(refA, key));
+});
+function ref7(r, key) { return r.st[key][0]; }
+function ref8(r, key) { return r.st[key][1]; }
+check('no lookahead leakage: adding six future (1,9) draws leaves T\'s walk-forward contribution untouched in every strategy',
+  wfBk.intervals === 7 && incrementsOk);
+// The target itself must not leak either: reordering future draws cannot change T's term.
+const leakFuture2 = [1, 2, 3, 4, 5, 6].map((j) => mkT(1001 + j, [2, 3, 4, 5, 6, 7], 40 + j));
+const wfB2 = computeWalkForwardBaseline([...leakFuture2].reverse().concat(leakA), true).byK[0];
+const refB2 = referenceBaseline([...leakFuture2].reverse().concat(leakA), true, 1);
+check('no lookahead leakage: a second, different future block also telescopes exactly onto the T-only result',
+  ['recency', 'band', 'cluster'].every((key) => wfClose(wfB2.byStrategy[key].s7 * wfB2.intervals - wfA.byStrategy[key].s7,
+    ref7(refB2, key) - ref7(refA, key))));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {
