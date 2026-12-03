@@ -1,142 +1,125 @@
-# PLAN — 4D Draw Insights & Planner Context Rework
+# PLAN — TOTO Multi-Draw Lookback, 7×7 Basket & System 7/8 Builders
 
 ## Problem / Objective
 
-Replace the 4D `Insights & Fairness` tab's dense per-prize digit tables, prominent chi-square table, duplicate entertainment card, and prominent Edge Tester panel with an interactive, descriptive draw explorer aligned with Singapore Pools 4D bet structures (`Ordinary`, `System Entry`, `iBet`, `4D Roll`), and bring the same descriptive historical context into the `Bet & Planner` tab for any complete four-digit number.
+Upgrade three surfaces inside `src/TotoAnalyzer.jsx` while keeping all existing manual planning, ROI simulation, covering-wheel generation, CSV import/export, `Home`, and `4D` behavior intact:
 
-All historical views remain strictly descriptive: draws are independent, fixed expected returns per $1 stay Big 65.9¢ / Small 58.0¢, the archive contains no physical ball-set or rotation metadata, and no historical count or pattern implies improved next-draw odds.
+1. **Past Records (`history` tab):** Reverse the draw orientation (`#D ⬅ #D-1..K`, newest on top/left) and default to an interactive **Snakes & Ladders Timeline** (each draw shown once, `L1` ladders, `L2–L5` curved snakes, dashed Main↔Additional crossovers, click-to-trace ball/draw sticky inspector, `25` draws/page pagination) with a toggle to **Reversed Cards (`#D ⬅ #D-1..K`)**.
+2. **Analytics & Stats (`overview` tab):** Replace the `49×49` **Co-Occurrence Matrix** (`2,401` cells) with the **Rolling Basket 7×7 Heatmap** (`1–49` board showing repeat counts, `L1..LK` lag tags with `*` for Additional, anchor-echo gold borders, and anchor draw selection).
+3. **Next Bet & ROI (`planner` tab):** Add **Recent-Cluster / Momentum System 7 & 8 Builders** (`3` System 7 + `3` System 8 combinations on the left ⬅ `1–5` source recent draws on the right, one-click `"Load into Planner"`, and a live causal walk-forward baseline) without altering the existing manual `betNumbers` selector, `roiSimulation`, or `Full System` / `Abbreviated (Covering)` wheeling generator.
+
+All historical and builder views remain strictly honest: every System 7 (`S$7`, 7 lines) and System 8 (`S$28`, 28 lines) line carries identical `1 in 13,983,816` odds, and the live walk-forward baseline is displayed alongside the builders.
+
+---
 
 ## Approach & Implementation Decisions
 
 ### Domain Glossary
 
-- **Eligible draw:** a validated draw record whose authoritative `isSweepDay` flag is `false` (Singapore Sweep-derived draws are excluded from descriptive statistics and live fairness checks, while remaining valid for `Records` and `slipReplay`).
-- **Window (`10` | `30` | `100` | `all`):** the newest `D` eligible draws after deduplication, validation, and Sweep exclusion (default `30`). `N = 23 × D` is the total winning-number observation count in the window.
-- **Exact number:** a four-character decimal string (`0000`–`9999`), preserving leading zeroes and digit multiplicity.
-- **Permutation family:** the canonical digit-sorted four-character multiset key (e.g. `0012` for `0102` and `2010`), preserving repeated digits and leading zeroes, paired with its exact arrangement count (`24`, `12`, `6`, `4`, or `1`) from the existing permutation engine.
-- **Unordered pair:** a sorted two-digit multiset (`00`–`99`) tested for presence within a single winning number (`00` requires at least two zeroes; `0001` contains `00` once and `01` once).
-- **Number structure:** one of five mutually exclusive classes determined by arrangement count: `4 distinct` (`24`), `1 pair` (`12`), `2 pairs` (`6`), `triple` (`4`), and `4 alike` (`1`).
-- **Cross-draw family recurrence:** a permutation family observed in at least two distinct eligible draws in the window. Multiple arrangements of the same family within one draw count as multiple family hits, not cross-draw recurrence.
-- **Exact repeat:** the same ordered four-digit number observed in at least two distinct eligible draws in the window.
-- **Changed-order repeat:** at least two distinct ordered arrangements of the same permutation family observed across at least two distinct eligible draws in the window (can coexist with an exact repeat).
+- **Lookback window (`K`):** Shared integer `1..5` (default `3`) governing how many prior draws (`L1..LK`) are inspected behind each draw or anchor.
+- **Draw pool (`drawPool`):** The active ball set for a draw driven by the header `includeBonus` toggle — `7` balls (`6` main + `1` additional) when `7 Balls (Main + Bonus)` is active, or `6` main balls when `6 Balls (Main Only)` is active.
+- **Ladder (`L1`) vs Snake (`L2–L5`):** A repeat from the immediately preceding draw (`lag = 1`) vs a curved repeat across `2..5` draws back (`lag = 2..5`).
+- **Main ↔ Additional crossover (`cross`):** A repeat where a ball's role flips between Main and Additional across the two draws (only possible when `includeBonus` is `true`).
+- **Rolling Basket:** The union and per-number lag list (`L1..LK`) of balls appearing in the `K` draws immediately preceding a chosen anchor draw.
+- **Archive-derived ball:** A ball included in a System 7/8 suggestion (e.g., via `Cluster Companions` or `K=1` slot fill) that had `0` appearances inside the active `K`-draw window; explicitly badged `Archive` in the UI.
+- **Context row:** A dimmed draw row rendered in `Snakes & Ladders` solely to anchor `L1..LK` SVG connectors across a `25`-draw page boundary or active overlap/search filter.
 
-### Shared Validation & Analysis Seam
+### Pure Engine Seam (`src/engines/toto/lookback.js`)
 
-Extend the existing pure draw-statistics module with one shared validation rule and three pure analysis interfaces, keeping existing exports backward-compatible and leaving payout, stake, budget, and replay engines untouched:
+Extract all pure TOTO parsing, lookback, basket, suggestion, and walk-forward baseline logic into `src/engines/toto/lookback.js` with zero React/DOM dependencies:
 
 ```js
-// Minimum draw-record contract enforced before hosted merge and inside analysis
-// - drawNo: positive integer
-// - date: valid "DD Mon YYYY" or "YYYY-MM-DD" calendar date
-// - isSweepDay: explicit boolean (authoritative; fallback only when absent in legacy callers)
-// - 1st, 2nd, 3rd: 4-digit strings; starter[10], consolation[10]: 4-digit strings
-// - real non-Sweep draws can occasionally repeat a winning number across the 23 prize slots
-//   (e.g. official draws 5558 and 5543 in public/4d_official.json), so shape/date/flag/4-digit
-//   validation accepts all 23-slot official draws while distinct-draw recurrence still counts
-//   distinct draws rather than within-draw prize-slot duplicates
-validateDrawRecord(draw) -> { ok, draw?, reason? }
+// Shared draw validator (1..49 integers, 6 unique main + 1 additional)
+isValidDraw(draw) -> boolean
 
-// Single descriptive snapshot shared by Insights Explorer and Planner Context
-analyzeDraws(draws, { window = 30, excludeSweep = true } = {}) -> {
-  windowRequested,          // 10 | 30 | 100 | 'all'
-  drawsLoaded,              // valid draws in dataset
-  drawsExcludedInvalid,     // malformed rows rejected
-  drawsExcludedSweep,       // valid Sweep draws excluded from stats
-  drawsEligibleTotal,       // total eligible draws available
-  drawsAnalyzed,            // D (<= windowRequested when numeric)
-  observations,             // N = 23 * D
-  digitObservations,        // 4 * N
-  dateRange,                // { newestDrawNo, newestDate, oldestDrawNo, oldestDate } | null
-  newestLoaded,             // { drawNo, date, isSweepDay } | null
-  newestEligible,           // { drawNo, date } | null
-  eligibleDraws,            // all validated eligible draws (pre-window, used by Fairness audit)
-  windowDraws,              // newest D eligible draws in the active window
-  exactNumbers,             // ranked exact-number summaries + dated tier evidence
-  families,                 // ranked permutation-family summaries + distinct-draw/repeat flags
-  rollAnchors,              // ranked 3-digit 4D Roll prefixes (ABC_, 4th digit rolls) + observed endings
-  pairs,                    // all 55 unordered pairs (00..99) with presence counts & matching numbers
-  digits,                   // overall 0..9 counts (out of 4N) + positional 4x10 counts (out of N) + matching numbers
-  structures,               // all 5 structure classes with observed counts/shares & space sizes
-  repeats,                  // cross-draw family recurrences, exact repeats, changed-order repeats
-  byExact,                  // lookup index for exact numbers
-  byFamily,                 // lookup index for permutation families
-  byRollAnchor,             // lookup index for 3-digit 4D Roll anchors
-  byPair,                   // lookup index for unordered pairs
+// Pure CSV parser (replaces side-effectful parseCSVData on mount)
+parseTotoCSV(text) -> { draws: Draw[], errors: string[] }
+
+// Active ball pool for a draw under includeBonus (6 or 7 balls)
+drawPool(draw, includeBonus) -> number[]
+
+// Full-archive lookback model (newest-first, deduplicated by drawNo)
+computeLookbackRows(draws, lookbackK, includeBonus) -> LookbackRow[]
+// LookbackRow: { draw, idx, matched, matchCount, nearestLag, links, pairEchoes, priorDraws, hasWindow }
+
+// 7x7 Rolling Basket before anchorDrawNo (defaults to newest draw)
+computeRollingBasket(draws, anchorDrawNo, lookbackK, includeBonus) -> {
+  anchor, windowDraws, priorCount, isPartialWindow,
+  cells, // 1..49: { num, hits: [{ lag, drawNo, isAdd }], count, inAnchor, isAnchorAdd }
+  activeCount, multiCount,
 }
 
-// Exact-number context derived strictly from the shared snapshot
-numberContextFromAnalysis(number, analysis) -> {
-  number,                   // validated 4-digit string
-  familyKey,                // sorted 4-digit multiset key
-  permCount,                // 24 | 12 | 6 | 4 | 1 (from betMath.permCount)
-  structure,                // '4-distinct' | '1-pair' | '2-pairs' | 'triple' | '4-alike'
-  exactHits,                // hits out of analysis.observations
-  exactDraws,               // dated draw/tier evidence
-  lastSeenGap,              // eligible draws since last exact hit in window, or null
-  familyHits,               // total family hits out of analysis.observations
-  familyDrawCount,          // distinct eligible draws containing the family
-  observedArrangements,     // distinct exact numbers seen in this family
-  hasExactRepeat,
-  hasChangedOrderRepeat,
-  digits,                   // unique digits in number with window counts & shares
-  pairs,                    // unique unordered pairs in number with window presence counts
-  betTradeoffs,             // rule-based coverage/cost/payout tradeoffs (Ordinary, System, iBet, Roll)
+// Three distinct System 7 & System 8 builders over newest K draws + archive co-occurrence
+buildSystemSuggestions(draws, lookbackK, includeBonus) -> {
+  win, stats, activeCount,
+  sys7: Suggestion[], // 3 strategies
+  sys8: Suggestion[], // 3 strategies
 }
 
-// Synchronized 4-card + cross-filter focus summary derived from active selection
-deriveLinkedFocusSummary(selection, analysis) -> {
-  isFocused, focusKind, focusKey, focusLabel,
-  exact, family, roll, structure, digit, digitPos, pair,
-  highlightDigits, highlightPositions,
-  matchingNumbersSet, matchingFamiliesSet, matchingPrefixesSet, matchingStructureId,
+// Strictly causal walk-forward baseline computed live from activeDraws (no lookahead)
+computeWalkForwardBaseline(draws, includeBonus) -> {
+  totalDraws,
+  byK: [{ k, intervals, avgBasket, actualAvg, expectedAvg, zeroPct, sys7AvgHits, sys8AvgHits } | null],
 }
 ```
 
-- **Counting invariants:**
-  - Exclusions (invalid rows, then Sweep rows) happen **before** slicing the newest `D` eligible draws.
-  - Exact hits, pair presence, family hits, and structure counts sum/measure against `N = 23 × D`; digit occurrences sum to `4N` overall and `N` per digit position (`0..3`).
-  - Deterministic tie-breaking: descending count, then ascending canonical key (`number`, `familyKey`, `pair`, or `digit`).
-  - Zero-hit numbers report `0` observed hits honestly ("not observed in this window"), never dividing by zero or labeling a number "overdue."
-  - `betMath.permCount` is reused only after validating four decimal digits; legacy `betAdviceFor` copy is not reused where it flattens rounded iBet payouts or implies historical advantage.
+### Normative System 7 & 8 Strategy Algorithms
 
-### State, Refresh, and Audit Boundaries
+All three strategies operate on `win = sortedDraws.slice(0, K)` (newest `K` draws) and `coAll` (pairwise co-occurrence across `sortedDraws` under `includeBonus`):
 
-- **Durable Planner state:** Lift only `digits`, `days`, and `betGrid` to the 4D analyzer owner so switching between `Bet & Planner` and `Insights & Fairness` preserves selected bet types, remembered deselected stakes, and draw count without keeping a hidden mounted Planner running background replay. Transient focus drafts and pending `Select iBet at $X` offers reset naturally on remount.
-- **Exact-number handoff:** Insights exposes "Use this number in Planner" only on explicitly displayed exact four-digit numbers (never on a sorted family key). Triggering it updates only `digits` and switches to `Bet & Planner`; `days` and `betGrid` stay intact while eligibility (Rule 2.5 on `0000`–`9999`), costs, payout tables, and replay recompute normally.
-- **Partial Planner input:** Existing zero-padded pricing behavior stays unchanged; inline historical context suppresses analysis and displays an "enter all four digits" prompt until all four digit cells are filled.
-- **Replay isolation:** `slipReplay` continues to run over the full loaded archive including Sweep draws by default; the Insights window never filters replay.
-- **Hosted validation & session import overlay:** Hosted JSON rows pass `validateDrawRecord` before entering shared state; invalid rows cannot displace valid rows or reach `Records`, and payloads shrinking below 80% of the active baseline (`shouldAcceptHostedArchive`) are rejected with an error status while keeping the existing archive. Local CSV imports live in an in-session overlay keyed by `drawNo`. Hosted refreshes update the underlying hosted layer while local overrides retain precedence for matching `drawNo` values (including when a delayed initial fetch resolves after an import). Refresh failures preserve existing data and update only check status.
-- **Separate status timestamps:** Track and display `lastCheckedAt` / refresh outcome (`advanced` | `unchanged` | `error` | `checking`), `newestLoaded`, `newestEligible`, and dataset source (`seed` | `hosted` | `imported` | `mixed`) separately. Never claim a successful hosted check proves Singapore Pools has published no newer draw.
-- **Audit separation:** Fairness Check (live chi-square over all validated eligible loaded draws, withholding verdicts when `D === 0`) and Edge Tester (`4d_signal_report.json`, offline walk-forward audit with its own generation timestamp and draw count) are integrated directly where they substantiate the UI—Fairness status inside `Digits & positions` and the combined Fairness & Edge proof strip inside the top `Draw Insights` card—with explicit scope labels separating them from the selected explorer window and local CSV imports.
+1. **Recency Core (`1/lag`):**
+   - Score each `n ∈ 1..49` across `win` by `recency = sum(1 / lag + (isMain ? 0.15 : 0.05))`.
+   - Rank descending by `recency`, then `hits` in `win`, then `coWithWin` (sum of `coAll[w][n]` over unique balls in `win`, used only when `win` has fewer than `7` or `8` unique balls at `K=1`), then ascending `num`.
+2. **Band-Balanced Basket:**
+   - Partition `1..49` into the 5 TOTO decade bands (`1–10`, `11–20`, `21–30`, `31–40`, `41–49`).
+   - Within each band, rank candidates by `hits` in `win` desc, `recency` desc, `coWithWin` desc, `num` asc.
+   - Round-robin pick 1 top candidate per band (visiting bands with active `win` balls first, then remaining bands via `coWithWin` if `K=1` leaves a band empty) until `7` (System 7) or `8` (System 8) numbers are selected, then sort ascending.
+3. **Cluster Companions:**
+   - Select up to `3` anchors from `win` ranked by `hits` desc, `recency` desc, `num` asc (at `K=1`, top `3` main balls by `recency`).
+   - Score all remaining `n ∈ 1..49` by `sum(coAll[anchor][n])` across the full archive, breaking ties by `hits` desc, `recency` desc, `num` asc. Take top `size - anchors.length` companions and sort ascending.
+   - Any selected ball with `hits === 0` in `win` is flagged `isArchiveDerived: true` and rendered with an `Archive` indicator.
 
-### UI & Interaction Architecture
+### Causal Walk-Forward Baseline & Small-Dataset Rules
 
-- **Single connected workspace:** One compact scope bar (`10` / `30` / `100` / `all` eligible draws, structured window/newest/source pills, explicit `Refresh` button, and inline Fairness & Edge proof strip) governs every view below it, paired with 4 linked focus cards (exact number, family & structure, 4D Roll prefix, and digit spread/focus) driven by `deriveLinkedFocusSummary` and mapped 1-to-1 to the unified explorer's view tabs (`Timeline` | `4D Roll` | `Structures` | `Digits` | `All 4`) with a `Filter to focus` / `Reset` bar.
-- **Visual-first explorer flow:** `Combinations & recurrence` pairs a draw-by-draw SVG timeline strip and arrangement waffle (`All families`, `Changed-order`, `Exact repeats`, `Exact numbers`) alongside a sticky `EvidenceInspector` (`AppShell` uses `overflow-x-clip` so `position: sticky` stays pinned beside every section on desktop, stacked cleanly under the active section at `375px`), followed by `4D Roll anchors (ABC_)` (10-ending `_0`–`_9` heatmap matrix aligned 1-to-1 with `ROLL_POSITION = 3`), `Number structures & bet-type fit` (4-tile pattern glyphs + observed-vs-expected dumbbell chart + bet-type pills), and `Digits & positions` (10% baseline deviation chart + 10×4 diverging baseline-centered positional heatmap with `(digit, position)` cell drill-down and live Fairness status). Clicking any exact number, family, Roll prefix, structure, digit, `(digit, position)` cell, or pair (including clickable digits/pairs inside `EvidenceInspector`) synchronizes all 4 focus cards, cross-filters/highlights the visual canvas, and updates the inspector together.
-- **Visual & accessibility discipline:** Retain the dark slate surface (`#0f172a`) with a CVD-validated dark-mode palette (`#199e70` / `#d95926` / `#3987e5` for graphical marks >= 3:1; `#047857` / `#b93815` / `#2563eb` for text-bearing cell fills >= 4.5:1 vs white), system typography, proportional display figures with `tabular-nums` in aligned tables, keyboard-operable controls, hover/focus parity, and full numeric equivalents without relying on color alone.
+- **Zero lookahead leakage:** `computeWalkForwardBaseline` iterates chronologically from oldest draw to newest draw, accumulating the co-occurrence matrix incrementally *after* evaluating each target draw `i` against its preceding `K` draws and prefix co-matrix. Never reuse the full-archive `coAll` inside the walk-forward loop.
+- **Live computation & small datasets:** The UI computes the baseline live via `useMemo` over `activeDraws` (zero hardcoded 349-draw constants in copy). When `activeDraws.length <= k`, that `k` row returns `null` (never `NaN` or `Infinity`) and the UI displays an explicit insufficient-history notice.
+
+### State, Filter, Layout & Mount Boundaries
+
+- **Silent CSV mount merge:** `useEffect` on mount calls pure `parseTotoCSV(text)` and merges with `BASE_HISTORICAL_DRAWS` via `setCustomDataset(merged)` only — never calling `setActiveTab('overview')` or setting `syncMessage`. Explicit CSV upload/paste retains existing tab-switch and status behavior.
+- **Shared `K` & `includeBonus`:** `lookbackK` (`1..5`, default `3`) lives in `TotoAnalyzerApp` alongside `includeBonus` and drives `Past Records`, `Rolling Basket 7×7`, and `System 7 & 8 Builders` consistently.
+- **Filter & search alignment:** Split `pairStats` (`K=1` consecutive pairs for `Overview` KPI cards and `Observed vs Expected Matches` against `THEORETICAL_6` / `THEORETICAL_7`) from `lookbackCounts` (`K`-window echo counts for `Past Records` filter chips). Clicking an `Overview` consecutive-pair card/row (`handleSelectMatchFilter`) sets `lookbackK = 1` alongside `selectedMatchFilter` so `Overview` counts match `Past Records` 1-to-1. `searchQuery` matches draw number, date, or any ball in `drawPool(draw, includeBonus)`.
+- **Sticky inspector & SVG connector integrity:** Switch `TotoAnalyzer.jsx` root container from `overflow-x-hidden` to `overflow-x-clip` (matching `AppShell.jsx`) so `position: sticky` works for the desktop `Snakes & Ladders` inspector. Compute `computeLookbackRows` over the full ordered `activeDraws` list; paginate `Past Records` at `25` primary draws/page (`"Show 25 more"`), and render dimmed `Context` rows for any `L1..LK` source draws crossing a page boundary or active filter so every `L1..LK` tag has a real SVG connector. Measure SVG paths in `useLayoutEffect` + `ResizeObserver` with bow control points clamped inside the stage width.
+- **Anchor guard in `Rolling Basket 7×7`:** Quick-anchor buttons target newest draws with full `K`-draw history; selecting an older edge draw with `< K` prior draws displays an explicit partial-window notice (`M of K prior draws`).
+- **Planner placement & `"Load into Planner"`:** Mount `SystemBuildersPanel` in `planner` right below `Next Bet Planner & Simulator` (and its conditional `ROI & Prize Simulator` / `Most Recent 10 Draws Overlap`) and above `Wheeling System Generator`. Clicking `"Load into Planner"` sets `betNumbers` to the 7 or 8 numbers, clears both `generatedWheel` (`[]`) and `wheelMeta` (`null`) without changing `wheelMode`, and triggers a `pendingScrollRef` checked in `useEffect([betNumbers])` so `ROI & Prize Simulator` is guaranteed mounted before `scrollIntoView`.
+- **Panel isolation & typography:** Wrap each new panel (`SnakesLaddersTimeline`, `RollingBasketHeatmap`, `SystemBuildersPanel`) in a local `PanelErrorBoundary`. Enforce `>= 12px` computed font size across all new/modified TOTO components (stacking `7×7` lag tags cleanly at `375px` mobile) and concise single-line `card-desc` subtitles.
+
+---
 
 ## Testing Decisions
 
-- **Primary engine seam:** Extend the existing Node engine harness (`scripts/test-engines.mjs`) directly against `validateDrawRecord`, `shouldAcceptHostedArchive`, `analyzeDraws`, `numberContextFromAnalysis`, and `deriveLinkedFocusSummary` rather than introducing a new test runner or testing private UI helpers. Prior art in the codebase already pins `betMath`, `drawStats`, `budgetPlanner`, `testBench`, and `slip` in one deterministic script.
+- **Primary engine seam:** Extend `scripts/test-engines.mjs` directly against `src/engines/toto/lookback.js` (preserving all 251 existing 4D checks unchanged).
 - **What makes a good test:**
-  - Preserve all 228 existing baseline checks unchanged (251 engine checks total: 228 baseline + 23 new).
-  - Assert exact conservation laws (`4N` digits, `N` per position, `N` structures, `<= N` pair presence), exclusions-before-window slicing, malformed-row rejection (including same-ID non-displacement), leading-zero preservation, repeated-digit pair presence (`00` in `0001` vs `0123`), and the `0012` / `0102` single-draw vs multi-draw recurrence fixture.
-  - Assert zero-hit custom numbers, all five structure classes, and Rule 2.5 tradeoff behavior without division-by-zero or NaN.
-- **Browser verification seam:** Pure engine checks cannot verify tab-switch state preservation, refresh race/failure handling, responsive `375px` layout, keyboard focus parity, or audit scope separation. Verify those directly in the running Vite app with desktop and `375 × 812` screenshots, console/network inspection, and controlled browser fixtures where the live 30-draw window lacks edge cases (such as `4 alike`).
+  - `parseTotoCSV` valid/invalid row handling and `isValidDraw` bounds (`1..49`, 6 unique mains + 1 additional).
+  - `computeLookbackRows` `K=1..5` and `6`- vs `7`-ball parity, `cross` flag accuracy, and pagination-independence (link counts for a draw do not change when slicing).
+  - `computeRollingBasket` lag tags, `isAdd` flags, anchor-echo flags, and partial-window handling.
+  - `buildSystemSuggestions` pairwise distinctness across all `K ∈ {1..5} × includeBonus ∈ {true, false}` on `public/toto_official.csv`, valid lengths (`7`/`8`), unique `1..49` integers, and `isArchiveDerived` flagging.
+  - `computeWalkForwardBaseline` exact match against recomputed `public/toto_official.csv` values, `0/1/5/6`-draw small-dataset guards (no `NaN`), and a synthetic lookahead-leakage test where future co-occurrences must not affect earlier walk-forward predictions.
+- **Browser verification seam:** Live Vite preview on desktop (`1440×900`) and mobile (`375×812`) across `#/toto` (all 4 tabs), `#/home`, and `#/4d`, verifying zero console errors, geometric zero horizontal overflow (`scrollWidth <= clientWidth` and `rect.right <= innerWidth + 1` with `overflow-x: visible` check), `>= 12px` computed font sizes on new components, aligned SVG connectors across resize/pagination/filter/click, silent mount CSV merge, and regression-free manual planner/wheeling/CSV import/export.
+
+---
 
 ## User Stories / Scope
 
-- As a 4D player, I can inspect recent draws starting from permutation families and exact winning numbers, switch between `10`, `30`, `100`, and `all` eligible draws, and click or focus any entry to inspect its dated draw and prize-tier evidence.
-- As a 4D player, I can explore unordered digit pairs, all five number structures, and individual digit/position counts connected directly to matching winning numbers.
-- As a 4D player, I can distinguish exact repeats from changed-order permutation repeats across distinct draws and read clear mathematical tradeoffs for `Ordinary`, `System Entry`, `iBet`, and `4D Roll`.
-- As a 4D player, I can evaluate any complete four-digit number inline inside `Bet & Planner` and send an exact number from `Insights & Fairness` to `Bet & Planner` without losing my selected bet types, remembered stakes, or draw count.
-- As a 4D player, I can trigger an explicit archive refresh, see truthful source and freshness status, and keep local CSV overrides intact across refreshes.
-- As a skeptical user, I can still expand optional Fairness Check and Edge Tester audits with clear scope labels.
+- As a TOTO player, I can inspect `Past Records` newest-first (`#D ⬅ #D-1..K`) in an interactive `Snakes & Ladders` timeline (with click-to-trace ball/draw isolation, `25/page` pagination, and a `Reversed Cards` toggle) without losing connectors across filters or page boundaries.
+- As a TOTO player, I can inspect a `7×7` `Rolling Basket` heatmap (`1–49`) on `Analytics & Stats` for any anchor draw and `K=1..5` lookback window, seeing repeat counts, `L1..LK` lag tags (`*` for Additional), and anchor echoes.
+- As a TOTO player, I can compare three genuinely distinct System 7 (`S$7`) and System 8 (`S$28`) recent-cluster / momentum builders (`Recency Core`, `Band-Balanced Basket`, `Cluster Companions`) alongside their `K` source draws and live causal walk-forward baseline, and load any suggestion into the manual planner & ROI simulator in one click.
+
+---
 
 ## Out of Scope
 
-- Changes to `TotoAnalyzer.jsx`, TOTO engines, or Home dashboard behavior beyond keeping TOTO smoke-verified.
-- Changes to prize tables, odds math, `betMath`, `budgetPlanner`, `testBench`, `slip` pricing/rebalance rules, or `ROLL_POSITION = 3`.
-- Changes to `parse_4d.py`, `.github/workflows/*`, `public/4d_official.*` schema, `scripts/signal_lab.py`, `4d_signal_report.json` contract, or `package-lock.json`.
-- Full phone-number input fields, LLM commentary, causal ball-set attribution, or invented predictive/heat scores.
-- Merging, rebasing, pushing, or creating worktrees from this feature branch.
+- Modifying `parse_toto.py`, `public/toto_official.csv`, `public/toto_official.json`, or scraping jackpot/cascade metadata.
+- Altering existing manual `betNumbers` selection rules, `roiSimulation` prize math, `Full System` / `Abbreviated (Covering)` wheeling generator, or CSV export format.
+- Modifying `src/shell/AppShell.jsx`, `src/shell/HomePage.jsx`, `src/fourd/*`, or `src/engines/fourd/*`.
+- Merging, rebasing, pushing, or creating worktrees from `feat/toto-lookback`.
