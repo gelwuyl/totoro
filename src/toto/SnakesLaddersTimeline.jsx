@@ -65,9 +65,12 @@ function TimelineBall({ num, drawNo, isAdd = false, matched = false, lagInfo = n
     onBall ? 'cursor-pointer hover:-translate-y-0.5 hover:scale-105' : 'cursor-default',
   ].filter(Boolean).join(' ');
   const Tag = onBall ? 'button' : 'span';
+  const label = `Ball ${num}${isAdd ? ' (Additional)' : ''}${lagInfo ? `, repeats from #${lagInfo.drawNo} (L${lagInfo.lag})` : ''}`;
   return (
     <Tag
       type={onBall ? 'button' : undefined}
+      aria-pressed={onBall ? focused : undefined}
+      aria-label={onBall ? label : undefined}
       data-draw={drawNo}
       data-ball={num}
       className={cls}
@@ -346,6 +349,10 @@ export default function SnakesLaddersTimeline({
   );
   const rowByNo = useMemo(() => new Map(rows.map((r) => [r.draw.drawNo, r])), [rows]);
   const newestNo = rows.length ? rows[0].draw.drawNo : null;
+  const effectiveFocusedBall = useMemo(() => {
+    if (focusedBall === null) return null;
+    return rows.some((r) => drawPool(r.draw, includeBonus).includes(focusedBall)) ? focusedBall : null;
+  }, [focusedBall, rows, includeBonus]);
 
   // --- O3: search semantics ------------------------------------------------
   const passesSearch = (row) => {
@@ -448,8 +455,8 @@ export default function SnakesLaddersTimeline({
       const toNo = row.draw.drawNo;
       row.links.forEach((lk) => {
         if (!renderedNos.has(lk.drawNo)) return;
-        if (focusedBall !== null) {
-          if (lk.num !== focusedBall) return;
+        if (effectiveFocusedBall !== null) {
+          if (lk.num !== effectiveFocusedBall) return;
         } else if (toNo !== selNo && (row.isContext || lk.lag !== 1)) {
           return;
         }
@@ -457,7 +464,7 @@ export default function SnakesLaddersTimeline({
       });
     });
     return out;
-  }, [viewMode, renderedRows, selectedRow, focusedBall]);
+  }, [viewMode, renderedRows, selectedRow, effectiveFocusedBall]);
 
   const drawnNearByDraw = useMemo(() => {
     const map = new Map();
@@ -516,7 +523,7 @@ export default function SnakesLaddersTimeline({
         }
         paths.push({
           dPath, color, lag: lk.lag, cross: lk.cross,
-          anchor: lk.to === selNo || focusedBall === lk.num,
+          anchor: lk.to === selNo || effectiveFocusedBall === lk.num,
         });
       });
 
@@ -535,7 +542,7 @@ export default function SnakesLaddersTimeline({
     };
     // Re-measure on every state that can move a ball.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeLinks, renderedRows, rows, lookbackK, includeBonus, selectedRow, selectedDrawNo, focusedBall, viewMode, effectivePageSize, pageSize]);
+  }, [activeLinks, renderedRows, rows, lookbackK, includeBonus, selectedRow, selectedDrawNo, effectiveFocusedBall, viewMode, effectivePageSize, pageSize]);
 
   const pairRows = viewMode === 'reversed' ? visibleRows : [];
 
@@ -573,6 +580,7 @@ export default function SnakesLaddersTimeline({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                aria-pressed={viewMode === 'snakes'}
                 onClick={() => setViewMode('snakes')}
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${viewMode === 'snakes' ? 'bg-blue-600 text-white border-blue-500 shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:text-slate-200 border-slate-700'}`}
               >
@@ -580,6 +588,7 @@ export default function SnakesLaddersTimeline({
               </button>
               <button
                 type="button"
+                aria-pressed={viewMode === 'reversed'}
                 onClick={() => setViewMode('reversed')}
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${viewMode === 'reversed' ? 'bg-blue-600 text-white border-blue-500 shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:text-slate-200 border-slate-700'}`}
               >
@@ -591,6 +600,7 @@ export default function SnakesLaddersTimeline({
                 <>
                   <button
                     type="button"
+                    aria-pressed={revMode === 'basket'}
                     onClick={() => setRevMode('basket')}
                     className={`px-2.5 py-1 rounded-lg text-[12px] font-semibold border transition ${revMode === 'basket' ? 'bg-sky-600 text-white border-sky-500' : 'bg-slate-800 text-slate-400 hover:text-slate-200 border-slate-700'}`}
                   >
@@ -598,6 +608,7 @@ export default function SnakesLaddersTimeline({
                   </button>
                   <button
                     type="button"
+                    aria-pressed={revMode === 'adjacent'}
                     onClick={() => setRevMode('adjacent')}
                     className={`px-2.5 py-1 rounded-lg text-[12px] font-semibold border transition ${revMode === 'adjacent' ? 'bg-sky-600 text-white border-sky-500' : 'bg-slate-800 text-slate-400 hover:text-slate-200 border-slate-700'}`}
                   >
@@ -611,6 +622,7 @@ export default function SnakesLaddersTimeline({
                   <button
                     key={`k${k}`}
                     type="button"
+                    aria-pressed={Number(lookbackK) === k}
                     onClick={() => onChangeLookbackK(k)}
                     className={`px-2 py-1 rounded-lg text-xs font-bold border transition ${Number(lookbackK) === k ? 'bg-blue-600 text-white border-blue-500' : 'bg-slate-800 text-slate-400 hover:text-slate-200 border-slate-700'}`}
                   >
@@ -628,6 +640,7 @@ export default function SnakesLaddersTimeline({
             <span className="text-[12px] text-slate-500 font-semibold uppercase mr-1 shrink-0">Matches:</span>
             <button
               type="button"
+              aria-pressed={selectedMatchFilter === null}
               onClick={() => onChangeMatchFilter(null)}
               className={`px-2.5 py-1 rounded-lg text-[12px] font-semibold transition ${selectedMatchFilter === null ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:text-slate-200'}`}
             >
@@ -637,6 +650,7 @@ export default function SnakesLaddersTimeline({
               <button
                 key={`f${n}`}
                 type="button"
+                aria-pressed={selectedMatchFilter === n}
                 onClick={() => onChangeMatchFilter(n)}
                 className={`px-2.5 py-1 rounded-lg text-[12px] font-semibold transition ${selectedMatchFilter === n ? (n === 3 ? 'bg-amber-500 text-slate-950 font-bold shadow-lg shadow-amber-500/30' : 'bg-blue-600 text-white shadow-lg shadow-blue-600/30') : 'bg-slate-800 text-slate-400 hover:text-slate-200'}`}
               >
@@ -645,6 +659,7 @@ export default function SnakesLaddersTimeline({
             ))}
             <button
               type="button"
+              aria-pressed={selectedMatchFilter === 5}
               onClick={() => onChangeMatchFilter(5)}
               className={`px-2.5 py-1 rounded-lg text-[12px] font-semibold transition ${selectedMatchFilter === 5 ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:text-slate-200'}`}
             >
@@ -654,6 +669,7 @@ export default function SnakesLaddersTimeline({
           <div className="w-full sm:w-56 sm:ml-auto shrink-0">
             <input
               type="text"
+              aria-label="Search draws by number, date, or ball"
               value={searchQuery}
               onChange={(e) => onChangeSearchQuery(e.target.value)}
               placeholder="Search #, date, or ball..."
@@ -690,9 +706,10 @@ export default function SnakesLaddersTimeline({
                   <button
                     key={`q${n}`}
                     type="button"
+                    aria-pressed={effectiveFocusedBall === n}
                     onClick={() => toggleBall(n)}
                     title={`Isolate ball ${n}`}
-                    className={`w-8 h-8 rounded-full text-xs font-extrabold border transition tabular-nums ${focusedBall === n ? 'bg-sky-400 text-slate-950 border-sky-300 ring-2 ring-sky-400/40' : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'}`}
+                    className={`w-8 h-8 rounded-full text-xs font-extrabold border transition tabular-nums ${effectiveFocusedBall === n ? 'bg-sky-400 text-slate-950 border-sky-300 ring-2 ring-sky-400/40' : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'}`}
                   >
                     {n}
                   </button>
@@ -740,7 +757,7 @@ export default function SnakesLaddersTimeline({
                       row={row}
                       selected={selectedRow != null && row.draw.drawNo === selectedRow.draw.drawNo}
                       inWindowLag={row.isContext ? null : (selectedWindow.get(row.draw.drawNo) ?? null)}
-                      focusedBall={focusedBall}
+                      focusedBall={effectiveFocusedBall}
                       lookbackK={lookbackK}
                       includeBonus={includeBonus}
                       newestNo={newestNo}
@@ -762,8 +779,8 @@ export default function SnakesLaddersTimeline({
 
             {/* Sticky inspector */}
             <aside className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-3 lg:sticky lg:top-4 min-w-0">
-              {focusedBall !== null && selectedRow ? (() => {
-                const ball = focusedBall;
+              {effectiveFocusedBall !== null && selectedRow ? (() => {
+                const ball = effectiveFocusedBall;
                 const hits = rows.filter((r) => drawPool(r.draw, includeBonus).includes(ball));
                 return (
                   <>
