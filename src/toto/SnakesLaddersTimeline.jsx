@@ -179,7 +179,7 @@ function SnakeRow({ row, selected, inWindowLag, focusedBall, lookbackK, includeB
         )}
       </div>
 
-      <div className="flex lg:flex-col flex-wrap lg:flex-nowrap items-end lg:items-end gap-1.5 lg:text-right min-w-0">
+      <div className="flex lg:flex-col flex-wrap lg:flex-nowrap items-start lg:items-end gap-1.5 lg:text-right min-w-0">
         <span className={`px-2 py-0.5 rounded-lg text-[12px] font-bold border whitespace-nowrap ${row.matchCount >= 3 && nPriors > 0 ? 'bg-amber-500/15 text-amber-300 border-amber-500/40' : 'bg-slate-800/80 text-slate-300 border-slate-700'}`}>
           {pillText}
         </span>
@@ -554,9 +554,9 @@ export default function SnakesLaddersTimeline({
             <h3 className="text-base sm:text-lg font-extrabold text-slate-100 leading-tight">
               {viewMode === 'snakes' ? 'Snakes & Ladders Timeline (Newest at Top)' : 'Reversed Cards (#D ⬅ #D-1..K)'}
             </h3>
-            <p className="text-xs text-slate-400 mt-1 truncate">
+            <p className="text-xs text-slate-400 mt-1 leading-snug">
               {viewMode === 'snakes'
-                ? `Each draw appears once — click a ball to trace its L1-L${lookbackK} repeat chain.`
+                ? `Each draw once — click a ball to trace L1–L${lookbackK} repeats.`
                 : revMode === 'basket'
                   ? `Draw #D shown against its last ${lookbackK} draws.`
                   : 'Shows each draw against the one directly before it.'}
