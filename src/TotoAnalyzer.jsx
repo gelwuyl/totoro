@@ -940,8 +940,9 @@ function TotoAnalyzerApp() {
   const pendingScrollToRoiRef = useRef(false);
 
   useEffect(() => {
-    if (pendingScrollToRoiRef.current && betNumbers.length >= 6 && roiSectionRef.current) {
-      pendingScrollToRoiRef.current = false;
+    if (!pendingScrollToRoiRef.current) return;
+    pendingScrollToRoiRef.current = false;
+    if (betNumbers.length >= 6 && roiSectionRef.current) {
       roiSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   }, [betNumbers]);
@@ -1064,7 +1065,7 @@ function TotoAnalyzerApp() {
 
     setLookbackK(1);
 
-    setSelectedMatchFilter(matchNum);
+    setSelectedMatchFilter(matchNum >= 5 ? 5 : matchNum);
 
     setActiveTab('history');
 
@@ -1937,25 +1938,29 @@ function TotoAnalyzerApp() {
 
           <div className="space-y-6 animate-in fade-in duration-300">
 
-            <SnakesLaddersTimeline
+            <PanelErrorBoundary name="Snakes & Ladders Timeline">
 
-              draws={activeDraws}
+              <SnakesLaddersTimeline
 
-              lookbackK={lookbackK}
+                draws={activeDraws}
 
-              onChangeLookbackK={setLookbackK}
+                lookbackK={lookbackK}
 
-              includeBonus={includeBonus}
+                onChangeLookbackK={setLookbackK}
 
-              selectedMatchFilter={selectedMatchFilter}
+                includeBonus={includeBonus}
 
-              onChangeMatchFilter={setSelectedMatchFilter}
+                selectedMatchFilter={selectedMatchFilter}
 
-              searchQuery={searchQuery}
+                onChangeMatchFilter={setSelectedMatchFilter}
 
-              onChangeSearchQuery={setSearchQuery}
+                searchQuery={searchQuery}
 
-            />
+                onChangeSearchQuery={setSearchQuery}
+
+              />
+
+            </PanelErrorBoundary>
 
           </div>
 

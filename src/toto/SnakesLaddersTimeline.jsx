@@ -7,9 +7,8 @@
 // All filtering state (lookbackK / matchFilter / searchQuery / includeBonus)
 // is owned by TotoAnalyzerApp and passed down via props.
 
-import React, { useMemo, useLayoutEffect, useRef, useState, useEffect } from 'react';
+import React, { useMemo, useLayoutEffect, useRef, useState } from 'react';
 import { computeLookbackRows, drawPool, MAX_K } from '../engines/toto/lookback.js';
-import PanelErrorBoundary from './PanelErrorBoundary.jsx';
 
 const PAGE_STEP = 25;
 
@@ -34,6 +33,14 @@ const ballBandClass = (num) => {
 
 const clampNum = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const plural = (n, word) => (n === 1 ? word : word === 'echo' ? 'echoes' : `${word}s`);
+const nearestLagMap = (links) => {
+  const map = {};
+  links.forEach((lk) => {
+    const cur = map[lk.num];
+    if (!cur || lk.lag < cur.lag) map[lk.num] = lk;
+  });
+  return map;
+};
 
 const sepCls = 'w-px h-6 bg-slate-700 mx-0.5 shrink-0';
 
@@ -57,9 +64,10 @@ function TimelineBall({ num, drawNo, isAdd = false, matched = false, lagInfo = n
     dimmed && !focused ? 'opacity-25' : '',
     onBall ? 'cursor-pointer hover:-translate-y-0.5 hover:scale-105' : 'cursor-default',
   ].filter(Boolean).join(' ');
+  const Tag = onBall ? 'button' : 'span';
   return (
-    <button
-      type="button"
+    <Tag
+      type={onBall ? 'button' : undefined}
       data-draw={drawNo}
       data-ball={num}
       className={cls}
@@ -74,7 +82,7 @@ function TimelineBall({ num, drawNo, isAdd = false, matched = false, lagInfo = n
           L{lagInfo.lag}
         </span>
       ) : null}
-    </button>
+    </Tag>
   );
 }
 
@@ -82,16 +90,12 @@ function TimelineBall({ num, drawNo, isAdd = false, matched = false, lagInfo = n
 // Snakes & Ladders row
 // ---------------------------------------------------------------------------
 
-function SnakeRow({ row, selected, inWindowLag, focusedBall, lookbackK, includeBonus, newestNo, onSelectDraw, onBall }) {
+function SnakeRow({ row, selected, inWindowLag, focusedBall, lookbackK, includeBonus, newestNo, drawnNearByBall, onSelectDraw, onBall }) {
   const d = row.draw;
   const dimAll = focusedBall !== null;
 
-  // Nearest-lag map: first link per ball is its nearest lag (ordered lag 1..K).
-  const near = {};
-  row.links.forEach((lk) => {
-    const cur = near[lk.num];
-    if (!cur || lk.lag < cur.lag) near[lk.num] = lk;
-  });
+  // Only show L1..LK badges for links that actually have a drawn SVG connector (F1).
+  const near = drawnNearByBall || {};
 
   // Echo summary grouped by lag (respecting an active ball focus).
   const byLag = {};
@@ -210,13 +214,7 @@ function ReversedCard({ row, revMode, lookbackK, includeBonus }) {
   const adjMatched = drawPool(d, includeBonus).filter((n) => drawPool(priors[0], includeBonus).includes(n));
   const activeMatched = revMode === 'adjacent' ? adjMatched : row.matched;
 
-  const near = {};
-  if (revMode === 'basket') {
-    row.links.forEach((lk) => {
-      const cur = near[lk.num];
-      if (!cur || lk.lag < cur.lag) near[lk.num] = lk;
-    });
-  }
+  const near = revMode === 'basket' ? nearestLagMap(row.links) : {};
 
   const headerArrow = revMode === 'adjacent'
     ? `Draw #${d.drawNo} ⬅ Draw #${priors[0].drawNo}`
@@ -309,13 +307,12 @@ function ReversedCard({ row, revMode, lookbackK, includeBonus }) {
 // Footer
 // ---------------------------------------------------------------------------
 
-function ShowMoreBar({ shown, total, remaining, onMore, onAll }) {
+function ShowMoreBar({ shown, total, remaining, onMore }) {
   if (remaining <= 0) return null;
   return (
     <div className="flex flex-wrap justify-center items-center gap-2 pt-1">
       <span className="text-[12px] text-slate-500">Showing {shown} of {total}</span>
       <button onClick={onMore} type="button" className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition">Show 25 more</button>
-      <button onClick={onAll} type="button" className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition">Show all</button>
     </div>
   );
 }
@@ -426,16 +423,10 @@ export default function SnakesLaddersTimeline({
   }, [selectedRow]);
 
   // Nearest-lag links of the selected draw, for inspector chips.
-  const selectedNear = useMemo(() => {
-    const m = {};
-    if (selectedRow) {
-      selectedRow.links.forEach((lk) => {
-        const cur = m[lk.num];
-        if (!cur || lk.lag < cur.lag) m[lk.num] = lk;
-      });
-    }
-    return m;
-  }, [selectedRow]);
+  const selectedNear = useMemo(
+    () => (selectedRow ? nearestLagMap(selectedRow.links) : {}),
+    [selectedRow],
+  );
 
   // --- O4: quick-trace chips, derived from the visible window ---------------
   const quickBalls = useMemo(() => {
@@ -445,6 +436,39 @@ export default function SnakesLaddersTimeline({
     }));
     return [...freq.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0]).slice(0, 7).map(([n]) => n);
   }, [visibleRows]);
+
+  // Single source of truth for active SVG links AND ball L1..LK badges (F1):
+  // a badge renders iff its exact SVG connector is drawn between two rendered rows.
+  const activeLinks = useMemo(() => {
+    if (viewMode !== 'snakes') return [];
+    const renderedNos = new Set(renderedRows.map((r) => r.draw.drawNo));
+    const selNo = selectedRow ? selectedRow.draw.drawNo : null;
+    const out = [];
+    renderedRows.forEach((row) => {
+      const toNo = row.draw.drawNo;
+      row.links.forEach((lk) => {
+        if (!renderedNos.has(lk.drawNo)) return;
+        if (focusedBall !== null) {
+          if (lk.num !== focusedBall) return;
+        } else if (toNo !== selNo && (row.isContext || lk.lag !== 1)) {
+          return;
+        }
+        out.push({ to: toNo, ...lk });
+      });
+    });
+    return out;
+  }, [viewMode, renderedRows, selectedRow, focusedBall]);
+
+  const drawnNearByDraw = useMemo(() => {
+    const map = new Map();
+    activeLinks.forEach((lk) => {
+      let byBall = map.get(lk.to);
+      if (!byBall) { byBall = {}; map.set(lk.to, byBall); }
+      const cur = byBall[lk.num];
+      if (!cur || lk.lag < cur.lag) byBall[lk.num] = lk;
+    });
+    return map;
+  }, [activeLinks]);
 
   const selectDraw = (no) => { setSelectedDrawNo(no); setFocusedBall(null); };
   const toggleBall = (n) => setFocusedBall((cur) => (cur === n ? null : n));
@@ -471,24 +495,9 @@ export default function SnakesLaddersTimeline({
         };
       });
 
-      const renderedNos = new Set(renderedRows.map((r) => r.draw.drawNo));
       const selNo = selectedRow ? selectedRow.draw.drawNo : null;
-      const active = [];
-      renderedRows.forEach((row) => {
-        const toNo = row.draw.drawNo;
-        row.links.forEach((lk) => {
-          if (!renderedNos.has(lk.drawNo)) return; // both endpoints must be rendered
-          if (focusedBall !== null) {
-            if (lk.num !== focusedBall) return;
-          } else if (toNo !== selNo && lk.lag !== 1) {
-            return;
-          }
-          active.push({ to: toNo, ...lk });
-        });
-      });
-
       const paths = [];
-      active.forEach((lk, idx) => {
+      activeLinks.forEach((lk, idx) => {
         const a = positions[`${lk.to}:${lk.num}`]; // newer (target) ball
         const b = positions[`${lk.drawNo}:${lk.num}`]; // older (source) ball
         if (!a || !b) return;
@@ -526,28 +535,25 @@ export default function SnakesLaddersTimeline({
     };
     // Re-measure on every state that can move a ball.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [renderedRows, rows, lookbackK, includeBonus, selectedRow, selectedDrawNo, focusedBall, viewMode, effectivePageSize, pageSize]);
+  }, [activeLinks, renderedRows, rows, lookbackK, includeBonus, selectedRow, selectedDrawNo, focusedBall, viewMode, effectivePageSize, pageSize]);
 
   const pairRows = viewMode === 'reversed' ? visibleRows : [];
 
   // Empty-state guards.
   if (!rows.length) {
     return (
-      <PanelErrorBoundary name="Snakes & Ladders Timeline">
-        <section className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-xl min-w-0">
-          <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-10 text-center text-slate-400 text-sm">
-            No TOTO draw history loaded yet.
-          </div>
-        </section>
-      </PanelErrorBoundary>
+      <section className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-xl min-w-0">
+        <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-10 text-center text-slate-400 text-sm">
+          No TOTO draw history loaded yet.
+        </div>
+      </section>
     );
   }
 
   const hasAnyWindow = rows.some((r) => r.priorDraws.length > 0);
 
   return (
-    <PanelErrorBoundary name="Snakes & Ladders Timeline">
-      <section className="bg-slate-900/80 border border-slate-800 rounded-2xl p-3 sm:p-4 shadow-xl space-y-3 min-w-0">
+    <section className="bg-slate-900/80 border border-slate-800 rounded-2xl p-3 sm:p-4 shadow-xl space-y-3 min-w-0">
 
         {/* Card head: title / desc / view + window controls */}
         <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3 min-w-0">
@@ -738,6 +744,7 @@ export default function SnakesLaddersTimeline({
                       lookbackK={lookbackK}
                       includeBonus={includeBonus}
                       newestNo={newestNo}
+                      drawnNearByBall={drawnNearByDraw.get(row.draw.drawNo) || null}
                       onSelectDraw={selectDraw}
                       onBall={toggleBall}
                     />
@@ -750,7 +757,6 @@ export default function SnakesLaddersTimeline({
                 total={baseForView.length}
                 remaining={remaining}
                 onMore={() => setPageSize((p) => p + PAGE_STEP)}
-                onAll={() => setPageSize(baseForView.length)}
               />
             </div>
 
@@ -864,11 +870,9 @@ export default function SnakesLaddersTimeline({
               total={baseForView.length}
               remaining={remaining}
               onMore={() => setPageSize((p) => p + PAGE_STEP)}
-              onAll={() => setPageSize(baseForView.length)}
             />
           </div>
         )}
       </section>
-    </PanelErrorBoundary>
   );
 }

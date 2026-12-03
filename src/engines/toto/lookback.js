@@ -51,7 +51,7 @@ export function parseTotoCSV(text) {
       const additional = parseInt(cols[8], 10);
       const draw = { drawNo, date: cols[1], numbers: numbers.slice().sort((a, b) => a - b), additional };
       if (!Number.isInteger(drawNo) || !isValidDraw(draw)) {
-        errors.push(`Skipped row ${i} (draw ${drawNo || '?'}): numbers must be 6 unique integers from 1-49.`);
+        errors.push(`Skipped row ${i} (draw ${drawNo || '?'}): numbers must be 7 unique integers from 1-49 (6 main + distinct additional).`);
         continue;
       }
       if (seen.has(drawNo)) continue;

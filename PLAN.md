@@ -77,7 +77,7 @@ All three strategies operate on `win = sortedDraws.slice(0, K)` (newest `K` draw
 3. **Cluster Companions:**
    - Select up to `3` anchors from `win` ranked by `hits` desc, `recency` desc, `num` asc (at `K=1`, top `3` main balls by `recency`).
    - Score all remaining `n ∈ 1..49` by `sum(coAll[anchor][n])` across the full archive, breaking ties by `hits` desc, `recency` desc, `num` asc. Take top `size - anchors.length` companions and sort ascending.
-   - Any selected ball with `hits === 0` in `win` is flagged `isArchiveDerived: true` and rendered with an `Archive` indicator.
+   - Any selected ball with `hits === 0` in `win` is listed in `archiveDerivedNums` on the suggestion object and rendered with an `Archive` indicator.
 
 ### Causal Walk-Forward Baseline & Small-Dataset Rules
 
