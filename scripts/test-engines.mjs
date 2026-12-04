@@ -1149,6 +1149,7 @@ check('deriveLinkedFocusSummary links overview and all 7 selection kinds with co
 // TOTO engine (src/engines/toto/lookback.js) — ticket #9 / T1
 // ===========================================================================
 const totoCsvText = fs.readFileSync(new URL('../public/toto_official.csv', import.meta.url), 'utf8');
+const frozenTotoCsvText = fs.readFileSync(new URL('./fixtures/toto-lookback-frozen.csv', import.meta.url), 'utf8');
 const mkT = (drawNo, numbers, additional) => ({ drawNo, date: '2026-01-01', numbers, additional });
 const sameArr = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 const allFinite = (v) => {
@@ -1194,15 +1195,20 @@ check('parseTotoCSV on empty/header-only/non-string/garbage input returns no dra
   emptyish.every((r) => Array.isArray(r.draws) && r.draws.length === 0 && r.errors.length >= 1));
 const totoParsed = parseTotoCSV(totoCsvText);
 const D = totoParsed.draws;
-check('parseTotoCSV(public/toto_official.csv): 348 draws, zero errors, strictly newest-first, newest is 4239',
-  D.length === 348 && totoParsed.errors.length === 0
-  && D.every((d, i) => i === 0 || D[i - 1].drawNo > d.drawNo)
-  && D[0].drawNo === 4239 && sameArr(D[0].numbers, [5, 7, 9, 14, 48, 49]) && D[0].additional === 17);
+check('parseTotoCSV(toto_official.csv): zero errors and strictly descending draw numbers (refresh-safe invariants)',
+  D.length >= 6 && totoParsed.errors.length === 0
+  && D.every((d, i) => i === 0 || D[i - 1].drawNo > d.drawNo));
 check('every official draw has 7 distinct balls (additional never equals a main)',
   D.every((d) => new Set([...d.numbers, d.additional]).size === 7));
 check('drawPool: 7 balls with bonus, 6 mains without; does not mutate the draw',
-  sameArr(drawPool(D[0], true), [5, 7, 9, 14, 48, 49, 17]) && sameArr(drawPool(D[0], false), [5, 7, 9, 14, 48, 49])
+  D.every((d) => sameArr(drawPool(d, true), [...d.numbers, d.additional]) && sameArr(drawPool(d, false), [...d.numbers]))
   && D[0].numbers.length === 6);
+const frozenParsed = parseTotoCSV(frozenTotoCsvText);
+const FD = frozenParsed.draws;
+check('parseTotoCSV(frozen fixture): exact 348-draw reviewed snapshot (newest 4239, hand-derived balls)',
+  FD.length === 348 && frozenParsed.errors.length === 0
+  && FD.every((d, i) => i === 0 || FD[i - 1].drawNo > d.drawNo)
+  && FD[0].drawNo === 4239 && sameArr(FD[0].numbers, [5, 7, 9, 14, 48, 49]) && FD[0].additional === 17);
 
 console.log('\n== TOTO: computeLookbackRows ==');
 // Newest-first fixture (105 newest). Expected values worked out by hand from the ball lists.
@@ -1246,7 +1252,7 @@ check('computeLookbackRows clamps K to 1..5 and defaults non-numbers to 3; norma
   && sameArr(computeLookbackRows([...FX].reverse().concat([FX[0]]), 3, true).map((r) => r.draw.drawNo), [105, 104, 103, 102, 101])
   && computeLookbackRows([], 3, true).length === 0);
 
-// Full-archive independence: link counts from a naive intersection count over all 348 draws.
+// Full-archive independence: link counts from a naive intersection count over all live draws.
 let lookbackNaiveOk = true;
 let crossOk = true;
 let parityOk = true;
@@ -1277,22 +1283,24 @@ for (const incl of [true, false]) {
     });
   }
 }
-check('K=1..5 x 6/7-ball: every row link count equals an independent naive intersection count over the full 348-draw archive',
+check('K=1..5 x 6/7-ball: every row link count equals an independent naive intersection count over the live archive',
   lookbackNaiveOk);
 check('cross flag equals (isAdd XOR prevIsAdd) on every real link; never set in 6-ball mode', crossOk);
 check('6-ball links equal the Main-only subset of the 7-ball links on every row and K', parityOk);
 check('hasWindow is true exactly when all K prior draws exist (real data, K=1..5, 6/7 balls)', windowOk);
 let sliceOk = true;
-for (const i of [0, 1, 10, 100, 250, 342, 343, 347]) {
+const sliceIndices = [...new Set([0, 1, 10, 100, 250, D.length - 6, D.length - 5, D.length - 4, D.length - 2, D.length - 1])]
+  .filter((i) => i >= 0 && i < D.length);
+for (const i of sliceIndices) {
   for (const K of [1, 3, 5]) {
     const full = computeLookbackRows(D, K, true)[i];
     const sliced = computeLookbackRows(D.slice(i), K, true)[0];
     if (full.links.length !== sliced.links.length || !sameArr(full.matched, sliced.matched)) sliceOk = false;
   }
 }
-check('pagination independence: a draw\'s links are the same computed over all 348 draws or over its own tail slice', sliceOk);
-check('real data: newest row 4239 at K=3 matches hand count (17 Add@4239 vs Main@4238 cross, 48@L1, 49@L2, 17@L2 add-add)',
-  (() => { const r = computeLookbackRows(D, 3, true)[0];
+check('pagination independence: a draw\'s links are the same computed over the full archive or over its own tail slice', sliceOk);
+check('frozen fixture: newest row 4239 at K=3 matches hand count (17 Add@4239 vs Main@4238 cross, 48@L1, 49@L2, 17@L2 add-add)',
+  (() => { const r = computeLookbackRows(FD, 3, true)[0];
     return sameArr(r.matched, [17, 48, 49]) && r.nearestLag === 1 && r.links.length === 4
       && r.links.filter((l) => l.cross).length === 1; })());
 
@@ -1331,7 +1339,7 @@ check('basket default anchor is the newest draw; unknown anchor falls back to ne
   && computeRollingBasket(FX, 99999, 3, true).anchor.drawNo === 105
   && computeRollingBasket([], 1, 3, true) === null);
 check('real data basket: every K=1..5, count sums equal ball pool sizes (7K with bonus, 6K without) for every anchor with full window',
-  (() => { for (let K = 1; K <= 5; K++) for (const incl of [true, false]) for (const i of [0, 7, 120, 342]) {
+  (() => { const anchors = [...new Set([0, 7, 120, D.length - 6])]; for (let K = 1; K <= 5; K++) for (const incl of [true, false]) for (const i of anchors) {
     const b = computeRollingBasket(D, D[i].drawNo, K, incl);
     const total = b.cells.reduce((s, c) => s + c.count, 0);
     if (b.priorCount !== K || total !== K * (incl ? 7 : 6) || b.anchor.drawNo !== D[i].drawNo) return false; }
@@ -1381,7 +1389,7 @@ for (const incl of [true, false]) {
     if (!sameArr(sg.win.map((d) => d.drawNo), D.slice(0, K).map((d) => d.drawNo)) || sg.activeCount !== winPool.size) sgMetaOk = false;
   }
 }
-check('suggestions on public/toto_official.csv: 3 pairwise-distinct builders per system for ALL K=1..5 x 6/7 balls',
+check('suggestions on live TOTO archive: 3 pairwise-distinct builders per system for ALL K=1..5 x 6/7 balls',
   sgDistinctOk, sgDetail.join(' '));
 check('suggestions: every System 7/8 line has exactly 7/8 unique sorted integers in 1..49', sgShapeOk);
 check('suggestions: archiveDerivedNums are exactly the picked balls absent from the K-draw window (all K x 6/7 balls)', sgArchiveOk);
@@ -1417,13 +1425,14 @@ function referenceBaseline(draws, incl, k) {
 const wfClose = (a, b) => Math.abs(a - b) < 1e-9;
 const wfBonus = computeWalkForwardBaseline(D, true);
 const wfMain = computeWalkForwardBaseline(D, false);
+const pin = (x, v) => Math.abs(x - v) < 5.1e-4;
 let wfRefOk = true;
 const wfRefDetail = [];
 for (const [wf, incl] of [[wfBonus, true], [wfMain, false]]) {
   for (let k = 1; k <= 5; k++) {
     const row = wf.byK[k - 1];
     const ref = referenceBaseline(D, incl, k);
-    const ok = row && row.k === k && row.intervals === ref.n && row.intervals === 348 - k
+    const ok = row && row.k === k && row.intervals === ref.n && row.intervals === D.length - k
       && wfClose(row.avgBasket, ref.basket / ref.n) && wfClose(row.actualAvg, ref.actual / ref.n)
       && wfClose(row.expectedAvg, ref.expected / ref.n) && wfClose(row.zeroPct, (ref.zero / ref.n) * 100)
       && wfClose(row.sys7AvgHits, ref.s7 / ref.n) && wfClose(row.sys8AvgHits, ref.s8 / ref.n)
@@ -1434,19 +1443,11 @@ for (const [wf, incl] of [[wfBonus, true], [wfMain, false]]) {
 }
 check('walk-forward over public/toto_official.csv matches the independent per-prefix reference for K=1..5 x 6/7 balls (every metric, every strategy)',
   wfRefOk, wfRefDetail.join(' '));
-const pin = (x, v) => Math.abs(x - v) < 5.1e-4;
 const wfB = wfBonus.byK;
-check('walk-forward pinned values (7 balls): intervals 347..343; K=1 basket 7 and expected exactly 1.000; actual avg 0.965/1.789/2.522/3.215/3.758',
-  wfBonus.totalDraws === 348 && sameArr(wfB.map((r) => r.intervals), [347, 346, 345, 344, 343])
+check('live archive walk-forward: intervals use D.length and 6-ball K=1 basket is 6 with expected 36/49',
+  wfBonus.totalDraws === D.length && sameArr(wfB.map((r) => r.intervals), [1, 2, 3, 4, 5].map((k) => D.length - k))
   && wfClose(wfB[0].avgBasket, 7) && wfClose(wfB[0].expectedAvg, 1)
-  && pin(wfB[0].actualAvg, 0.965) && pin(wfB[1].actualAvg, 1.789) && pin(wfB[2].actualAvg, 2.522)
-  && pin(wfB[3].actualAvg, 3.215) && pin(wfB[4].actualAvg, 3.758)
-  && Math.abs(wfB[0].zeroPct - 33.1) < 0.051 && Math.abs(wfB[2].zeroPct - 4.1) < 0.051 && pin(wfB[2].expectedAvg, 2.607));
-check('walk-forward pinned System hits (7 balls) stay near chance: S7 ~ 0.83-0.86 and S8 ~ 0.95-0.97 main hits per draw',
-  wfB.every((r) => r.sys7AvgHits > 0.8 && r.sys7AvgHits < 0.9 && r.sys8AvgHits > 0.93 && r.sys8AvgHits < 1.0)
-  && pin(wfB[2].sys7AvgHits, 0.847) && pin(wfB[2].sys8AvgHits, 0.960));
-check('walk-forward 6-ball mode: K=1 basket is 6 balls and expected exactly 36/49',
-  wfClose(wfMain.byK[0].avgBasket, 6) && wfClose(wfMain.byK[0].expectedAvg, 36 / 49));
+  && wfClose(wfMain.byK[0].avgBasket, 6) && wfClose(wfMain.byK[0].expectedAvg, 36 / 49));
 
 const smallDatasetOk = (n, nullFrom) => {
   const r = computeWalkForwardBaseline(D.slice(0, n), true);
@@ -1458,7 +1459,7 @@ check('small datasets: 0 and 1 draws -> every K row is null (no NaN/Infinity)',
 check('small datasets: 5 draws -> K=1..4 present, K=5 null; 6 draws -> K=1..5 present with 1 interval at K=5; all numbers finite',
   smallDatasetOk(5, 5) && smallDatasetOk(6, 6)
   && computeWalkForwardBaseline(D.slice(0, 6), true).byK[4].intervals === 1);
-check('walk-forward full-archive result contains no NaN/Infinity and handles malformed input',
+check('live archive walk-forward result contains no NaN/Infinity and handles malformed input',
   allFinite(wfBonus) && allFinite(wfMain) && computeWalkForwardBaseline(null, true).totalDraws === 0
   && computeWalkForwardBaseline([{ drawNo: 1 }], true).byK.every((r) => r === null));
 
@@ -1508,6 +1509,34 @@ const refB2 = referenceBaseline([...leakFuture2].reverse().concat(leakA), true, 
 check('no lookahead leakage: a second, different future block also telescopes exactly onto the T-only result',
   ['recency', 'band', 'cluster'].every((key) => wfClose(wfB2.byStrategy[key].s7 * wfB2.intervals - wfA.byStrategy[key].s7,
     ref7(refB2, key) - ref7(refA, key))));
+
+// The numeric oracle remains on the immutable reviewed fixture, not the live rolling archive.
+const wfFrozen = computeWalkForwardBaseline(FD, true);
+const wfFB = wfFrozen.byK;
+check('frozen fixture numeric oracle: intervals 347..343; K=1 basket 7 and expected exactly 1.000; actual avg 0.965/1.789/2.522/3.215/3.758',
+  wfFrozen.totalDraws === 348 && sameArr(wfFB.map((r) => r.intervals), [347, 346, 345, 344, 343])
+  && wfClose(wfFB[0].avgBasket, 7) && wfClose(wfFB[0].expectedAvg, 1)
+  && pin(wfFB[0].actualAvg, 0.965) && pin(wfFB[1].actualAvg, 1.789) && pin(wfFB[2].actualAvg, 2.522)
+  && pin(wfFB[3].actualAvg, 3.215) && pin(wfFB[4].actualAvg, 3.758)
+  && Math.abs(wfFB[0].zeroPct - 33.1) < 0.051 && Math.abs(wfFB[2].zeroPct - 4.1) < 0.051 && pin(wfFB[2].expectedAvg, 2.607));
+check('frozen fixture numeric oracle: System hits stay near chance (K=3 S7 0.847 and S8 0.960)',
+  wfFB.every((r) => r.sys7AvgHits > 0.8 && r.sys7AvgHits < 0.9 && r.sys8AvgHits > 0.93 && r.sys8AvgHits < 1.0)
+  && pin(wfFB[2].sys7AvgHits, 0.847) && pin(wfFB[2].sys8AvgHits, 0.960));
+
+// Scheduled refresh simulation: append one plausible future draw and prove the tests use
+// the dynamic archive shape rather than merely retargeting to draw #4240.
+const nextDrawNo = D[0].drawNo + 1;
+const syntheticNext = mkT(nextDrawNo, [6, 8, 9, 22, 34, 46], 14);
+const refreshed = [syntheticNext, ...D];
+const refreshedRows = computeLookbackRows(refreshed, 3, true);
+const refreshedWf = computeWalkForwardBaseline(refreshed, true);
+const refreshedBasket = computeRollingBasket(refreshed, nextDrawNo, 3, true);
+check('synthetic next-draw append updates every live archive shape (rows, intervals, basket window)',
+  refreshed.length === D.length + 1 && refreshedRows.length === D.length + 1
+  && refreshedRows[0].draw.drawNo === nextDrawNo && refreshedRows[0].priorDraws.length === 3
+  && refreshedWf.totalDraws === D.length + 1 && refreshedWf.byK.every((r, i) => r.intervals === D.length - i)
+  && refreshedBasket.anchor.drawNo === nextDrawNo && refreshedBasket.priorCount === 3
+  && refreshedBasket.windowDraws.every((w, i) => w.lag === i + 1 && w.draw.drawNo === D[i].drawNo));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {
