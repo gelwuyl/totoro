@@ -232,15 +232,19 @@ const ranker = (...keys) => (a, b) => {
 
 const bandOf = (n) => BANDS.findIndex(([lo, hi]) => n >= lo && n <= hi);
 
-function pickRecency(stats, uniqueCount, size) {
+// --- Strategy rankings ------------------------------------------------------------
+// Each strategy exposes its full preference order over 1..49. The top `size` entries are the
+// strategy's raw pick; deeper entries feed structural collision diversification below.
+
+function rankingRecency(stats, uniqueCount, size) {
   // coWithWin only breaks ties when the window cannot fill the system on its own.
   const cmp = uniqueCount < size
     ? ranker(['recency', 'desc'], ['hits', 'desc'], ['coWithWin', 'desc'])
     : ranker(['recency', 'desc'], ['hits', 'desc']);
-  return stats.slice().sort(cmp).slice(0, size).map((s) => s.num);
+  return stats.slice().sort(cmp).map((s) => s.num);
 }
 
-function pickBand(stats, size) {
+function rankingBand(stats) {
   const cmp = ranker(['hits', 'desc'], ['recency', 'desc'], ['coWithWin', 'desc']);
   const bands = BANDS.map(() => []);
   stats.forEach((s) => bands[bandOf(s.num)].push(s));
@@ -250,31 +254,59 @@ function pickBand(stats, size) {
     .map((list, bi) => ({ bi, active: list[0].hits > 0, strength: list[0].recency }))
     .sort((a, b) => (Number(b.active) - Number(a.active)) || (b.strength - a.strength) || (a.bi - b.bi))
     .map((o) => o.bi);
-  const picked = [];
-  for (let round = 0; picked.length < size; round++) {
+  const out = [];
+  for (let round = 0; out.length < stats.length; round++) {
     let progressed = false;
     for (const bi of order) {
-      if (picked.length >= size) break;
-      if (round < bands[bi].length) { picked.push(bands[bi][round].num); progressed = true; }
+      if (round < bands[bi].length) { out.push(bands[bi][round].num); progressed = true; }
     }
     if (!progressed) break;
   }
-  return picked;
+  return out;
 }
 
-function pickCluster(stats, co, size) {
-  const anchorStats = stats
+function rankingCluster(stats, co) {
+  const anchors = stats
     .filter((s) => s.hits > 0)
     .sort(ranker(['hits', 'desc'], ['recency', 'desc']))
-    .slice(0, 3);
-  const anchors = anchorStats.map((s) => s.num);
+    .slice(0, 3)
+    .map((s) => s.num);
   const anchorSet = new Set(anchors);
-  const scored = stats
+  const companions = stats
     .filter((s) => !anchorSet.has(s.num))
     .map((s) => ({ ...s, cluster: anchors.reduce((sum, a) => sum + co[a][s.num], 0) }))
-    .sort(ranker(['cluster', 'desc'], ['hits', 'desc'], ['recency', 'desc']));
-  const companions = scored.slice(0, Math.max(0, size - anchors.length)).map((s) => s.num);
-  return { nums: [...anchors, ...companions], anchors };
+    .sort(ranker(['cluster', 'desc'], ['hits', 'desc'], ['recency', 'desc']))
+    .map((s) => s.num);
+  return { ranking: [...anchors, ...companions], anchors };
+}
+
+// --- Structural collision diversification -----------------------------------------
+// Spec: PLAN.md § Structural Strategy Diversification. A colliding strategy substitutes its
+// lowest-ranked pick for its next-ranked candidate outside the collided set; a substituted-out
+// ball is never re-added (that would recreate the collision), which also guarantees termination.
+const setsEqual = (a, b) => {
+  if (a.size !== b.size) return false;
+  for (const n of a) if (!b.has(n)) return false;
+  return true;
+};
+
+function diversify(ranking, size, acceptedSets) {
+  const picked = new Set(ranking.slice(0, size));
+  const banned = new Set();
+  for (let guard = 0; guard <= size; guard++) {
+    const collide = acceptedSets.find((s) => setsEqual(picked, s));
+    if (!collide) break;
+    let drop = null;
+    for (let i = ranking.length - 1; i >= 0; i--) {
+      if (picked.has(ranking[i])) { drop = ranking[i]; break; }
+    }
+    const add = ranking.find((n) => !picked.has(n) && !collide.has(n) && !banned.has(n));
+    if (drop === null || add === undefined) break;
+    picked.delete(drop);
+    banned.add(drop);
+    picked.add(add);
+  }
+  return [...picked];
 }
 
 function buildSuggestionsFromWindow(win, co, includeBonus) {
@@ -297,11 +329,17 @@ function buildSuggestionsFromWindow(win, co, includeBonus) {
     };
   };
   const build = (sys) => {
-    const cluster = pickCluster(stats, co, sys);
+    const { ranking: clusterRanking, anchors } = rankingCluster(stats, co);
+    const accepted = [];
+    const pickOf = (ranking) => {
+      const nums = diversify(ranking, sys, accepted);
+      accepted.push(new Set(nums));
+      return nums;
+    };
     return [
-      make(sys, STRATEGIES[0], pickRecency(stats, uniqueCount, sys)),
-      make(sys, STRATEGIES[1], pickBand(stats, sys)),
-      make(sys, STRATEGIES[2], cluster.nums, cluster.anchors),
+      make(sys, STRATEGIES[0], pickOf(rankingRecency(stats, uniqueCount, sys))),
+      make(sys, STRATEGIES[1], pickOf(rankingBand(stats))),
+      make(sys, STRATEGIES[2], pickOf(clusterRanking), anchors),
     ];
   };
   return { stats, sys7: build(7), sys8: build(8) };

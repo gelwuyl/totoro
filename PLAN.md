@@ -79,6 +79,15 @@ All three strategies operate on `win = sortedDraws.slice(0, K)` (newest `K` draw
    - Score all remaining `n ∈ 1..49` by `sum(coAll[anchor][n])` across the full archive, breaking ties by `hits` desc, `recency` desc, `num` asc. Take top `size - anchors.length` companions and sort ascending.
    - Any selected ball with `hits === 0` in `win` is listed in `archiveDerivedNums` on the suggestion object and rendered with an `Archive` indicator.
 
+### Structural Strategy Diversification
+
+Pairwise distinctness of the three builders per system size is **structural, not data-dependent**. Each strategy exposes its full preference ranking over `1..49` (its raw pick is the top `size` entries; deeper entries feed substitutions). Strategies are built in `STRATEGIES` order (`recency`, `band`, `cluster`) per system size:
+
+- If a strategy's raw set equals an already-built strategy's set for the same system size, it is diversified deterministically: the colliding strategy's **lowest-ranked selected ball is substituted for its next-ranked candidate outside the collided set** (each strategy's own ranking is the only substitution source; never random).
+- A ball substituted out of a pick is never re-added (it would recreate the collision), which also guarantees termination; if a substitution recreates another accepted set, the rule re-applies against that set.
+- `archiveDerivedNums` semantics are preserved: a substituted ball with zero `win` hits is flagged `Archive`.
+- `computeWalkForwardBaseline` reuses this same builder, so the walk-forward baseline evaluates exactly the diversified sets that ship in the UI.
+
 ### Causal Walk-Forward Baseline & Small-Dataset Rules
 
 - **Zero lookahead leakage:** `computeWalkForwardBaseline` iterates chronologically from oldest draw to newest draw, accumulating the co-occurrence matrix incrementally *after* evaluating each target draw `i` against its preceding `K` draws and prefix co-matrix. Never reuse the full-archive `coAll` inside the walk-forward loop.
@@ -104,6 +113,7 @@ All three strategies operate on `win = sortedDraws.slice(0, K)` (newest `K` draw
   - `computeLookbackRows` `K=1..5` and `6`- vs `7`-ball parity, `cross` flag accuracy, and pagination-independence (link counts for a draw do not change when slicing).
   - `computeRollingBasket` lag tags, `isAdd` flags, anchor-echo flags, and partial-window handling.
   - `buildSystemSuggestions` pairwise distinctness across all `K ∈ {1..5} × includeBonus ∈ {true, false}` on the live `public/toto_official.csv`, valid lengths (`7`/`8`), unique `1..49` integers, and `archiveDerivedNums` flagging.
+  - **Structural diversification seam:** a 3-draw collision fixture (whose raw `recency`/`band`/`cluster` sets collide at `K=1..2` and beyond) pins 3 pairwise-distinct sets at every `K ∈ {1..5} × includeBonus`, plus hand-derived substitution expectations (which ball each colliding strategy drops and promotes, including the re-collision/ping-pong guard case).
   - `computeWalkForwardBaseline` exact match against an independent per-prefix reference for the live archive, `0/1/5/6`-draw small-dataset guards (no `NaN`), and a synthetic lookahead-leakage test where future co-occurrences must not affect earlier walk-forward predictions.
   - **Archive-refresh seam:** Numeric oracle expectations (the reviewed 348-draw snapshot and pinned walk-forward values) live in immutable `scripts/fixtures/toto-lookback-frozen.csv`, while live-archive assertions use structural invariants, dynamic `D.length` arithmetic, and an appended synthetic next draw so scheduled data refreshes never require retargeting the tests to a specific draw number.
 - **Browser verification seam:** Live Vite preview on desktop (`1440×900`) and mobile (`375×812`) across `#/toto` (all 4 tabs), `#/home`, and `#/4d`, verifying zero console errors, geometric zero horizontal overflow (`scrollWidth <= clientWidth` and `rect.right <= innerWidth + 1` with `overflow-x: visible` check), `>= 12px` computed font sizes on new components, aligned SVG connectors across resize/pagination/filter/click, silent mount CSV merge, and regression-free manual planner/wheeling/CSV import/export.

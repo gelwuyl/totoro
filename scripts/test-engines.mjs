@@ -1355,9 +1355,10 @@ check('suggestions K=1 (7 balls) Recency Core: S7 = the 7 window balls, S8 adds 
 check('suggestions K=1 (7 balls) Band-Balanced: one ball per decade band round-robin (1,9 | 14 | 24,25 | 31 | 41), extras are Archive',
   sameArr(sg1.sys7[1].nums, [1, 9, 14, 24, 25, 31, 41]) && sameArr(sg1.sys7[1].archiveDerivedNums, [31, 41])
   && sameArr(sg1.sys8[1].nums, [1, 9, 14, 17, 24, 25, 31, 41]) && sameArr(sg1.sys8[1].archiveDerivedNums, [17, 31, 41]));
-check('suggestions K=1 (7 balls) Cluster Companions: anchors 1,9,24 then strongest co-occurrence companions',
-  sameArr(sg1.sys7[2].anchors, [1, 9, 24]) && sameArr(sg1.sys7[2].nums, [1, 9, 14, 24, 25, 26, 27])
-  && sameArr(sg1.sys8[2].nums, [1, 7, 9, 14, 24, 25, 26, 27]) && sameArr(sg1.sys8[2].archiveDerivedNums, [7]));
+check('suggestions K=1 (7 balls) Cluster Companions: anchors 1,9,24; raw collides with Recency -> drops 14 promotes Archive 7 (S8 drops 7 promotes 8)',
+  sameArr(sg1.sys7[2].anchors, [1, 9, 24]) && sameArr(sg1.sys7[2].nums, [1, 7, 9, 24, 25, 26, 27])
+  && sameArr(sg1.sys7[2].archiveDerivedNums, [7])
+  && sameArr(sg1.sys8[2].nums, [1, 8, 9, 14, 24, 25, 26, 27]) && sameArr(sg1.sys8[2].archiveDerivedNums, [8]));
 check('suggestions K=1 (6 balls) Recency S7: 6 mains plus tie-broken archive ball 2 (all co=1, lowest number)',
   (() => { const s = buildSystemSuggestions(FX, 1, false).sys7[0];
     return sameArr(s.nums, [1, 2, 9, 24, 25, 26, 27]) && sameArr(s.archiveDerivedNums, [2]); })());
@@ -1398,6 +1399,45 @@ check('suggestions are independent of input order and of duplicate rows',
   JSON.stringify(buildSystemSuggestions([...D].reverse().concat([D[0]]), 3, true).sys8.map((s) => s.nums))
   === JSON.stringify(buildSystemSuggestions(D, 3, true).sys8.map((s) => s.nums))
   && buildSystemSuggestions([], 3, true).sys7.length === 0);
+
+// Structural diversification fixture: raw strategies collide heavily on this 3-draw archive
+// (pre-merge probe), so distinctness must hold by construction, not by dataset luck.
+const CF = [
+  mkT(4241, [7, 11, 18, 29, 37, 44], 21),
+  mkT(4240, [6, 8, 9, 22, 34, 46], 14),
+  mkT(4239, [5, 7, 9, 14, 48, 49], 17),
+];
+let cfDistinctOk = true;
+const cfDetail = [];
+for (const incl of [true, false]) {
+  for (let K = 1; K <= 5; K++) {
+    const sg = buildSystemSuggestions(CF, K, incl);
+    for (const [list, size] of [[sg.sys7, 7], [sg.sys8, 8]]) {
+      if (new Set(list.map((s) => s.nums.join(','))).size !== 3) {
+        cfDistinctOk = false;
+        cfDetail.push(`K${K}/${incl}/S${size}`);
+      }
+    }
+  }
+}
+check('collision fixture: structural diversification yields 3 pairwise-distinct builders per system for ALL K=1..5 x 6/7 balls',
+  cfDistinctOk, cfDetail.join(' '));
+const cf1 = buildSystemSuggestions(CF, 1, false);
+check('collision fixture K=1 6-ball hand-derived: all three raw S7 collide; band drops 18 promotes 21, cluster drops 5 promotes 9',
+  sameArr(cf1.sys7[0].nums, [5, 7, 11, 18, 29, 37, 44])
+  && sameArr(cf1.sys7[1].nums, [5, 7, 11, 21, 29, 37, 44])
+  && sameArr(cf1.sys7[2].nums, [7, 9, 11, 18, 29, 37, 44]));
+const cf2 = buildSystemSuggestions(CF, 2, false);
+check('collision fixture K=2 6-ball hand-derived: cluster collides with band, drops 9 promotes Archive ball 5',
+  sameArr(cf2.sys7[0].nums, [6, 7, 11, 18, 29, 37, 44])
+  && sameArr(cf2.sys7[1].nums, [7, 9, 11, 18, 29, 37, 44])
+  && sameArr(cf2.sys7[2].nums, [5, 7, 11, 18, 29, 37, 44])
+  && sameArr(cf2.sys7[2].archiveDerivedNums, [5]));
+const cf2b = buildSystemSuggestions(CF, 2, true);
+check('collision fixture K=2 7-ball hand-derived: ping-pong guard - cluster drops 21, then 9 (recreating band), promotes 14',
+  sameArr(cf2b.sys7[0].nums, [7, 11, 18, 21, 29, 37, 44])
+  && sameArr(cf2b.sys7[1].nums, [7, 9, 11, 18, 29, 37, 44])
+  && sameArr(cf2b.sys7[2].nums, [7, 11, 14, 18, 29, 37, 44]));
 
 console.log('\n== TOTO: computeWalkForwardBaseline ==');
 // Independent reference: every target is predicted by the *live* builder run on its own
@@ -1473,15 +1513,17 @@ const leakA = [leakT, leakC1];                       // newest-first: only T is 
 const leakB = [...leakFuture].reverse().concat(leakA); // T followed by six futures
 const wfA = computeWalkForwardBaseline(leakA, true).byK[0];
 // Hand-derived for T (window c1 pool {1..7}, co = c1 only): Recency S7 {1..7}=1 hit, S8 {1..8}=2;
-// Band S7 {1,2,11,12,21,31,41}=3 hits (1,11,12), S8 adds 22 =3; Cluster anchors 1,2,3 + 4,5,6,7 -> 1 hit, S8 adds 8 -> 2.
-check('leak fixture, T only: hand-derived hits per strategy (recency 1/2, band 3/3, cluster 1/2) and one interval',
+// Band S7 {1,2,11,12,21,31,41}=3 hits (1,11,12), S8 adds 22 =3; Cluster raw {1..7}/{1..8} collide
+// with Recency -> diversify: S7 drops 7 promotes 8 (2 hits: 1,8), S8 drops 8 promotes 9 (2 hits: 1,9).
+check('leak fixture, T only: hand-derived hits per strategy (recency 1/2, band 3/3, cluster 2/2) and one interval',
   wfA.intervals === 1 && wfClose(wfA.byStrategy.recency.s7, 1) && wfClose(wfA.byStrategy.recency.s8, 2)
   && wfClose(wfA.byStrategy.band.s7, 3) && wfClose(wfA.byStrategy.band.s8, 3)
-  && wfClose(wfA.byStrategy.cluster.s7, 1) && wfClose(wfA.byStrategy.cluster.s8, 2)
-  && wfClose(wfA.sys7AvgHits, 5 / 3) && wfClose(wfA.sys8AvgHits, 7 / 3));
+  && wfClose(wfA.byStrategy.cluster.s7, 2) && wfClose(wfA.byStrategy.cluster.s8, 2)
+  && wfClose(wfA.sys7AvgHits, 2) && wfClose(wfA.sys8AvgHits, 7 / 3));
 const causalT = buildSystemSuggestions([leakC1], 1, true);
-check('leak fixture, causal prediction for T excludes 9 from Cluster Companions (S7 = {1..7})',
-  sameArr(causalT.sys7[2].nums, [1, 2, 3, 4, 5, 6, 7]) && !causalT.sys8[2].nums.includes(9));
+check('leak fixture, causal prediction for T keeps 9 out of diversified Cluster S7 ({1..6,8}; 9 enters S7 only with leaked futures)',
+  sameArr(causalT.sys7[2].nums, [1, 2, 3, 4, 5, 6, 8]) && !causalT.sys7[2].nums.includes(9)
+  && sameArr(causalT.sys8[2].nums, [1, 2, 3, 4, 5, 6, 7, 9]));
 // Probe: if the six future (1,9) pairs WERE visible (archive = futures + T), cluster would pick 9.
 const leakProbe = [mkT(2000, [1, 2, 3, 4, 5, 6], 7), ...[...leakFuture].reverse(), leakT, leakC1];
 check('leak probe proves the fixture discriminates: with futures visible Cluster Companions would include 9',
@@ -1519,9 +1561,10 @@ check('frozen fixture numeric oracle: intervals 347..343; K=1 basket 7 and expec
   && pin(wfFB[0].actualAvg, 0.965) && pin(wfFB[1].actualAvg, 1.789) && pin(wfFB[2].actualAvg, 2.522)
   && pin(wfFB[3].actualAvg, 3.215) && pin(wfFB[4].actualAvg, 3.758)
   && Math.abs(wfFB[0].zeroPct - 33.1) < 0.051 && Math.abs(wfFB[2].zeroPct - 4.1) < 0.051 && pin(wfFB[2].expectedAvg, 2.607));
-check('frozen fixture numeric oracle: System hits stay near chance (K=3 S7 0.847 and S8 0.960)',
+// System-hit curve under structural diversification (the shipping engine); frozen archive pins.
+check('frozen fixture numeric oracle: diversified System hits stay near chance (K=3 S7 0.8493 and S8 0.9585)',
   wfFB.every((r) => r.sys7AvgHits > 0.8 && r.sys7AvgHits < 0.9 && r.sys8AvgHits > 0.93 && r.sys8AvgHits < 1.0)
-  && pin(wfFB[2].sys7AvgHits, 0.847) && pin(wfFB[2].sys8AvgHits, 0.960));
+  && pin(wfFB[2].sys7AvgHits, 0.8493) && pin(wfFB[2].sys8AvgHits, 0.9585));
 
 // Scheduled refresh simulation: append one plausible future draw and prove the tests use
 // the dynamic archive shape rather than merely retargeting to draw #4240.
