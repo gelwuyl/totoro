@@ -1,5 +1,11 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 
+import { isValidDraw, parseTotoCSV } from './engines/toto/lookback.js';
+import PanelErrorBoundary from './toto/PanelErrorBoundary.jsx';
+import SnakesLaddersTimeline from './toto/SnakesLaddersTimeline.jsx';
+import RollingBasketHeatmap from './toto/RollingBasketHeatmap.jsx';
+import SystemBuildersPanel from './toto/SystemBuildersPanel.jsx';
+
 
 
 // ============================================================================
@@ -726,21 +732,7 @@ const getBallStyle = (num) => {
 
 
 
-// Validate a parsed draw row; enforce 1..49, 6 unique main + 1 additional.
-
-const isValidDraw = (d) => {
-
-  if (!d || !Array.isArray(d.numbers) || d.numbers.length !== 6) return false;
-
-  const all = [...d.numbers, d.additional];
-
-  if (all.some((n) => !Number.isInteger(n) || n < 1 || n > 49)) return false;
-
-  if (new Set(d.numbers).size !== 6) return false;
-
-  return true;
-
-};
+// isValidDraw now lives in ./engines/toto/lookback.js (shared pure engine).
 
 
 
@@ -859,7 +851,9 @@ function TotoAnalyzerApp() {
 
   const [activeTab, setActiveTab] = useState('overview'); // 'overview', 'history', 'planner', 'stats', 'data'
 
-  const [includeBonus, setIncludeBonus] = useState(true); 
+  const [includeBonus, setIncludeBonus] = useState(true);
+
+  const [lookbackK, setLookbackK] = useState(3); // shared lookback window 1..5
 
   const [selectedMatchFilter, setSelectedMatchFilter] = useState(null); 
 
@@ -901,9 +895,10 @@ function TotoAnalyzerApp() {
 
         if (cancelled) return;
 
-        const parsed = parseCSVData(text, true);
+        // Pure parse only: the silent mount merge must never switch tab or set status.
+        const { draws: parsed } = parseTotoCSV(text);
 
-        if (parsed && parsed.length) {
+        if (parsed.length) {
 
           const merged = [...parsed, ...BASE_HISTORICAL_DRAWS]
 
@@ -940,6 +935,17 @@ function TotoAnalyzerApp() {
   const [wheelMeta, setWheelMeta] = useState(null);
 
   const [copyMsg, setCopyMsg] = useState('');
+
+  const roiSectionRef = useRef(null);
+  const pendingScrollToRoiRef = useRef(false);
+
+  useEffect(() => {
+    if (!pendingScrollToRoiRef.current) return;
+    pendingScrollToRoiRef.current = false;
+    if (betNumbers.length >= 6 && roiSectionRef.current) {
+      roiSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [betNumbers]);
 
   // Measure the Expected Value card width + chart box so the chart fills it.
   const evCardRef = useRef(null);
@@ -1055,39 +1061,25 @@ function TotoAnalyzerApp() {
 
 
 
-  const filteredPairs = useMemo(() => {
-
-    return consecutivePairs.filter(pair => {
-
-      if (selectedMatchFilter !== null && pair.matchCount !== selectedMatchFilter) return false;
-
-      if (searchQuery.trim() !== '') {
-
-        const q = searchQuery.toLowerCase();
-
-        const matchesDraw = pair.prior.drawNo.toString().includes(q) || pair.current.drawNo.toString().includes(q);
-
-        const matchesDate = pair.prior.date.includes(q) || pair.current.date.includes(q);
-
-        const matchesNumber = pair.matches.some(n => n.toString() === q);
-
-        return matchesDraw || matchesDate || matchesNumber;
-
-      }
-
-      return true;
-
-    });
-
-  }, [consecutivePairs, selectedMatchFilter, searchQuery]);
-
-
-
   const handleSelectMatchFilter = (matchNum) => {
 
-    setSelectedMatchFilter(matchNum);
+    setLookbackK(1);
+
+    setSelectedMatchFilter(matchNum >= 5 ? 5 : matchNum);
 
     setActiveTab('history');
+
+  };
+
+  const handleLoadIntoPlanner = (nums) => {
+
+    setBetNumbers(nums.slice().sort((a, b) => a - b));
+
+    setGeneratedWheel([]);
+
+    setWheelMeta(null);
+
+    pendingScrollToRoiRef.current = true;
 
   };
 
@@ -1134,6 +1126,8 @@ function TotoAnalyzerApp() {
     setBetNumbers([]);
 
     setGeneratedWheel([]);
+
+    setWheelMeta(null);
 
   };
 
@@ -1473,44 +1467,6 @@ function TotoAnalyzerApp() {
 
 
 
-  const coOccurrence = useMemo(() => {
-
-    const matrix = Array.from({ length: 50 }, () => Array(50).fill(0));
-
-    let maxFreq = 0;
-
-    activeDraws.forEach(draw => {
-
-      const nums = includeBonus ? [...draw.numbers, draw.additional] : draw.numbers;
-
-      const safe = nums.filter((n) => n >= 1 && n <= 49);
-
-      for (let i = 0; i < safe.length; i++) {
-
-        for (let j = i + 1; j < safe.length; j++) {
-
-          const a = safe[i];
-
-          const b = safe[j];
-
-          matrix[a][b]++;
-
-          matrix[b][a]++;
-
-          if (matrix[a][b] > maxFreq) maxFreq = matrix[a][b];
-
-        }
-
-      }
-
-    });
-
-    return { matrix, maxFreq };
-
-  }, [activeDraws, includeBonus]);
-
-
-
   const oddEvenStats = useMemo(() => {
 
     const distribution = {};
@@ -1621,69 +1577,14 @@ function TotoAnalyzerApp() {
 
       setSyncMessage('');
 
-      const lines = text.split(/\r?\n/).filter(line => line.trim() !== '');
-
-      if (lines.length < 2) {
-
-        setCsvError('CSV file must contain at least a header and draw rows.');
-
-        return;
-
-      }
-
-      
-
-      const parsedDraws = [];
-
       // Expected parse_toto.py Output: DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional
 
-      for (let i = 1; i < lines.length; i++) {
+      const { draws: parsedDraws, errors } = parseTotoCSV(text);
 
-        const cols = lines[i].split(',').map(c => c.trim().replace(/^["']|["']$/g, ''));
+      // The last parser error is the one surfaced (same as the previous inline parser).
+      if (errors.length) setCsvError(errors[errors.length - 1]);
 
-        if (cols.length >= 9) {
-
-          const drawNo = parseInt(cols[0], 10);
-
-          const date = cols[1];
-
-          const numbers = [
-
-            parseInt(cols[2], 10), parseInt(cols[3], 10), parseInt(cols[4], 10),
-
-            parseInt(cols[5], 10), parseInt(cols[6], 10), parseInt(cols[7], 10)
-
-          ];
-
-          const additional = parseInt(cols[8], 10);
-
-          
-
-          const draw = { drawNo, date, numbers, additional };
-
-          if (isValidDraw(draw)) {
-
-            parsedDraws.push(draw);
-
-          } else {
-
-            setCsvError(`Skipped row ${i} (draw ${drawNo || '?'}): numbers must be 6 unique integers from 1-49.`);
-
-          }
-
-        }
-
-      }
-
-
-
-      if (parsedDraws.length === 0) {
-
-        setCsvError('Could not find valid TOTO draw rows. Ensure your CSV matches the python script output and uses numbers 1-49.');
-
-        return;
-
-      }
+      if (parsedDraws.length === 0) return;
 
       setCustomDataset(parsedDraws);
 
@@ -1829,7 +1730,7 @@ function TotoAnalyzerApp() {
 
   return (
 
-    <div className="min-h-screen bg-slate-950 text-slate-100 font-sans p-3 sm:p-6 md:p-8 overflow-x-hidden">
+    <div className="min-h-screen bg-slate-950 text-slate-100 font-sans p-3 sm:p-6 md:p-8 overflow-x-clip">
 
       <div className="max-w-7xl mx-auto space-y-6">
 
@@ -1936,7 +1837,7 @@ function TotoAnalyzerApp() {
           className="flex-1 min-w-0 w-full max-w-full text-center appearance-none bg-slate-900/80 border border-slate-700 rounded-xl px-4 py-3 text-base font-semibold text-slate-100 focus:outline-none focus:border-blue-500"
           >
             <option value="overview">📊 Analytics & Stats</option>
-            <option value="history">📜 Past Records{datasetStats.total > 0 ? ` (${datasetStats.total})` : ''}</option>
+            <option value="history">📜 Past Records{activeDraws.length > 0 ? ` (${activeDraws.length})` : ''}</option>
             <option value="planner">🎯 Next Bet &amp; ROI</option>
             <option value="data">📂 Data &amp; Sync</option>
           </select>
@@ -1948,7 +1849,7 @@ function TotoAnalyzerApp() {
             📊 Analytics & Stats
           </button>
           <button onClick={() => setActiveTab('history')} className={`px-5 py-3 font-semibold text-base rounded-t-xl transition-all border-b-2 flex items-center gap-2 whitespace-nowrap ${activeTab === 'history' ? 'border-blue-500 text-blue-400 bg-slate-900/80' : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/40'}`}>
-            📜 Past Records {datasetStats.total > 0 && <span className="bg-blue-600/30 text-blue-300 text-xs px-2 py-0.5 rounded-full border border-blue-500/30">{datasetStats.total}</span>}
+            📜 Past Records {activeDraws.length > 0 && <span className="bg-blue-600/30 text-blue-300 text-xs px-2 py-0.5 rounded-full border border-blue-500/30">{activeDraws.length}</span>}
           </button>
           <button onClick={() => setActiveTab('planner')} className={`px-5 py-3 font-semibold text-base rounded-t-xl transition-all border-b-2 flex items-center gap-2 whitespace-nowrap ${activeTab === 'planner' ? 'border-blue-500 text-blue-400 bg-slate-900/80' : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/40'}`}>
             🎯 Next Bet & ROI
@@ -2037,127 +1938,29 @@ function TotoAnalyzerApp() {
 
           <div className="space-y-6 animate-in fade-in duration-300">
 
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-xl flex flex-col md:flex-row justify-between items-center gap-4">
+            <PanelErrorBoundary name="Snakes & Ladders Timeline">
 
-              <div className="flex items-center gap-1.5 flex-wrap w-full md:w-auto">
+              <SnakesLaddersTimeline
 
-                <span className="text-xs text-slate-400 mr-2 font-semibold uppercase">Filter Overlap:</span>
+                draws={activeDraws}
 
-                <button onClick={() => setSelectedMatchFilter(null)} className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition ${selectedMatchFilter === null ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:text-slate-200'}`}>All ({datasetStats.total})</button>
+                lookbackK={lookbackK}
 
-                {[0, 1, 2, 3, 4, 5].map(num => (
+                onChangeLookbackK={setLookbackK}
 
-                  <button key={num} onClick={() => setSelectedMatchFilter(num)} className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition ${selectedMatchFilter === num ? num === 3 ? 'bg-amber-500 text-slate-950 font-bold shadow-lg shadow-amber-500/30' : 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:text-slate-200'}`}>
+                includeBonus={includeBonus}
 
-                    {num} Match{num !== 1 && 'es'} ({datasetStats.counts[num] || 0})
+                selectedMatchFilter={selectedMatchFilter}
 
-                  </button>
+                onChangeMatchFilter={setSelectedMatchFilter}
 
-                ))}
+                searchQuery={searchQuery}
 
-              </div>
+                onChangeSearchQuery={setSearchQuery}
 
-              <div className="w-full md:w-64">
+              />
 
-                <input type="text" placeholder="Search draw # or date..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-blue-500" />
-
-              </div>
-
-            </div>
-
-
-
-            <div className="space-y-4">
-
-              {filteredPairs.length === 0 ? (
-
-                <div className="bg-slate-900 border border-slate-800 rounded-xl p-12 text-center text-slate-400">No consecutive draw occurrences matched your selected filter.</div>
-
-              ) : (
-
-                filteredPairs.map((pair) => (
-
-                  <div key={pair.pairId} className={`bg-slate-900 border rounded-xl p-3 shadow-lg transition-all ${pair.matchCount >= 3 ? 'border-amber-500/40 bg-amber-950/10' : pair.matchCount === 2 ? 'border-slate-800 hover:border-slate-700' : 'border-slate-800/80 opacity-90'}`}>
-
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800/80 pb-3 mb-4">
-
-                      <div className="flex items-center gap-3">
-
-                        <span className={`px-2.5 py-1 rounded-md text-xs font-bold ${pair.matchCount >= 3 ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30' : 'bg-slate-800 text-slate-300'}`}>{pair.matchCount} Repeated Ball{pair.matchCount !== 1 && 's'}</span>
-
-                        <span className="text-xs text-slate-400 font-mono">Draw #{pair.prior.drawNo} ➔ Draw #{pair.current.drawNo}</span>
-
-                      </div>
-
-                      {pair.matches.length > 0 && (
-
-                        <div className="flex items-center gap-2">
-
-                          <span className="text-xs text-slate-400">Matched:</span>
-
-                          <div className="flex gap-1">{pair.matches.map(m => <span key={m} className="bg-amber-400 text-slate-950 font-bold text-base w-9 h-9 rounded-full flex items-center justify-center shadow">{m}</span>)}</div>
-
-                        </div>
-
-                      )}
-
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-
-                      {/* Prior Draw */}
-
-                      <div className="bg-slate-950/60 p-3.5 rounded-lg border border-slate-800/60">
-
-                        <div className="flex justify-between items-center mb-2">
-
-                          <span className="text-xs font-semibold text-slate-400">Prior Draw #{pair.prior.drawNo}</span>
-
-                          <span className="text-xs text-slate-500">{pair.prior.date}</span>
-
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-1.5">
-
-                          {pair.prior.numbers.map(n => <span key={n} className={`w-11 h-11 rounded-full flex items-center justify-center text-base font-bold border transition ${pair.matches.includes(n) ? 'bg-amber-400 text-slate-950 border-amber-300 ring-2 ring-amber-400/30 shadow-lg scale-105' : getBallStyle(n)}`}>{n}</span>)}
-
-                          {includeBonus && <div className="flex items-center ml-1 border-l border-slate-800 pl-2"><span className={`w-11 h-11 rounded-full flex items-center justify-center text-base font-bold border ${pair.matches.includes(pair.prior.additional) ? 'bg-amber-400 text-slate-950 border-amber-300 ring-2 ring-amber-400/30 shadow-lg' : 'bg-slate-800 text-slate-300 border-amber-500/50'}`}>{pair.prior.additional}</span></div>}
-
-                        </div>
-
-                      </div>
-
-                      {/* Subsequent Draw */}
-
-                      <div className="bg-slate-950/60 p-3.5 rounded-lg border border-slate-800/60">
-
-                        <div className="flex justify-between items-center mb-2">
-
-                          <span className="text-xs font-semibold text-slate-400">Subsequent Draw #{pair.current.drawNo}</span>
-
-                          <span className="text-xs text-slate-500">{pair.current.date}</span>
-
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-1.5">
-
-                          {pair.current.numbers.map(n => <span key={n} className={`w-11 h-11 rounded-full flex items-center justify-center text-base font-bold border transition ${pair.matches.includes(n) ? 'bg-amber-400 text-slate-950 border-amber-300 ring-2 ring-amber-400/30 shadow-lg scale-105' : getBallStyle(n)}`}>{n}</span>)}
-
-                          {includeBonus && <div className="flex items-center ml-1 border-l border-slate-800 pl-2"><span className={`w-11 h-11 rounded-full flex items-center justify-center text-base font-bold border ${pair.matches.includes(pair.current.additional) ? 'bg-amber-400 text-slate-950 border-amber-300 ring-2 ring-amber-400/30 shadow-lg' : 'bg-slate-800 text-slate-300 border-amber-500/50'}`}>{pair.current.additional}</span></div>}
-
-                        </div>
-
-                      </div>
-
-                    </div>
-
-                  </div>
-
-                ))
-
-              )}
-
-            </div>
+            </PanelErrorBoundary>
 
           </div>
 
@@ -2251,7 +2054,7 @@ function TotoAnalyzerApp() {
 
             {roiSimulation && (
 
-              <div className="mt-6 bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl animate-in fade-in duration-500">
+              <div ref={roiSectionRef} className="mt-6 bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl animate-in fade-in duration-500">
 
                 <h3 className="text-lg font-bold text-white mb-2 border-b border-slate-800 pb-3 flex items-center gap-2">💰 ROI & Prize Simulator</h3>
 
@@ -2420,6 +2223,30 @@ function TotoAnalyzerApp() {
               </div>
 
             )}
+
+
+
+            {/* Recent-Cluster / Momentum System 7 & 8 Builders */}
+
+            <PanelErrorBoundary name="System 7 & 8 Builders">
+
+              <SystemBuildersPanel
+
+                draws={activeDraws}
+
+                lookbackK={lookbackK}
+
+                onChangeLookbackK={setLookbackK}
+
+                includeBonus={includeBonus}
+
+                onLoadIntoPlanner={handleLoadIntoPlanner}
+
+                loadedBetNumbers={betNumbers}
+
+              />
+
+            </PanelErrorBoundary>
 
 
 
@@ -2757,69 +2584,23 @@ function TotoAnalyzerApp() {
 
 
 
-            {/* Co-Occurrence Matrix Section */}
+            {/* Rolling Basket 7x7 Heatmap Section (replaces 49x49 Co-Occurrence Matrix) */}
 
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl">
+            <PanelErrorBoundary name="Rolling Basket 7×7 Heatmap">
 
-              <h2 className="text-xl font-bold text-white">Co-Occurrence Matrix</h2>
+              <RollingBasketHeatmap
 
-              <p className="text-xs text-slate-400 mt-1 mb-4">Heatmap showing how often any two numbers are drawn together in the same draw.</p>
+                draws={activeDraws}
 
-              <div className="overflow-x-auto pb-4 scrollbar-thin scrollbar-thumb-slate-700 scrollbar-track-transparent">
+                lookbackK={lookbackK}
 
-                <div className="inline-block min-w-max">
+                onChangeLookbackK={setLookbackK}
 
-                  {/* Header Row */}
+                includeBonus={includeBonus}
 
-                  <div className="flex">
+              />
 
-                    <div className="w-8 h-8"></div>
-
-                    {Array.from({length: 49}, (_, i) => i + 1).map(n => <div key={`hdr-${n}`} className="w-7 h-7 flex items-center justify-center text-xs font-bold text-slate-500">{n}</div>)}
-
-                  </div>
-
-                  {/* Matrix Rows */}
-
-                  {Array.from({length: 49}, (_, i) => i + 1).map(rowNum => (
-
-                    <div key={`row-${rowNum}`} className="flex">
-
-                      <div className="w-8 h-7 flex items-center justify-end pr-2 text-xs text-slate-400 font-bold">{rowNum}</div>
-
-                      {Array.from({length: 49}, (_, j) => j + 1).map(colNum => {
-
-                        const val = coOccurrence.matrix[rowNum][colNum];
-
-                        const intensity = coOccurrence.maxFreq > 0 ? val / coOccurrence.maxFreq : 0;
-
-                        return (
-
-                          <div key={`cell-${rowNum}-${colNum}`} className="w-7 h-7 border border-slate-900/80 flex items-center justify-center text-xs font-mono transition-colors hover:border-amber-400" style={{
-
-                            backgroundColor: rowNum === colNum ? 'rgba(15, 23, 42, 0.5)' : `rgba(245, 158, 11, ${intensity * 0.95})`,
-
-                            color: val > 0 && intensity > 0.35 ? '#fff' : 'rgba(255,255,255,0.15)'
-
-                          }}>
-
-                            {val > 0 && rowNum !== colNum ? val : ''}
-
-                          </div>
-
-                        );
-
-                      })}
-
-                    </div>
-
-                  ))}
-
-                </div>
-
-              </div>
-
-            </div>
+            </PanelErrorBoundary>
 
 
 
