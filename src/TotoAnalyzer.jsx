@@ -1730,15 +1730,13 @@ function TotoAnalyzerApp() {
 
   return (
 
-    <div className="min-h-screen bg-slate-950 text-slate-100 font-sans p-3 sm:p-6 md:p-8 overflow-x-clip">
-
-      <div className="max-w-7xl mx-auto space-y-6">
+    <div className="space-y-3 sm:space-y-6">
 
 
 
         {/* Top Header */}
 
-        <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-slate-900/90 border border-slate-800 rounded-2xl p-6 shadow-2xl backdrop-blur-md">
+        <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-slate-900/90 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-2xl backdrop-blur-md">
 
           <div>
 
@@ -1770,7 +1768,7 @@ function TotoAnalyzerApp() {
 
             </div>
 
-            <p className="mt-2 text-slate-400 text-sm max-w-3xl leading-relaxed">
+            <p className="hidden sm:block mt-2 text-slate-400 text-sm max-w-3xl leading-relaxed">
 
               Analyze historical overlap occurrences, test future bet patterns against past draws, and sync your local CSV records.
 
@@ -1828,20 +1826,20 @@ function TotoAnalyzerApp() {
 
 
 
-        {/* Tab Navigation: dropdown on mobile, tab row on >=sm */}
-        {/* Mobile dropdown */}
-        <div className="flex sm:hidden items-center gap-2 pb-0 w-full overflow-hidden">
-        <select
-          value={activeTab}
-          onChange={(e) => setActiveTab(e.target.value)}
-          className="flex-1 min-w-0 w-full max-w-full text-center appearance-none bg-slate-900/80 border border-slate-700 rounded-xl px-4 py-3 text-base font-semibold text-slate-100 focus:outline-none focus:border-blue-500"
-          >
-            <option value="overview">📊 Analytics & Stats</option>
-            <option value="history">📜 Past Records{activeDraws.length > 0 ? ` (${activeDraws.length})` : ''}</option>
-            <option value="planner">🎯 Next Bet &amp; ROI</option>
-            <option value="data">📂 Data &amp; Sync</option>
-          </select>
-          <span className="pointer-events-none -ml-8 text-slate-400 text-lg">▾</span>
+        {/* Tab Navigation: one-tap pills on mobile, tab row on >=sm */}
+        <div className="grid grid-cols-4 gap-1 sm:hidden bg-slate-900/80 border border-slate-700 rounded-xl p-1" aria-label="TOTO sections">
+          {[
+            ['overview', 'Stats'], ['history', 'Records'], ['planner', 'Next Bet'], ['data', 'Data'],
+          ].map(([id, label]) => (
+            <button
+              key={id}
+              onClick={() => setActiveTab(id)}
+              aria-pressed={activeTab === id}
+              className={`min-w-0 whitespace-nowrap rounded-lg px-1 py-2 text-[12px] font-bold transition ${activeTab === id ? 'bg-blue-600/30 text-blue-200' : 'text-slate-400 hover:text-slate-200'}`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
         {/* Desktop tab row */}
         <div className="hidden sm:flex border-b border-slate-800 gap-2 overflow-x-auto pb-1">
@@ -1974,7 +1972,7 @@ function TotoAnalyzerApp() {
 
           <div className="space-y-6 animate-in fade-in duration-300">
 
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl space-y-6">
+            <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl space-y-6">
 
               <div className="flex flex-col md:flex-row justify-between md:items-start gap-4">
 
@@ -2024,7 +2022,7 @@ function TotoAnalyzerApp() {
 
 
 
-              <div className="bg-slate-950/50 border border-slate-800/60 p-4 sm:p-6 rounded-xl">
+              <div className="bg-slate-950/50 border border-slate-800/60 p-3 sm:p-6 rounded-xl sm:rounded-2xl">
 
                 <div className="grid grid-cols-7 gap-1.5 min-[400px]:gap-2 sm:gap-3 max-w-3xl mx-auto">
 
@@ -2054,7 +2052,7 @@ function TotoAnalyzerApp() {
 
             {roiSimulation && (
 
-              <div ref={roiSectionRef} className="mt-6 bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl animate-in fade-in duration-500">
+              <div ref={roiSectionRef} className="mt-6 bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl animate-in fade-in duration-500">
 
                 <h3 className="text-lg font-bold text-white mb-2 border-b border-slate-800 pb-3 flex items-center gap-2">💰 ROI & Prize Simulator</h3>
 
@@ -2120,7 +2118,7 @@ function TotoAnalyzerApp() {
 
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
 
-                <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl">
+                <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl">
 
                   <h3 className="text-2xl font-bold text-white mb-4 border-b border-slate-800 pb-3 flex items-center gap-2">🕒 Most Recent 10 Draws Overlap</h3>
 
@@ -2180,7 +2178,7 @@ function TotoAnalyzerApp() {
 
 
 
-                <div className="lg:col-span-1 bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl flex flex-col">
+                <div className="lg:col-span-1 bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl flex flex-col">
 
                   <h3 className="text-lg font-bold text-white mb-4 border-b border-slate-800 pb-3 flex items-center gap-2">📊 All-Time Overlap Summary</h3>
 
@@ -2252,7 +2250,7 @@ function TotoAnalyzerApp() {
 
             {/* Wheeling System Generator - nested, reuses the betNumbers selector */}
 
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl space-y-6 animate-in fade-in duration-300">
+            <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl space-y-6 animate-in fade-in duration-300">
 
               <div>
 
@@ -2608,7 +2606,7 @@ function TotoAnalyzerApp() {
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
 
-              <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl">
+              <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl">
 
                 <h2 className="text-xl font-bold text-white mb-6">Odd / Even Ratio</h2>
 
@@ -2630,7 +2628,7 @@ function TotoAnalyzerApp() {
 
               </div>
 
-              <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl">
+              <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl">
 
                 <h2 className="text-xl font-bold text-white mb-6">High / Low Ratio</h2>
 
@@ -2658,21 +2656,21 @@ function TotoAnalyzerApp() {
 
             {/* Sum Analysis */}
 
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl">
+            <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl">
 
               <h2 className="text-xl font-bold text-white mb-6">Total Sum Analysis</h2>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">
 
-                <div className="bg-slate-950 p-5 rounded-xl border border-slate-800 text-center shadow-inner"><span className="text-xs text-slate-500 uppercase tracking-widest font-semibold">Average Sum</span><div className="text-3xl font-extrabold text-pink-400 mt-2 font-mono">{sumStats.avg}</div></div>
+                <div className="bg-slate-950 p-3 sm:p-5 rounded-xl sm:rounded-2xl border border-slate-800 text-center shadow-inner"><span className="text-xs text-slate-500 uppercase tracking-widest font-semibold">Average Sum</span><div className="text-3xl font-extrabold text-pink-400 mt-2 font-mono">{sumStats.avg}</div></div>
 
-                <div className="bg-slate-950 p-5 rounded-xl border border-slate-800 text-center shadow-inner"><span className="text-xs text-slate-500 uppercase tracking-widest font-semibold">Lowest Sum</span><div className="text-3xl font-extrabold text-slate-300 mt-2 font-mono">{sumStats.min}</div></div>
+                <div className="bg-slate-950 p-3 sm:p-5 rounded-xl sm:rounded-2xl border border-slate-800 text-center shadow-inner"><span className="text-xs text-slate-500 uppercase tracking-widest font-semibold">Lowest Sum</span><div className="text-3xl font-extrabold text-slate-300 mt-2 font-mono">{sumStats.min}</div></div>
 
-                <div className="bg-slate-950 p-5 rounded-xl border border-slate-800 text-center shadow-inner"><span className="text-xs text-slate-500 uppercase tracking-widest font-semibold">Highest Sum</span><div className="text-3xl font-extrabold text-slate-300 mt-2 font-mono">{sumStats.max}</div></div>
+                <div className="bg-slate-950 p-3 sm:p-5 rounded-xl sm:rounded-2xl border border-slate-800 text-center shadow-inner"><span className="text-xs text-slate-500 uppercase tracking-widest font-semibold">Highest Sum</span><div className="text-3xl font-extrabold text-slate-300 mt-2 font-mono">{sumStats.max}</div></div>
 
               </div>
 
-              <div className="bg-slate-950/50 rounded-xl p-6 border border-slate-800/80">
+              <div className="bg-slate-950/50 rounded-xl sm:rounded-2xl p-3 sm:p-6 border border-slate-800/80">
 
                 <h3 className="text-sm font-semibold text-slate-300 mb-4 border-b border-slate-800 pb-2">Sum Distribution Ranges</h3>
 
@@ -2695,7 +2693,7 @@ function TotoAnalyzerApp() {
               </div>
 
             </div>
-<div className="bg-slate-900 border border-slate-800 rounded-xl p-4 sm:p-6 shadow-xl space-y-6">
+<div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl space-y-6">
 
               <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-2 border-b border-slate-800 pb-4">
 
@@ -2784,7 +2782,7 @@ function TotoAnalyzerApp() {
 
             )}
 
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl">
+            <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl">
 
               <h2 className="text-xl font-bold text-white">Database Management</h2>
 
@@ -2792,7 +2790,7 @@ function TotoAnalyzerApp() {
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mt-6">
 
-                <div className="bg-slate-950/50 border border-slate-800/80 p-5 rounded-xl flex flex-col items-start justify-between gap-4 h-full">
+                <div className="bg-slate-950/50 border border-slate-800/80 p-3 sm:p-5 rounded-xl sm:rounded-2xl flex flex-col items-start justify-between gap-4 h-full">
 
                   <div>
 
@@ -2820,7 +2818,7 @@ function TotoAnalyzerApp() {
 
                 </div>
 
-                <div className="bg-slate-950/50 border border-slate-800/80 p-5 rounded-xl flex flex-col items-start justify-between gap-4 h-full">
+                <div className="bg-slate-950/50 border border-slate-800/80 p-3 sm:p-5 rounded-xl sm:rounded-2xl flex flex-col items-start justify-between gap-4 h-full">
 
                   <div>
 
@@ -2844,7 +2842,7 @@ function TotoAnalyzerApp() {
 
 
 
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl space-y-6">
+            <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl space-y-6">
 
               <div>
 
@@ -2887,8 +2885,6 @@ function TotoAnalyzerApp() {
         )}
 
 
-
-      </div>
 
     </div>
 

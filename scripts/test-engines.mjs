@@ -964,6 +964,14 @@ const goodReport = {
   overall: { verdict: 'no-edge', note: '' },
 };
 check('valid report passes', validateReport(goodReport).ok);
+const objectBattery = validateReport({ ...goodReport, battery: {} });
+check('non-array battery rejected with errors', !objectBattery.ok && objectBattery.errors.length > 0);
+const nullBatteryEntry = validateReport({ ...goodReport, battery: [null] });
+check('null battery entry rejected with errors', !nullBatteryEntry.ok && nullBatteryEntry.errors.length > 0);
+for (const entry of [42, 'invalid', false, []]) {
+  const result = validateReport({ ...goodReport, battery: [entry] });
+  check(`invalid battery entry ${JSON.stringify(entry)} rejected`, !result.ok && result.errors.length > 0);
+}
 const badReport = { ...goodReport, battery: [{ ...goodReport.battery[0], walkForward: false }] };
 check('non-walk-forward battery rejected', !validateReport(badReport).ok
   && validateReport(badReport).errors.some(e => e.includes('walk-forward')));

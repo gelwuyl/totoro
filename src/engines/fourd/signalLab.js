@@ -27,7 +27,11 @@ export function validateReport(report) {
   need(typeof report.generatedAt === 'string', 'missing generatedAt');
   need(Number.isFinite(report.drawsAnalyzed), 'missing drawsAnalyzed');
   need(Array.isArray(report.battery) && report.battery.length > 0, 'battery missing/empty');
-  for (const [i, b] of (report.battery || []).entries()) {
+  for (const [i, b] of (Array.isArray(report.battery) ? report.battery : []).entries()) {
+    if (!b || typeof b !== 'object' || Array.isArray(b)) {
+      errors.push(`battery[${i}] is not an object`);
+      continue;
+    }
     need(b.walkForward === true, `battery[${i}] ${b.name}: walk-forward is mandatory`);
     need(b.baseline === 'uniform', `battery[${i}] ${b.name}: uniform baseline is mandatory`);
     need(b.metric && Number.isFinite(b.metric.model) && Number.isFinite(b.metric.baseline),
