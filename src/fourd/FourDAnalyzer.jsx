@@ -945,7 +945,7 @@ function PlannerTab({
               : 'Add an active bet to see the replay.'}
           </div>
         </div>
-        {hasActive && replayView === 'curve' && replayResult.points.length > 0 && (() => {
+        {hasActive && replayView === 'curve' && (replayResult.points.length > 0 ? (() => {
           const pts = replayResult.points;
           const lo = Math.min(0, replayResult.minNet);
           const hi = Math.max(0, replayResult.maxNet);
@@ -992,7 +992,9 @@ function PlannerTab({
               </div>
             </div>
           );
-        })()}
+        })() : (
+          <p className="text-xs text-slate-400 mt-3">No eligible draws in the archive to plot.</p>
+        ))}
         {hasActive && replayView === 'hits' && (
           replayResult.hitRows.length ? (
             <div className="space-y-1.5 mt-3">
@@ -1476,7 +1478,7 @@ export default function FourDAnalyzer() {
       </header>
 
       {/* Tab navigation: 1-tap pills on mobile, tab row on >=sm */}
-      <div className="grid grid-cols-4 gap-1 sm:hidden bg-slate-900/80 border border-slate-700 rounded-xl p-1" aria-label="4D section">
+      <div className="grid grid-cols-4 gap-1 sm:hidden bg-slate-900/80 border border-slate-700 rounded-xl p-1" role="group" aria-label="4D section">
         {TABS.map(t => {
           const active = activeTab === t.id;
           return (

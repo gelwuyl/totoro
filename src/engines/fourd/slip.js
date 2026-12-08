@@ -283,7 +283,7 @@ export function slipCombinedPayouts({ number, legs }) {
     return {
       type: leg.type,
       costPerDraw: legCostPerDraw(leg, n),
-      perms: permCount(n),
+      perms: leg.type === 'system' || leg.type === 'ibet' ? permCount(n) : leg.type === 'roll' ? 10 : 1,
       hasBig: big > 0,
       hasSmall: small > 0,
       rows,

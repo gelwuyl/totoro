@@ -699,12 +699,13 @@ check('slipCombinedPayouts: maxCombined = 1st-prize total (once, not ×perms/×1
 check('slipCombinedPayouts: never multiplies a System Big $1 by its 24 perms (1st prize = 2000)',
   slipCombinedPayouts({ number: '1234', legs: [{ type: 'system', big: 1, small: 0 }] }).tiers[0].big === 2000,
   JSON.stringify(slipCombinedPayouts({ number: '1234', legs: [{ type: 'system', big: 1, small: 0 }] }).tiers[0]));
-check('slipCombinedPayouts: byLeg carries cost, perm count and pool presence flags',
+check('slipCombinedPayouts: byLeg carries cost, covered count and pool presence flags',
   cpMix.byLeg.length === 2
   && cpMix.byLeg[0].type === 'ordinary' && cpMix.byLeg[0].costPerDraw === 1
-  && cpMix.byLeg[0].perms === 24 && cpMix.byLeg[0].hasBig === true && cpMix.byLeg[0].hasSmall === false
-  && cpMix.byLeg[1].type === 'ibet' && cpMix.byLeg[1].hasBig === false && cpMix.byLeg[1].hasSmall === true,
-  JSON.stringify(cpMix.byLeg.map(l => [l.type, l.costPerDraw, l.hasBig, l.hasSmall])));
+  && cpMix.byLeg[0].perms === 1 && cpMix.byLeg[0].hasBig === true && cpMix.byLeg[0].hasSmall === false
+  && cpMix.byLeg[1].type === 'ibet' && cpMix.byLeg[1].perms === 24 && cpMix.byLeg[1].hasBig === false && cpMix.byLeg[1].hasSmall === true
+  && slipCombinedPayouts({ number: '1234', legs: [{ type: 'roll', big: 1, small: 0 }] }).byLeg[0].perms === 10,
+  JSON.stringify(cpMix.byLeg.map(l => [l.type, l.costPerDraw, l.perms, l.hasBig, l.hasSmall])));
 check('slipCombinedPayouts: null $0 pool cells and absent Small starter/consolation stay null',
   cpMix.byLeg[0].rows.every(r => r.small === null)
   && cpMix.byLeg[0].rows[3].big === 250 && cpMix.byLeg[1].rows[3].big === null
