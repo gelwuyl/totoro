@@ -24,10 +24,10 @@ import InsightsExplorer, { BetTradeoffTable } from './InsightsExplorer.jsx';
 // Small 58.0¢), draws are independent, nothing here predicts the next draw.
 
 const TABS = [
-  { id: 'planner', label: '🎯 Bet & Planner' },
-  { id: 'insights', label: '💠 Insights & Fairness' },
-  { id: 'records', label: '📜 Records' },
-  { id: 'data', label: '📂 Data & Sync' },
+  { id: 'planner', label: '🎯 Bet & Planner', shortLabel: 'Bet & Plan' },
+  { id: 'insights', label: '💠 Insights & Fairness', shortLabel: 'Insights' },
+  { id: 'records', label: '📜 Records', shortLabel: 'Records' },
+  { id: 'data', label: '📂 Data & Sync', shortLabel: 'Data' },
 ];
 
 const BET_TYPE_LABELS = {
@@ -44,9 +44,9 @@ const money = (n) => '$' + (Number.isInteger(n) ? String(n) : n.toFixed(2));
 function Stat({ label, value, sub, accent = 'text-white' }) {
   return (
     <div className="bg-slate-950/60 border border-slate-800 rounded-lg p-3">
-      <div className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">{label}</div>
+      <div className="text-[12px] uppercase tracking-wider text-slate-400 font-semibold">{label}</div>
       <div className={`text-lg font-bold ${accent} mt-0.5 font-mono`}>{value}</div>
-      {sub && <div className="text-[10px] text-slate-500 mt-0.5">{sub}</div>}
+      {sub && <div className="text-[12px] text-slate-400 mt-0.5">{sub}</div>}
     </div>
   );
 }
@@ -55,13 +55,13 @@ function Stat({ label, value, sub, accent = 'text-white' }) {
 
 function DrawCard({ draw }) {
   return (
-    <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-lg">
+    <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 sm:p-4 shadow-lg">
       <div className="flex items-center gap-2 flex-wrap">
         <span className="text-sm font-bold text-white">Draw {draw.drawNo}</span>
         <span className="text-xs text-slate-500">{draw.date}</span>
         {(draw.isSweepDay ?? isSweepDay(draw.date)) && (
           <span
-            className="text-[10px] bg-amber-500/15 text-amber-300 border border-amber-500/40 px-2 py-0.5 rounded-full font-semibold"
+            className="text-[12px] bg-amber-500/15 text-amber-300 border border-amber-500/40 px-2 py-0.5 rounded-full font-semibold"
             title="Singapore Sweep day: these results are the last 4 digits of Sweep prizes, not machine draws — excluded from fairness statistics."
           >
             Sweep day
@@ -81,13 +81,13 @@ function DrawCard({ draw }) {
           Starter &amp; Consolation
         </summary>
         <div className="mt-2">
-          <div className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">Starter</div>
+          <div className="text-[12px] uppercase tracking-wider text-slate-400 font-semibold">Starter</div>
           <div className="flex flex-wrap gap-1.5 mt-1">
             {draw.starter.map((n, i) => (
               <span key={`${n}-${i}`} className="font-mono text-xs bg-slate-800 text-slate-300 border border-slate-700 rounded px-1.5 py-0.5">{n}</span>
             ))}
           </div>
-          <div className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold mt-2">Consolation</div>
+          <div className="text-[12px] uppercase tracking-wider text-slate-400 font-semibold mt-2">Consolation</div>
           <div className="flex flex-wrap gap-1.5 mt-1">
             {draw.consolation.map((n, i) => (
               <span key={`${n}-${i}`} className="font-mono text-xs bg-slate-800/60 text-slate-400 border border-slate-700/70 rounded px-1.5 py-0.5">{n}</span>
@@ -174,7 +174,7 @@ function StakeInput({ type, pool, value, onChange }) {
   const shown = activeDraft !== null ? activeDraft : String(value);
   return (
     <label className={`block border border-slate-800 border-l-[3px] ${accent} rounded-lg px-1.5 sm:px-2 py-1 sm:py-1.5 bg-slate-950 min-w-0 transition focus-within:border-emerald-500 focus-within:ring-2 focus-within:ring-emerald-500/70`}>
-      <span className={`block text-[10px] font-extrabold tracking-wider uppercase ${labelCls}`}>{cap} $</span>
+      <span className={`block text-[12px] font-extrabold tracking-wider uppercase ${labelCls}`}>{cap} $</span>
       <input
         type="number"
         min="0"
@@ -449,33 +449,35 @@ function PlannerTab({
     ? `1-in-${Math.round(NUMBER_SPACE / summary.distinctNumbers).toLocaleString('en-SG')}`
     : '—';
 
-  return (
-    <div className="max-w-[30rem] mx-auto space-y-5 animate-in fade-in duration-300">
+  const rtpPct = summary.costPerDraw > 0 && summary.rtp !== null
+    ? Math.min(100, Math.max(0, summary.rtp * 100))
+    : null;
+  const edgePct = rtpPct !== null ? Math.max(0, 100 - rtpPct) : null;
+  const bigPct = summary.costPerDraw > 0 ? Math.min(100, Math.max(0, (summary.bigSpend / summary.costPerDraw) * 100)) : 0;
+  const smallPct = summary.costPerDraw > 0 ? Math.max(0, 100 - bigPct) : 0;
+  const dockCostLabel = summary.cost === 0
+    ? '$0'
+    : money(summary.cost) + (days > 1 ? ` (${days}d)` : '');
 
-      {/* header */}
-      <div>
-        <span className="inline-block bg-amber-500/10 text-amber-300 border border-amber-700/60 text-[10px] font-extrabold tracking-[0.1em] uppercase px-2.5 py-1 rounded-full">
-          Bet &amp; Planner · v2.1
-        </span>
-        <h1 className="text-2xl font-extrabold text-white mt-2">One number · every bet on it</h1>
-        <p className="text-slate-400 text-sm leading-relaxed mt-1">
-          Select any mix of bet types on the same 4 digits — each with its own{' '}
-          <b className="text-sky-300">Big</b> and <b className="text-pink-300">Small</b> amount. Everything below is
-          computed from the <b>combined slip</b>, and the budget mirrors your bets live.
-        </p>
-      </div>
+  return (
+    <div className="max-w-[30rem] mx-auto space-y-3 sm:space-y-5 animate-in fade-in duration-300">
+
+      {/* concise subtitle */}
+      <p className="text-xs text-slate-300 leading-snug px-0.5">
+        One number, any mix of bets — combined slip math &amp; live rebalance.
+      </p>
 
       {/* THE NUMBER */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-xl">
+      <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-4 shadow-xl">
         <h2 className="text-base font-bold text-white">Your number</h2>
         <DigitInputs digits={digits} setDigits={setDigits} />
         {missingDigits > 0 && (
-          <p className="text-[11px] text-amber-300/90 mt-2">
+          <p className="text-[12px] text-amber-300/90 mt-2">
             Pricing <span className="font-mono font-bold">{n}</span> — add {missingDigits} more digit{missingDigits === 1 ? '' : 's'}
           </p>
         )}
         <div className="flex items-center gap-1.5 flex-wrap mt-3">
-          <span className="text-[10px] text-slate-500 font-bold tracking-wider uppercase">Enter for</span>
+          <span className="text-[12px] text-slate-400 font-bold tracking-wider uppercase">Enter for</span>
           {[1, 3, 5].map(d => (
             <Chip key={d} on={days === d} onClick={() => setDays(d)}>{d} draw{d > 1 ? 's' : ''}</Chip>
           ))}
@@ -489,15 +491,15 @@ function PlannerTab({
         insightsWindow={insightsWindow}
       />
 
-      {/* BET TYPES (2x2 multi-select grid) */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-xl">
+      {/* BET TYPES (2x2 multi-select grid + inline Quick rebalance) */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-4 shadow-xl">
         <h2 className="text-base font-bold text-white">Bet Types</h2>
         <p className="text-slate-400 text-xs leading-relaxed mt-0.5">
           Select any mix — every selected type gets its own <b className="text-sky-300">Big</b> and{' '}
           <b className="text-pink-300">Small</b> amount below. Costs add up; the chances combine without double-counting.
         </p>
 
-        <div className="grid grid-cols-2 gap-2.5 mt-3">
+        <div className="grid grid-cols-2 gap-2 sm:gap-2.5 mt-3">
           {LEG_TYPES.map(type => {
             const isSelected = betGrid[type]?.selected === true;
             return (
@@ -509,7 +511,7 @@ function PlannerTab({
                 <span className="block text-sm font-extrabold">{BET_TYPE_LABELS[type]}</span>
                 {legNotOffered({ type }, n) && (
                   <span title={`Rule 2.5 — ${n} has one arrangement, so this bet type isn't sold on it`}
-                    className="mt-1.5 inline-block text-[10px] font-bold uppercase tracking-wider text-amber-300 bg-amber-500/10 border border-amber-700/50 rounded-full px-1.5 py-0.5">
+                    className="mt-1.5 inline-block text-[12px] font-bold uppercase tracking-wider text-amber-300 bg-amber-500/10 border border-amber-700/50 rounded-full px-2 py-0.5">
                     not offered
                   </span>
                 )}
@@ -553,7 +555,7 @@ function PlannerTab({
                         onChange={(raw) => setStake(type, 'small', raw)} />
                     </div>
                   </div>
-                  <p className={`text-[11px] leading-snug mt-1.5 ${notOffered ? 'text-amber-300' : empty ? 'text-slate-400' : 'text-slate-300'}`}>
+                  <p className={`text-[12px] leading-snug mt-1.5 ${notOffered ? 'text-amber-300' : empty ? 'text-slate-400' : 'text-slate-300'}`}>
                     {note}
                   </p>
                 </div>
@@ -561,48 +563,111 @@ function PlannerTab({
             })}
           </div>
         )}
+
+        {/* Inline Quick rebalance (replaces stranded bottom Budget check card) */}
+        <div className="border-t border-slate-800 pt-3 mt-3 space-y-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-xs font-bold text-white">Quick rebalance</span>
+            <span className="text-[12px] text-slate-300 tabular-nums">
+              Mirrors <b className="text-emerald-300">{money(summary.costPerDraw)}/draw</b>
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {STYLE_CHIPS.map(c => (
+              <Chip key={c.id} onClick={() => rebalance(c.id)}>{c.label}</Chip>
+            ))}
+          </div>
+          {activeOffer != null ? (
+            <div className="space-y-2 pt-1">
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Your {money(activeOffer.amt)} covers the most prize places as iBet — it sweeps every arrangement of {n} in one bet. Select it below, or keep your current bets.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!addIbetOffer || addIbetOffer.number !== n || addIbetOffer.gridKey !== gridKey) return;
+                  setBetGrid(g => applyAddIbet(g, n, activeOffer.amt));
+                  setAddIbetOffer(null);
+                  setBudgetNote(`iBet selected at ${money(activeOffer.amt)} — other bets zeroed (still selected), total spend unchanged.`);
+                }}
+                className="text-xs font-bold text-emerald-300 border border-dashed border-emerald-800 bg-slate-950/60 hover:bg-emerald-900/30 px-3 py-1.5 rounded-full transition">
+                Select iBet at ${activeOffer.amt}
+              </button>
+            </div>
+          ) : (
+            budgetNote && <p className="text-xs text-slate-300 leading-relaxed">{budgetNote}</p>
+          )}
+        </div>
       </div>
 
-      {/* COMBINED SUMMARY (merged: price + up-to + next draw + honest line) */}
-      <div className="bg-gradient-to-br from-emerald-950 to-slate-900 border border-emerald-800 rounded-2xl p-4 shadow-xl">
-        <div className="flex justify-between items-baseline gap-2">
-          <span className="text-[11px] font-extrabold tracking-wider uppercase text-emerald-300">This slip</span>
-          <span className="text-2xl font-extrabold text-emerald-300 text-right">{costLabel}</span>
+      {/* COMBINED SUMMARY (merged: price + up-to + next draw + split bars + honest line) */}
+      <div id="slip-summary" className="bg-gradient-to-br from-emerald-950 to-slate-900 border border-emerald-800 rounded-xl sm:rounded-2xl p-3 sm:p-4 shadow-xl scroll-mt-4">
+        <div className="flex justify-between items-baseline gap-2 flex-wrap">
+          <span className="text-[12px] font-extrabold tracking-wider uppercase text-emerald-300">This slip</span>
+          <span className="text-2xl font-extrabold text-emerald-300 text-right font-mono tabular-nums break-all">{costLabel}</span>
         </div>
-        <div className="flex justify-between items-baseline gap-2 mt-1">
-          <span className="text-[11px] text-slate-400">
+        <div className="flex justify-between items-baseline gap-2 mt-1 flex-wrap">
+          <span className="text-[12px] text-slate-300">
             next draw · <b className="text-emerald-300">{next ? next.label : '—'}</b>
             {next?.sweep && <span className="text-amber-300 font-semibold"> · sweep day</span>}
           </span>
-          <span className="text-base font-extrabold text-emerald-200 text-right">{upToLabel}</span>
+          <span className="text-sm sm:text-base font-extrabold text-emerald-200 text-right font-mono tabular-nums break-all">
+            {summary.costPerDraw === 0 ? '—' : `${upToLabel} (1st prize)`}
+          </span>
         </div>
         <div className="grid grid-cols-2 gap-2 mt-3">
           <div className="bg-slate-950/50 border border-emerald-800/30 rounded-xl px-3 py-2">
-            <div className="text-base font-extrabold text-slate-100">{anyPct}</div>
-            <div className="text-[10px] font-bold tracking-wider uppercase text-slate-500 mt-0.5">any-prize chance</div>
-            <div className="text-[10px] text-slate-600">
+            <div className="text-base font-extrabold text-slate-100 font-mono tabular-nums">{anyPct}</div>
+            <div className="text-[12px] font-bold tracking-wider uppercase text-slate-400 mt-0.5">any-prize chance</div>
+            <div className="text-[12px] text-slate-400">
               covers {summary.distinctNumbers} number{summary.distinctNumbers === 1 ? '' : 's'} · per draw
             </div>
           </div>
           <div className="bg-slate-950/50 border border-emerald-800/30 rounded-xl px-3 py-2">
-            <div className="text-base font-extrabold text-slate-100">{firstChance}</div>
-            <div className="text-[10px] font-bold tracking-wider uppercase text-slate-500 mt-0.5">1st-prize chance</div>
-            <div className="text-[10px] text-slate-600">same every draw</div>
+            <div className="text-base font-extrabold text-slate-100 font-mono tabular-nums">{firstChance}</div>
+            <div className="text-[12px] font-bold tracking-wider uppercase text-slate-400 mt-0.5">1st-prize chance</div>
+            <div className="text-[12px] text-slate-400">same every draw</div>
           </div>
         </div>
-        <div className="mt-3 border-t border-emerald-800/30 pt-3 text-xs leading-relaxed text-slate-400">
+
+        {summary.costPerDraw > 0 && rtpPct !== null && (
+          <div className="mt-3 space-y-2.5 border-t border-emerald-800/30 pt-3">
+            <div className="space-y-1">
+              <div className="flex justify-between items-center gap-2 text-[12px] tabular-nums">
+                <span className="text-emerald-300 font-semibold">Expected return {rtpPct.toFixed(1)}%</span>
+                <span className="text-slate-400 font-semibold">House edge {edgePct.toFixed(1)}%</span>
+              </div>
+              <div className="h-2 rounded-full overflow-hidden bg-slate-800 flex" aria-hidden="true">
+                <div className="bg-emerald-500 h-full" style={{ width: `${rtpPct}%` }} />
+                <div className="bg-slate-600 h-full" style={{ width: `${edgePct}%` }} />
+              </div>
+            </div>
+            <div className="space-y-1">
+              <div className="flex justify-between items-center gap-2 text-[12px] tabular-nums flex-wrap">
+                <span className="text-sky-300 font-semibold">Big {money(summary.bigSpend)}</span>
+                <span className="text-pink-300 font-semibold">Small {money(summary.smallSpend)}</span>
+              </div>
+              <div className="h-2 rounded-full overflow-hidden bg-slate-800 flex" aria-hidden="true">
+                <div className="bg-sky-400 h-full" style={{ width: `${bigPct}%` }} />
+                <div className="bg-pink-400 h-full" style={{ width: `${smallPct}%` }} />
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="mt-3 border-t border-emerald-800/30 pt-3 text-xs leading-relaxed text-slate-300">
           {summary.costPerDraw === 0 || summary.rtp === null
-            ? <>Fixed odds: <b className="text-slate-200">Big returns 65.9¢ per $1 · Small 58.0¢</b> — on average, whatever you bet.</>
-            : <>Honest price: every $1 here returns about <b className="text-slate-200">{(summary.rtp * 100).toFixed(1)}¢</b> on
-              average (Big 65.9¢ / Small 58.0¢). Expected loss ≈ <b className="text-slate-200">{money(summary.expectedLoss)}</b> on
-              this slip — <b className="text-slate-200">no bet changes it</b>.</>}
+            ? <>Fixed odds: <b className="text-slate-100">Big returns 65.9¢ per $1 · Small 58.0¢</b> — on average, whatever you bet.</>
+            : <>Honest price: every $1 here returns about <b className="text-slate-100">{(summary.rtp * 100).toFixed(1)}¢</b> on
+              average (Big 65.9¢ / Small 58.0¢). Expected loss ≈ <b className="text-slate-100">{money(summary.expectedLoss)}</b> on
+              this slip — <b className="text-slate-100">no bet changes it</b>.</>}
         </div>
       </div>
 
       {/* WHAT EACH BET PAYS */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-xl">
+      <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-4 shadow-xl">
         <h2 className="text-base font-bold text-white">
-          What each bet pays <span className="text-slate-500 font-semibold text-xs">— per draw, if the number places</span>
+          What each bet pays <span className="text-slate-400 font-semibold text-xs">— per draw, if the number places</span>
         </h2>
         {activeLegs.length === 0 ? (
           <p className="text-xs text-slate-400 mt-3">No active bets — select a bet type and enter an amount above.</p>
@@ -618,20 +683,20 @@ function PlannerTab({
                 <div key={leg.type} className="mt-4 first:mt-2">
                   <h3 className="text-sm font-bold text-slate-200">
                     {BET_TYPE_LABELS[leg.type]}{' '}
-                    <span className="text-slate-500 font-semibold">· {money(cost)} per draw{suffix}</span>
+                    <span className="text-slate-400 font-semibold">· {money(cost)} per draw{suffix}</span>
                   </h3>
                   <table className="w-full text-xs mt-1.5">
                     <thead>
                       <tr className="border-b border-slate-800 text-slate-400">
-                        <th className="text-left py-1.5 font-extrabold tracking-wider uppercase text-[10px]">Prize</th>
-                        <th className="text-right py-1.5 font-extrabold tracking-wider uppercase text-[10px] text-sky-300">Big win</th>
-                        <th className="text-right py-1.5 font-extrabold tracking-wider uppercase text-[10px] text-pink-300">Small win</th>
+                        <th className="text-left py-1.5 font-extrabold tracking-wider uppercase text-[12px]">Prize</th>
+                        <th className="text-right py-1.5 font-extrabold tracking-wider uppercase text-[12px] text-sky-300">Big win</th>
+                        <th className="text-right py-1.5 font-extrabold tracking-wider uppercase text-[12px] text-pink-300">Small win</th>
                       </tr>
                     </thead>
                     <tbody>
                       {rows.map(r => (
                         <tr key={r.label} className="border-b border-slate-800/50 last:border-0">
-                          <td className="py-1.5 text-slate-400 text-[11px] font-semibold">{r.label}</td>
+                          <td className="py-1.5 text-slate-300 text-[12px] font-semibold">{r.label}</td>
                           <td className={`py-1.5 text-right font-mono font-bold ${leg.big > 0 && r.big != null ? 'text-sky-300' : 'text-slate-700'}`}>
                             {leg.big > 0 && r.big != null ? money(r.big * leg.big) : '—'}
                           </td>
@@ -643,7 +708,7 @@ function PlannerTab({
                     </tbody>
                   </table>
                   {leg.type === 'system' && (
-                    <p className="text-[11px] text-slate-500 leading-relaxed mt-1">
+                    <p className="text-[12px] text-slate-400 leading-relaxed mt-1">
                       Shown per arrangement-placing-1st: any one arrangement taking a tier pays the amount above.
                     </p>
                   )}
@@ -655,14 +720,14 @@ function PlannerTab({
       </div>
 
       {/* REPLAY */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-xl">
+      <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-4 shadow-xl">
         <h2 className="text-base font-bold text-white">How this slip has done</h2>
-        <p className="text-slate-500 text-xs leading-relaxed mt-0.5">
+        <p className="text-slate-400 text-xs leading-relaxed mt-0.5">
           All bets combined, replayed automatically against our archive{days > 1 ? ' — per-draw stakes' : ''}.
         </p>
         <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 mt-3">
           <div className="flex justify-between items-baseline gap-2">
-            <span className="text-[11px] font-extrabold tracking-wider uppercase text-slate-500">
+            <span className="text-[12px] font-extrabold tracking-wider uppercase text-slate-400">
               {replayResult.drawsPlayed} archived draws
             </span>
             <span className={`text-lg font-extrabold ${!hasActive ? 'text-slate-700' : replayResult.net < 0 ? 'text-rose-400' : 'text-emerald-300'}`}>
@@ -681,61 +746,51 @@ function PlannerTab({
           replayResult.perDraw.length ? (
             <div className="flex flex-wrap gap-1.5 mt-3">
               {replayResult.perDraw.slice(0, 12).map(h => (
-                <span key={h.drawNo} className="text-[11px] font-bold border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 px-2.5 py-1 rounded-full">
+                <span key={h.drawNo} className="text-[12px] font-bold border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 px-2.5 py-1 rounded-full">
                   #{h.drawNo} · {money(h.won)}
                 </span>
               ))}
               {replayResult.perDraw.length > 12 && (
-                <span className="text-[11px] text-slate-500 self-center">+{replayResult.perDraw.length - 12} more winning draws</span>
+                <span className="text-[12px] text-slate-400 self-center">+{replayResult.perDraw.length - 12} more winning draws</span>
               )}
             </div>
           ) : (
-            <p className="text-xs text-slate-500 mt-3">
+            <p className="text-xs text-slate-400 mt-3">
               No wins in the archive — typical: most slips don't hit. The archive grows to ~470 draws automatically.
             </p>
           )
         )}
-        <p className="text-[11px] text-slate-500 leading-relaxed mt-3">{replayResult.honestLine}</p>
+        <p className="text-[12px] text-slate-400 leading-relaxed mt-3">{replayResult.honestLine}</p>
       </div>
 
-      {/* BUDGET CHECK */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-xl">
-        <h2 className="text-base font-bold text-white">Budget check</h2>
-        <p className="text-slate-500 text-xs leading-relaxed mt-0.5">
-          Mirrors your bets automatically — currently{' '}
-          <b className="text-emerald-300">{money(summary.costPerDraw)} per draw</b>. Pick a style to rebalance
-          the same money across your bets (bet types are never changed for you).
-        </p>
-        <div className="flex flex-wrap gap-1.5 mt-3">
-          {STYLE_CHIPS.map(c => (
-            <Chip key={c.id} onClick={() => rebalance(c.id)}>{c.label}</Chip>
-          ))}
+      {/* Mobile-only Sticky Slip Dock */}
+      <div
+        role="region"
+        aria-label="Live slip summary dock"
+        className="fixed bottom-0 inset-x-0 z-40 sm:hidden bg-slate-950/95 backdrop-blur-md border-t border-emerald-700/60 px-3 py-2 shadow-2xl"
+      >
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-baseline gap-2 flex-wrap tabular-nums">
+              <span className="text-base font-extrabold text-emerald-300 font-mono truncate max-w-full">{dockCostLabel}</span>
+              <span className="text-[12px] font-bold text-emerald-200 font-mono truncate max-w-full">
+                {summary.costPerDraw === 0 ? 'No active bet' : `up to ${money(summary.upTo)}`}
+              </span>
+            </div>
+            <div className="text-[12px] text-slate-300 tabular-nums truncate">
+              {summary.costPerDraw === 0 || summary.rtp === null
+                ? 'Big 65.9¢ · Small 58.0¢ per $1'
+                : `${anyPct} any-prize · ${(summary.rtp * 100).toFixed(1)}¢/$1`}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => document.getElementById('slip-summary')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+            className="shrink-0 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[12px] font-bold shadow transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+          >
+            Slip details ↑
+          </button>
         </div>
-        {activeOffer != null ? (
-          <>
-            <p className="text-xs text-slate-400 leading-relaxed mt-3">
-              Your {money(activeOffer.amt)} covers the most prize places as iBet — it sweeps every arrangement of {n} in one bet. Select it below, or keep your current bets.
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                if (!addIbetOffer || addIbetOffer.number !== n || addIbetOffer.gridKey !== gridKey) return;
-                setBetGrid(g => applyAddIbet(g, n, activeOffer.amt));
-                setAddIbetOffer(null);
-                setBudgetNote(`iBet selected at ${money(activeOffer.amt)} — other bets zeroed (still selected), total spend unchanged.`);
-              }}
-              className="mt-3 text-xs font-bold text-emerald-300 border border-dashed border-emerald-800 bg-slate-950/60 hover:bg-emerald-900/30 px-3 py-1.5 rounded-full transition">
-              Select iBet at ${activeOffer.amt}
-            </button>
-          </>
-        ) : (
-          budgetNote && <p className="text-xs text-slate-400 leading-relaxed mt-3">{budgetNote}</p>
-        )}
-      </div>
-
-      {/* post-v1 placeholder */}
-      <div className="border border-dashed border-slate-800 rounded-xl px-3 py-3 text-center text-xs text-slate-600">
-        ＋ add another number — each number gets its own bets &amp; results (v2)
       </div>
 
     </div>
@@ -837,7 +892,7 @@ function DataTab({
   };
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-300">
+    <div className="space-y-3 sm:space-y-6 animate-in fade-in duration-300">
 
       {message && (
         <div className={`p-3 rounded-lg text-xs border ${message.kind === 'err'
@@ -847,7 +902,7 @@ function DataTab({
         </div>
       )}
 
-      <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl">
+      <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl">
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div>
             <h2 className="text-xl font-bold text-white">Database status</h2>
@@ -887,7 +942,7 @@ function DataTab({
         </div>
       </div>
 
-      <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl space-y-5">
+      <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl space-y-4 sm:space-y-5">
         <div>
           <h3 className="text-lg font-bold text-white">Import 4D data</h3>
           <p className="text-xs text-slate-400 mt-1">
@@ -920,28 +975,28 @@ function DataTab({
         </div>
       </div>
 
-      <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl space-y-5">
+      <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl space-y-4 sm:space-y-5">
         <div>
           <h3 className="text-lg font-bold text-white">Auto-refresh pipeline</h3>
           <p className="text-xs text-slate-400 mt-1">How this archive grows without anyone touching it.</p>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div className="bg-slate-950/50 border border-slate-800/80 p-5 rounded-xl flex flex-col items-start justify-between gap-4 h-full">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
+          <div className="bg-slate-950/50 border border-slate-800/80 p-3.5 sm:p-5 rounded-xl flex flex-col items-start justify-between gap-4 h-full">
             <div>
               <h4 className="text-sm font-bold text-slate-200 flex items-center gap-2">🗓️ Scheduled fetch (CI)</h4>
-              <p className="text-xs text-slate-500 mt-2 leading-relaxed">
+              <p className="text-xs text-slate-400 mt-2 leading-relaxed">
                 GitHub Actions runs <code className="bg-slate-800 px-1 rounded text-emerald-300">parse_4d.py</code> on
                 Wed/Sat/Sun evenings (Singapore time) after each draw, appending only new draws — old records are never
                 rewritten. Sweep-day detection is built into the schema, and the Edge Tester battery re-runs on the
                 grown archive automatically.
               </p>
             </div>
-            <div className="text-[11px] text-slate-500 leading-relaxed">
+            <div className="text-[12px] text-slate-400 leading-relaxed">
               Draws live at one URL each on the official site; the browser cannot fetch them directly (CORS), so the
               pipeline runs server-side and commits the refreshed CSV/JSON.
             </div>
           </div>
-          <div className="bg-slate-950/50 border border-slate-800/80 p-5 rounded-xl flex flex-col items-start justify-between gap-4 h-full">
+          <div className="bg-slate-950/50 border border-slate-800/80 p-3.5 sm:p-5 rounded-xl flex flex-col items-start justify-between gap-4 h-full">
             <div>
               <h4 className="text-sm font-bold text-slate-200 flex items-center gap-2">💾 Export dataset</h4>
               <p className="text-xs text-slate-500 mt-2 leading-relaxed">
@@ -1136,36 +1191,48 @@ export default function FourDAnalyzer() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className={`space-y-3 sm:space-y-6 ${activeTab === 'planner' ? 'pb-24 sm:pb-0' : ''}`}>
 
       {/* Section header */}
-      <header className="bg-slate-900/90 border border-slate-800 rounded-2xl p-6 shadow-2xl">
-        <div className="flex items-center gap-3 flex-wrap">
-          <h1 className="text-2xl md:text-3xl font-extrabold bg-clip-text text-transparent bg-gradient-to-r from-emerald-400 to-teal-300">
+      <header className="bg-slate-900/90 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-2xl">
+        <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
+          <h1 className="text-xl sm:text-2xl md:text-3xl font-extrabold bg-clip-text text-transparent bg-gradient-to-r from-emerald-400 to-teal-300">
             Singapore Pools 4D Analyzer
           </h1>
           <span className="bg-slate-800 text-slate-300 border border-slate-700 text-xs px-2.5 py-1 rounded-full font-semibold">
             {activeDraws.length} draws{sweepCount ? ` · ${sweepCount} sweep` : ''} · {sourceLabel.toLowerCase()}
           </span>
         </div>
-        <p className="mt-2 text-slate-400 text-sm max-w-3xl leading-relaxed">
+        <p className="mt-1.5 text-slate-400 text-xs sm:hidden">
+          Fixed odds (Big 65.9¢ / Small 58.0¢) — true slip math, no predictions.
+        </p>
+        <p className="hidden sm:block mt-2 text-slate-400 text-sm max-w-3xl leading-relaxed">
           Exact bet math for every 4D bet type, fair-statistic insights, and a rigorously tested
           edge lab. Odds are fixed per $1 (Big 65.9¢ / Small 58.0¢ expected) and no draw
           remembers the last one. Nothing here predicts outcomes; the tools show you the true price of a bet.
         </p>
       </header>
 
-      {/* Tab navigation: dropdown on mobile, tab row on >=sm (TOTO pattern) */}
-      <div className="flex sm:hidden items-center gap-2 pb-0 w-full overflow-hidden">
-        <select
-          value={activeTab}
-          onChange={(e) => setActiveTab(e.target.value)}
-          aria-label="4D section"
-          className="flex-1 min-w-0 w-full max-w-full text-center appearance-none bg-slate-900/80 border border-slate-700 rounded-xl px-4 py-3 text-base font-semibold text-slate-100 focus:outline-none focus:border-emerald-500"
-        >
-          {TABS.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
-        </select>
-        <span className="pointer-events-none -ml-8 text-slate-400 text-lg">▾</span>
+      {/* Tab navigation: 1-tap pills on mobile, tab row on >=sm */}
+      <div className="grid grid-cols-4 gap-1 sm:hidden bg-slate-900/80 border border-slate-700 rounded-xl p-1" role="tablist" aria-label="4D section">
+        {TABS.map(t => {
+          const active = activeTab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              aria-pressed={active}
+              onClick={() => setActiveTab(t.id)}
+              className={`py-2 px-1 rounded-lg text-[12px] font-bold text-center transition ${
+                active
+                  ? 'bg-emerald-600/25 text-emerald-300 border border-emerald-500/50 shadow'
+                  : 'text-slate-300 hover:text-white border border-transparent'
+              }`}
+            >
+              {t.shortLabel}
+            </button>
+          );
+        })}
       </div>
       <div className="hidden sm:flex border-b border-slate-800 gap-2 overflow-x-auto pb-1">
         {TABS.map(t => (
@@ -1208,8 +1275,8 @@ export default function FourDAnalyzer() {
         />
       )}
       {activeTab === 'records' && (
-        <div className="space-y-4 animate-in fade-in duration-300">
-          <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4 text-xs text-slate-400">
+        <div className="space-y-3 sm:space-y-4 animate-in fade-in duration-300">
+          <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-3 sm:p-4 text-xs text-slate-400">
             Showing all {activeDraws.length} loaded draws (newest first){importCount > 0 ? `, including ${importCount} local import override${importCount === 1 ? '' : 's'}` : ''}. Amber badges mark
             Singapore Sweep days, whose results are Sweep-prize endings rather than machine draws; the
             official public archive (rolling 3 years, no gaps) is fetched automatically on open from the

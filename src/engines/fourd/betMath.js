@@ -170,10 +170,25 @@ export function pAnyPrize(distinctCount, pool = 'big') {
 }
 
 // ln( C(N-k, w) / C(N, w) ) = sum_{i=0}^{w-1} ln((N-k-i)/(N-i))
-function logChooseMiss(k, w) {
+function logChooseMiss(k, w, total = NUMBER_SPACE) {
   let logP = 0;
-  for (let i = 0; i < w; i++) logP += Math.log((NUMBER_SPACE - k - i) / (NUMBER_SPACE - i));
+  for (let i = 0; i < w; i++) logP += Math.log((total - k - i) / (total - i));
   return logP;
+}
+
+// Exact P(any prize) over one draw when Big entries cover `bigCount` distinct
+// numbers (eligible for all 23 slots) and the union of all entries covers
+// `unionCount` distinct numbers, with U = B ∪ S. The 23 winners are distinct:
+// miss all = C(10000-|U|,3)/C(10000,3) [top-3 slots miss every entry's
+// numbers] × C(9997-|B|,20)/C(9997,20) [remaining 20 slots miss the Big-covered
+// numbers, which alone can pay starter/consolation].
+export function pAnyPrizeMixed(bigCount, unionCount) {
+  const b = Math.floor(Number(bigCount));
+  const u = Math.floor(Number(unionCount));
+  if (u <= 0) return 0;
+  if (b <= 0) return pAnyPrize(u, 'small');
+  if (b >= u) return pAnyPrize(b, 'big');
+  return 1 - Math.exp(logChooseMiss(u, 3, NUMBER_SPACE) + logChooseMiss(b, NUMBERS_PER_DRAW - 3, NUMBER_SPACE - 3));
 }
 
 // ---------- expected value & variance (per $1, per draw) ----------
@@ -240,22 +255,31 @@ export function coveredNumbers(entry) {
 }
 
 // Aggregate stats for a list of entries: [{ betType, number, stake, pool }].
-// P(any prize) uses the distinct-number union; EV/variance add per entry
-// (entries are independent across positions within a draw).
+// P(any prize) uses distinct coverage; identical entries share the same
+// outcome, so their stakes must be combined before computing variance.
 export function portfolioStats(entries) {
   let ev = 0;
   let varianceSum = 0;
   let cost = 0;
-  const numbers = new Set();
+  const bigNumbers = new Set();
+  const unionNumbers = new Set();
+  const aggregated = new Map();
   for (const e of entries) {
+    if (!e || !['ordinary', 'system', 'ibet', 'roll'].includes(e.betType)
+      || !['big', 'small'].includes(e.pool) || !/^\d{1,4}$/.test(String(e.number))) continue;
     const stake = Number(e.stake);
+    if (!Number.isFinite(stake) || stake <= 0) continue;
+    const number = String(e.number).padStart(4, '0');
+    if ((e.betType === 'ibet' || e.betType === 'system') && ibetGroup(number) === null) continue;
+    const position = e.position ?? 0;
+    if (e.betType === 'roll' && (!Number.isInteger(position) || position < 0 || position > 3)) continue;
+    const key = JSON.stringify([number, e.betType, e.pool, position]);
+    const previous = aggregated.get(key);
+    aggregated.set(key, { ...e, number, position, stake: stake + (previous?.stake || 0) });
+  }
+  for (const e of aggregated.values()) {
+    const stake = e.stake;
     const group = e.betType === 'ibet' ? ibetGroup(e.number) : null;
-    // Clause 2.5: iBet and System are not offered on one-permutation numbers
-    // (0000–9999). slipCost returns null for such entries — they cannot be
-    // placed, so they contribute zero cost, zero EV and no coverage (never
-    // default the group to 24, which would grant a free bet).
-    if ((e.betType === 'ibet' || e.betType === 'system')
-      && ibetGroup(e.number) === null) continue;
     // How many $1 units of the reference table this entry contributes:
     // ordinary = 1, system = one per permutation, ibet = its group EV already
     // includes the permutations, roll = 10 Ordinary entries.
@@ -267,13 +291,16 @@ export function portfolioStats(entries) {
     varianceSum += variance(e.betType === 'ibet' ? 'ibet' : 'ordinary', e.pool, group)
       * stake * stake * units;
     cost += slipCost(e) ?? 0;
-    coveredNumbers(e).forEach(n => numbers.add(n));
+    coveredNumbers(e).forEach(n => {
+      unionNumbers.add(n);
+      if (e.pool === 'big') bigNumbers.add(n);
+    });
   }
   return {
     cost,
     ev,
     sd: Math.sqrt(varianceSum),
-    pAnyPrize: pAnyPrize(numbers.size),
-    distinctNumbers: numbers.size,
+    pAnyPrize: pAnyPrizeMixed(bigNumbers.size, unionNumbers.size),
+    distinctNumbers: unionNumbers.size,
   };
 }

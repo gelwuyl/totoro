@@ -11,7 +11,7 @@
 
 import { ORDINARY_PRIZES, IBET_PRIZES, BET_TYPES } from './constants.js';
 import {
-  ibetGroup, coveredNumbers, portfolioStats, slipCost, pAnyPrize,
+  ibetGroup, coveredNumbers, portfolioStats, slipCost,
 } from './betMath.js';
 import { replay } from './testBench.js';
 
@@ -118,9 +118,11 @@ export function legPayoutTable(leg, number) {
 // Combined slip summary for a list of legs on one number, entered for `days`
 // draws. Every figure is engine-derived:
 // - cost: sum of per-leg costs × days; costPerDraw stays per draw
-// - any-prize chance over the UNION of covered numbers (a number with
-//   Ordinary + iBet legs covers its perms once, not twice); slips with no Big
-//   money can only win on the 3 top prizes, so they get the Small figure
+// - any-prize chance: exact mixed-pool figure from portfolioStats over the
+//   UNION of covered numbers (a number with Ordinary + iBet legs covers its
+//   perms once, not twice); slips with no Big money can only win on the 3
+//   top prizes, so they get the Small figure
+// - bigSpend / smallSpend: dollars spent per draw in each pool
 // - upTo: every covered number placing 1st simultaneously at its leg's table
 // - rtp: exact expected return per $1 (ev ÷ cost, engine figures — iBet's
 //   slightly different table EVs are included, not approximated)
@@ -132,15 +134,15 @@ export function slipSummary({ number, legs, days = 1 }) {
 
   const costPerDraw = legs.reduce((sum, leg) => sum + legCostPerDraw(leg, n), 0);
   const upTo = legs.reduce((sum, leg) => sum + legUpTo(leg, n), 0);
-  const hasBigMoney = entries.some(e => e.pool === 'big');
+  const bigSpend = entries.filter(e => e.pool === 'big').reduce((s, e) => s + slipCost(e), 0);
+  const smallSpend = entries.filter(e => e.pool === 'small').reduce((s, e) => s + slipCost(e), 0);
 
   return {
     ...stats,
-    pAnyPrize: stats.distinctNumbers > 0 && !hasBigMoney
-      ? pAnyPrize(stats.distinctNumbers, 'small') // no Big money → only top-3 can win
-      : stats.pAnyPrize,
     cost: stats.cost * d,
     costPerDraw: stats.cost,
+    bigSpend,
+    smallSpend,
     upTo,
     days: d,
     rtp: stats.cost > 0 ? stats.ev / stats.cost : null,

@@ -7,7 +7,7 @@ import {
 } from '../src/engines/fourd/constants.js';
 import {
   permCount, permutationsOf, ibetGroup, slipCost, rollNumbers, payoutFor,
-  prizeTier, expectedValue, variance, standardDeviation, pAnyPrize,
+  prizeTier, expectedValue, variance, standardDeviation, pAnyPrize, pAnyPrizeMixed,
   nextDrawProbabilities, portfolioStats,
 } from '../src/engines/fourd/betMath.js';
 import {
@@ -364,6 +364,13 @@ console.log('\n== portfolioStats ==');
 const ps = portfolioStats([{ number: '1234', betType: 'ordinary', pool: 'big', stake: 1 }]);
 check('single ordinary entry: EV 0.659, SD 24.2841, P 0.23%',
   ps.ev === 0.659 && close(ps.sd, 24.2841, 0.005) && close(ps.pAnyPrize, 0.0023, 1e-8));
+const duplicateBig = { number: '1234', betType: 'ordinary', pool: 'big', stake: 1 };
+const psDuplicates = portfolioStats([duplicateBig, duplicateBig]);
+const psDouble = portfolioStats([{ ...duplicateBig, stake: 2 }]);
+check('duplicate Ordinary Big stakes match one $2 entry (SD $48.57)',
+  close(psDuplicates.sd, 48.57, 0.005) && close(psDuplicates.sd, psDouble.sd, 1e-12)
+  && psDuplicates.cost === psDouble.cost && psDuplicates.ev === psDouble.ev,
+  `duplicate SD ${psDuplicates.sd}, single SD ${psDouble.sd}`);
 const psRoll = portfolioStats([{ number: '5730', betType: 'roll', pool: 'big', stake: 1, position: 3 }]);
 check('roll entry: EV = 10 × 0.659, cost $10, 10 distinct numbers',
   close(psRoll.ev, 6.59, 1e-9) && psRoll.cost === 10 && psRoll.distinctNumbers === 10);
@@ -495,6 +502,26 @@ check('slipSummary ordinary+iBet on 1234: union coverage = 24 perms (NO double-c
   JSON.stringify({ d: ssDual.distinctNumbers, c: ssDual.cost }));
 check('slipSummary pAnyPrize = exact hypergeometric @ 24 distinct',
   close(ssDual.pAnyPrize, pAnyPrize(24), 1e-12));
+const ssMixed = slipSummary({ number: '1234', legs: [
+  { type: 'ordinary', big: 1, small: 0 }, { type: 'ibet', big: 0, small: 1 },
+] });
+check('mixed Ordinary Big + iBet Small: any-prize chance ≈ 0.9170%',
+  close(ssMixed.pAnyPrize, 0.009170, 0.0001), `got ${(ssMixed.pAnyPrize * 100).toFixed(4)}%`);
+check('pAnyPrizeMixed all-Big matches pAnyPrize(24, big)',
+  close(pAnyPrizeMixed(24, 24), pAnyPrize(24, 'big'), 1e-12));
+check('pAnyPrizeMixed all-Small matches pAnyPrize(24, small)',
+  close(pAnyPrizeMixed(0, 24), pAnyPrize(24, 'small'), 1e-12));
+const ssIdenticalPools = slipSummary({ number: '1234', legs: [{ type: 'ordinary', big: 1, small: 1 }] });
+check('identical Big & Small coverage matches pAnyPrize(1, big)',
+  close(ssIdenticalPools.pAnyPrize, pAnyPrize(1, 'big'), 1e-12));
+const ssSpendSplit = slipSummary({ number: '8885', legs: [
+  { type: 'system', big: 1, small: 0 }, { type: 'roll', big: 0, small: 1 },
+] });
+check('slipSummary bigSpend/smallSpend on System 8885 ($4 Big) + Roll ($10 Small)',
+  ssSpendSplit.bigSpend === 4 && ssSpendSplit.smallSpend === 10 && ssSpendSplit.costPerDraw === 14);
+const ssSys1234 = slipSummary({ number: '1234', legs: [{ type: 'system', big: 1, small: 0 }] });
+check('slipSummary bigSpend on System 1234 = $24, smallSpend = $0',
+  ssSys1234.bigSpend === 24 && ssSys1234.smallSpend === 0);
 const ssPools = slipSummary({ number: '1234', legs: [{ type: 'ordinary', big: 2, small: 1 }] });
 check('slipSummary dual-pool ordinary {2,1}: cost $3, upTo $7,000, EV = 2×0.659 + 0.580',
   ssPools.costPerDraw === 3 && ssPools.upTo === 7000
