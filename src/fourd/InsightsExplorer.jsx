@@ -41,7 +41,7 @@ const CELL_BASELINE = '#2563eb';
 const MAX_VISIBLE_ROWS = 500;
 const NO_HIGHLIGHTS = [];
 
-function VerdictBadge({ kind, children, title }) {
+function VerdictBadge({ kind, children, title, compact = false }) {
   const styles = {
     good: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40',
     watch: 'bg-amber-500/15 text-amber-300 border-amber-500/40',
@@ -49,7 +49,7 @@ function VerdictBadge({ kind, children, title }) {
     neutral: 'bg-slate-500/15 text-slate-200 border-slate-500/40',
   };
   return (
-    <span title={title} className={`text-xs border px-2.5 py-0.5 rounded-full font-semibold ${styles[kind] || styles.neutral}`}>
+    <span title={title} className={`${compact ? 'text-[12px] px-2 py-0.5 whitespace-nowrap' : 'text-xs px-2.5 py-0.5'} border rounded-full font-semibold ${styles[kind] || styles.neutral}`}>
       {children}
     </span>
   );
@@ -71,17 +71,33 @@ function useEdgeReport() {
 function summarizeFairness(chi, drawsCounted) {
   const pValues = chi.map(c => c.p).filter(p => p !== null);
   if (drawsCounted === 0 || pValues.length === 0) {
-    return { kind: 'neutral', label: 'Withheld (0 eligible draws)', minP: null };
+    return { kind: 'neutral', label: 'Withheld (0 eligible draws)', shortLabel: 'Withheld', minP: null };
   }
   const verdicts = chi.map(c => c.verdict).filter(Boolean);
   const minP = Math.min(...pValues);
+  const pShort = minP < 0.001 ? minP.toExponential(1) : minP.toFixed(2).replace(/^0\./, '.');
   if (verdicts.includes('outlier')) {
-    return { kind: 'bad', label: `Outlier position (all ${drawsCounted} eligible draws · min p = ${minP < 0.001 ? minP.toExponential(2) : minP.toFixed(2)})`, minP };
+    return {
+      kind: 'bad',
+      label: `Outlier position (all ${drawsCounted} eligible draws · min p = ${minP < 0.001 ? minP.toExponential(2) : minP.toFixed(2)})`,
+      shortLabel: `Outlier · p=${pShort}`,
+      minP,
+    };
   }
   if (verdicts.includes('watch')) {
-    return { kind: 'watch', label: `Watch position (all ${drawsCounted} eligible draws · min p = ${minP.toFixed(2)})`, minP };
+    return {
+      kind: 'watch',
+      label: `Watch position (all ${drawsCounted} eligible draws · min p = ${minP.toFixed(2)})`,
+      shortLabel: `Watch · p=${pShort}`,
+      minP,
+    };
   }
-  return { kind: 'good', label: `No position flagged (all ${drawsCounted} eligible draws · min p = ${minP.toFixed(2)})`, minP };
+  return {
+    kind: 'good',
+    label: `No position flagged (all ${drawsCounted} eligible draws · min p = ${minP.toFixed(2)})`,
+    shortLabel: `Consistent · p=${pShort}`,
+    minP,
+  };
 }
 
 // ---------- Mini Visual Illustrations ----------
@@ -308,9 +324,7 @@ function StructureGlyph({ id }) {
 
 // ---------- Integrated Empirical Proof Strip ----------
 
-function EmpiricalProofStrip({ chi, drawsCounted, edgeState }) {
-  const [open, setOpen] = useState(false);
-  const fairness = summarizeFairness(chi, drawsCounted);
+function EmpiricalProofStrip({ chi, drawsCounted, edgeState, open, analysis, sourceLabel, refreshState }) {
   const verdictKind = { 'no-edge': 'good', inconclusive: 'watch', suspicious: 'bad' };
   const reportCheck = edgeState.status === 'loaded' ? validateReport(edgeState.report) : null;
   const validReport = reportCheck?.ok ? edgeState.report : null;
@@ -324,32 +338,19 @@ function EmpiricalProofStrip({ chi, drawsCounted, edgeState }) {
         : `Models (${validReport.battery.map(b => `${b.name} ${liftCopy(b.liftPct).replace(' vs uniform baseline', '')}`).join(', ')}): ${validReport.overall.verdict}`;
 
   return (
-    <div className="border-t border-slate-800/80 pt-2.5 space-y-2.5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-        <div className="flex flex-wrap items-center gap-2 text-slate-300">
-          <span className="font-semibold text-slate-200">Any edge?</span>
-          <VerdictBadge kind={fairness.kind}>{fairness.label}</VerdictBadge>
-          <span className="text-slate-300">{edgeSummary}</span>
-        </div>
-        <button
-          type="button"
-          aria-expanded={open}
-          aria-controls="insights-audit-details"
-          onClick={() => setOpen(v => !v)}
-          className="self-start sm:self-auto shrink-0 px-2.5 py-1 rounded-lg text-xs font-semibold border border-slate-700 bg-slate-950/60 text-slate-200 hover:border-slate-500 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-        >
-          {open ? 'Hide audit details' : 'Audit details'}
-        </button>
-      </div>
-
-      <div
-        id="insights-audit-details"
-        hidden={!open}
-        className={open ? 'grid grid-cols-1 lg:grid-cols-2 gap-3 pt-1' : 'hidden'}
-      >
+    <div id="insights-audit-details" hidden={!open} className={open ? 'grid grid-cols-1 lg:grid-cols-2 gap-3' : 'hidden'}>
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 space-y-2 text-xs text-slate-300 lg:col-span-2">
+            <h3 className="text-sm font-bold text-white">Selected-window stats</h3>
+            <p>{analysis.drawsAnalyzed} eligible draws · {analysis.observations.toLocaleString('en-SG')} numbers{analysis.dateRange && ` · #${analysis.dateRange.oldestDrawNo}–#${analysis.dateRange.newestDrawNo}`}</p>
+            <p>{analysis.drawsExcludedSweep} Sweep excluded · {analysis.drawsExcludedInvalid} invalid skipped</p>
+            <p>Source: {sourceLabel}{refreshState.lastCheckedAt && ` · checked ${refreshState.lastCheckedAt}`}</p>
+            {analysis.newestLoaded && <p>Newest loaded: #{analysis.newestLoaded.drawNo} ({analysis.newestLoaded.date}{analysis.newestLoaded.isSweepDay ? ', Sweep' : ''})</p>}
+            {analysis.newestEligible && <p>Newest eligible: #{analysis.newestEligible.drawNo} ({analysis.newestEligible.date})</p>}
+            <p>Independent draws (past counts never raise odds) · Big 65.9¢ / Small 58.0¢ EV · No ball-set or rotation metadata</p>
+          </div>
           <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-2">
             <div>
-              <h3 className="text-sm font-bold text-white">Fairness check (chi-square by position)</h3>
+              <h3 className="text-sm font-bold text-white">All-eligible positional fairness</h3>
               <p className="text-xs text-slate-300 mt-0.5">
                 Scope: all {drawsCounted} validated non-Sweep draws (includes local CSV imports; ignores window filter).
               </p>
@@ -436,7 +437,6 @@ function EmpiricalProofStrip({ chi, drawsCounted, edgeState }) {
               <div className="text-xs text-slate-300">{edgeSummary}</div>
             )}
           </div>
-      </div>
     </div>
   );
 }
@@ -591,10 +591,15 @@ function EvidenceInspector({
   onSelectPair,
   onResetFocus,
   onUseInPlanner,
+  inline = false,
 }) {
+  const cardClass = inline
+    ? 'p-3 space-y-3'
+    : 'bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4';
+
   if (!analysis || analysis.drawsAnalyzed === 0) {
     return (
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl">
+      <div className={inline ? 'p-3' : 'bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl'}>
         <h3 className="text-base font-bold text-white">Evidence inspector</h3>
         <p className="text-xs text-slate-300 mt-2 leading-relaxed">
           No eligible non-Sweep draws are available in this dataset.
@@ -609,7 +614,7 @@ function EvidenceInspector({
       onClick={onResetFocus}
       className="text-xs font-semibold text-slate-300 hover:text-white border border-slate-700 hover:border-slate-500 rounded-lg px-2 py-0.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
     >
-      Reset focus
+      {inline ? 'Close' : 'Reset focus'}
     </button>
   ) : null;
 
@@ -627,7 +632,7 @@ function EvidenceInspector({
     const sampleNum = matchingNumbers[0]?.number || `${prefix}0`;
 
     return (
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
+      <div className={cardClass}>
         <div className="flex items-start justify-between gap-3 flex-wrap">
           <div>
             <div className="flex items-center gap-2">
@@ -704,7 +709,7 @@ function EvidenceInspector({
       const sampleNum = structRec.matchingNumbers[0]?.number
         || (structRec.id === '4-alike' ? '0000' : structRec.id === 'triple' ? '0001' : structRec.id === '2-pairs' ? '0011' : structRec.id === '1-pair' ? '0012' : '0123');
       return (
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
+        <div className={cardClass}>
           <div className="flex items-start justify-between gap-3 flex-wrap">
             <div>
               <div className="flex items-center gap-2">
@@ -751,7 +756,7 @@ function EvidenceInspector({
     const digitRec = analysis.digits?.items?.[Number(selection.key)];
     if (digitRec) {
       return (
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
+        <div className={cardClass}>
           <div className="flex items-start justify-between gap-3 flex-wrap">
             <div>
               <div className="flex items-center gap-2">
@@ -824,7 +829,7 @@ function EvidenceInspector({
       const devPp = (share - 0.1) * 100;
       const matchingNumbers = analysis.exactNumbers.filter(e => e.number[pos] === digit);
       return (
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
+        <div className={cardClass}>
           <div className="flex items-start justify-between gap-3 flex-wrap">
             <div>
               <div className="flex items-center gap-2">
@@ -911,7 +916,7 @@ function EvidenceInspector({
     const pairRec = analysis.byPair[selection.key];
     const sampleNum = pairRec.matchingNumbers[0]?.number || `${pairRec.pair}00`;
     return (
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
+      <div className={cardClass}>
         <div className="flex items-start justify-between gap-3 flex-wrap">
           <div>
             <div className="flex items-center gap-2">
@@ -955,7 +960,7 @@ function EvidenceInspector({
     const family = analysis.byFamily?.[ctx.familyKey] || null;
     const rollKey = `${ctx.number.slice(0, 3)}_`;
     return (
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
+      <div className={cardClass}>
         <div className="flex items-start justify-between gap-3 flex-wrap">
           <div>
             <div className="flex items-center gap-2">
@@ -1099,7 +1104,7 @@ function EvidenceInspector({
     const topRoll = analysis.rollAnchors[0] || null;
     const topDigit = analysis.digits?.mostObserved?.[0] || null;
     return (
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
+      <div className={cardClass}>
         <div className="flex items-start justify-between gap-3 flex-wrap">
           <div>
             <div className="text-xs text-slate-300 font-semibold">Window overview</div>
@@ -1184,7 +1189,7 @@ function EvidenceInspector({
   const unseenCount = Math.max(0, family.permCount - family.distinctArrangementsSeen);
 
   return (
-    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
+    <div className={cardClass}>
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
           <div className="flex items-center gap-2">
@@ -1289,6 +1294,8 @@ export default function InsightsExplorer({
   const [filterToFocus, setFilterToFocus] = useState(false);
   const [mobileSection, setMobileSection] = useState('combos'); // 'combos' | 'roll' | 'structures' | 'digits'
   const [hoveredKey, setHoveredKey] = useState(null);
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [heatmapMode, setHeatmapMode] = useState('count'); // 'count' | 'pp' | 'pct'
 
   const edgeState = useEdgeReport();
   const chi = useMemo(
@@ -1467,141 +1474,231 @@ export default function InsightsExplorer({
   const focusedDigitMin = focusedDigitItems.length ? Math.min(...focusedDigitItems.map(d => d.share)) : null;
   const focusedDigitMax = focusedDigitItems.length ? Math.max(...focusedDigitItems.map(d => d.share)) : null;
 
-  const mobileInspector = (
-    <div className="lg:hidden">
-      <EvidenceInspector
-        selection={activeSelection}
-        analysis={analysis}
-        exactContext={exactContext}
-        onSelectExact={(num) => selectItem({ kind: 'exact', key: num }, mobileSection)}
-        onSelectFamily={(fk) => selectItem({ kind: 'family', key: fk }, mobileSection)}
-        onSelectRoll={(rk) => selectItem({ kind: 'rollAnchor', key: rk }, mobileSection)}
-        onSelectDigit={(d) => selectItem({ kind: 'digit', key: d }, mobileSection)}
-        onSelectDigitPos={(pos, d) => selectItem({ kind: 'digitPos', key: `${pos}:${d}` }, mobileSection)}
-        onSelectPair={(p) => selectItem({ kind: 'pair', key: p }, mobileSection)}
-        onResetFocus={activeSelection ? resetFocus : null}
-        onUseInPlanner={onUseInPlanner}
-      />
-    </div>
-  );
+  const renderInlineDrawer = (extraClass = '') => {
+    if (!activeSelection) return null;
+    return (
+      <div className={`lg:hidden rounded-xl border border-emerald-500/60 bg-slate-900/95 shadow-xl ${extraClass}`}>
+        <EvidenceInspector
+          selection={activeSelection}
+          analysis={analysis}
+          exactContext={exactContext}
+          onSelectExact={(num) => selectItem({ kind: 'exact', key: num }, mobileSection)}
+          onSelectFamily={(fk) => selectItem({ kind: 'family', key: fk }, mobileSection)}
+          onSelectRoll={(rk) => selectItem({ kind: 'rollAnchor', key: rk }, mobileSection)}
+          onSelectDigit={(d) => selectItem({ kind: 'digit', key: d }, mobileSection)}
+          onSelectDigitPos={(pos, d) => selectItem({ kind: 'digitPos', key: `${pos}:${d}` }, mobileSection)}
+          onSelectPair={(p) => selectItem({ kind: 'pair', key: p }, mobileSection)}
+          onResetFocus={resetFocus}
+          onUseInPlanner={onUseInPlanner}
+          inline
+        />
+      </div>
+    );
+  };
+
+  const mobileInspector = activeSelection ? renderInlineDrawer() : null;
 
   const isChecking = refreshState.status === 'checking';
   const showRecurrence = activeLens === 'all' || activeLens === 'recurrence';
   const showRoll = activeLens === 'all' || activeLens === 'roll';
   const showStructures = activeLens === 'all' || activeLens === 'structures';
   const showDigits = activeLens === 'all' || activeLens === 'digits';
+  const recurrenceInlineMatched = Boolean(
+    activeSelection
+    && showRecurrence
+    && visibleRows.some(row => {
+      const rowKey = isExactListMode ? row.number : row.familyKey;
+      return activeSelection.kind === (isExactListMode ? 'exact' : 'family') && activeSelection.key === rowKey;
+    }),
+  );
 
   return (
-    <div className={`space-y-4 animate-in fade-in duration-300 transition-opacity ${isChecking ? 'opacity-85' : 'opacity-100'}`}>
+    <div className={`space-y-3 sm:space-y-4 animate-in fade-in duration-300 transition-opacity ${isChecking ? 'opacity-85' : 'opacity-100'}`}>
 
-      {/* Compact Scope & Freshness Bar */}
-      <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-xl space-y-3">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-xl font-bold text-white">Draw Insights</h2>
-              <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-950/70 px-2.5 py-1 text-xs text-slate-200 tabular-nums">
-                <strong className="text-white">{analysis.drawsAnalyzed}</strong> draws · {analysis.observations.toLocaleString('en-SG')} nums
-                {analysis.dateRange && <span className="text-slate-400">(#{analysis.dateRange.oldestDrawNo}–#{analysis.dateRange.newestDrawNo})</span>}
-              </span>
-              {analysis.drawsExcludedSweep > 0 && (
-                <span className="inline-flex items-center rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-300 font-medium tabular-nums">
-                  {analysis.drawsExcludedSweep} Sweep excluded
-                </span>
-              )}
-              {analysis.drawsExcludedInvalid > 0 && (
-                <span className="inline-flex items-center rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-xs text-rose-300 font-medium tabular-nums">
-                  {analysis.drawsExcludedInvalid} invalid skipped
-                </span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
-              {analysis.newestLoaded && (
-                <span className="inline-flex items-center gap-1.5 rounded-md bg-slate-950/60 border border-slate-800 px-2.5 py-1 text-slate-300">
-                  <span className="text-slate-400">Newest</span>
-                  <strong className="text-white font-mono">#{analysis.newestLoaded.drawNo}</strong>
-                  <span>({analysis.newestLoaded.date}{analysis.newestLoaded.isSweepDay ? ', Sweep' : ''})</span>
-                </span>
-              )}
-              {analysis.newestEligible && analysis.newestLoaded && analysis.newestEligible.drawNo !== analysis.newestLoaded.drawNo && (
-                <span className="inline-flex items-center gap-1.5 rounded-md bg-slate-950/60 border border-slate-800 px-2.5 py-1 text-slate-300">
-                  <span className="text-slate-400">Eligible</span>
-                  <strong className="text-white font-mono">#{analysis.newestEligible.drawNo}</strong>
-                  <span>({analysis.newestEligible.date})</span>
-                </span>
-              )}
-              <span className="inline-flex items-center gap-1.5 rounded-md bg-slate-950/60 border border-slate-800 px-2.5 py-1 text-slate-300">
-                <span className="text-slate-400">Source</span>
-                <strong className="text-slate-100">{sourceLabel}</strong>
-                {refreshState.lastCheckedAt && <span className="text-slate-400">· {refreshState.lastCheckedAt}</span>}
-              </span>
-            </div>
+      {/* Compact Sticky FilterBar (<= 120px collapsed on 375px) */}
+      <section
+        aria-label="Insights filter bar"
+        className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur-md border border-slate-800 rounded-xl sm:rounded-2xl px-2.5 py-2 sm:px-4 sm:py-3 shadow-xl space-y-1.5 sm:space-y-2"
+      >
+        <div className="flex items-center justify-between gap-1 sm:gap-2 flex-wrap sm:flex-nowrap">
+          <div className="flex items-center gap-2 min-w-0">
+            <VerdictBadge kind={fairnessSummary.kind} title={fairnessSummary.label} compact>
+              {fairnessSummary.shortLabel}
+            </VerdictBadge>
+            <span className="hidden md:inline text-xs text-slate-300 tabular-nums truncate">
+              {analysis.drawsAnalyzed} draws · {sourceLabel}
+              {analysis.newestLoaded ? ` · #${analysis.newestLoaded.drawNo}` : ''}
+            </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 shrink-0" role="group" aria-label="Eligible draw window">
-            {WINDOWS.map(w => {
-              const active = insightsWindow === w.id;
-              return (
-                <button
-                  key={String(w.id)}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => { onWindowChange(w.id); setRowLimit(8); setRollLimit(8); }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-                    active
-                      ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
-                      : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white'
-                  }`}
-                >
-                  {w.label}
-                </button>
-              );
-            })}
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            <label htmlFor="insights-window-select" className="sr-only">Eligible draw window</label>
+            <select
+              id="insights-window-select"
+              value={String(insightsWindow)}
+              onChange={(e) => {
+                const raw = e.target.value;
+                onWindowChange(raw === 'all' ? 'all' : Number(raw));
+                setRowLimit(8);
+                setRollLimit(8);
+              }}
+              className="sm:hidden bg-slate-950 border border-slate-700 rounded-lg px-1.5 py-1 text-[12px] font-semibold text-slate-100 focus:outline-none focus:border-emerald-500"
+            >
+              {WINDOWS.map(w => (
+                <option key={String(w.id)} value={String(w.id)}>
+                  {w.id === 'all' ? 'All' : `${w.id}d`}
+                </option>
+              ))}
+            </select>
+
+            <div className="hidden sm:flex items-center gap-1" role="group" aria-label="Eligible draw window">
+              {WINDOWS.map(w => {
+                const active = insightsWindow === w.id;
+                return (
+                  <button
+                    key={String(w.id)}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => { onWindowChange(w.id); setRowLimit(8); setRollLimit(8); }}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                      active
+                        ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
+                        : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white'
+                    }`}
+                  >
+                    {w.label}
+                  </button>
+                );
+              })}
+            </div>
+
             {onRefresh && (
               <button
                 type="button"
                 disabled={isChecking}
                 onClick={onRefresh}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-600 bg-slate-950 text-slate-100 hover:border-emerald-500 hover:text-emerald-200 disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                className="px-2 sm:px-2.5 py-1 rounded-lg text-[12px] sm:text-xs font-semibold border border-slate-600 bg-slate-950 text-slate-100 hover:border-emerald-500 hover:text-emerald-200 disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
               >
-                {isChecking ? 'Checking…' : 'Refresh archive'}
+                {isChecking ? 'Checking…' : (
+                  <>
+                    <span className="sm:hidden">Refresh</span>
+                    <span className="hidden sm:inline">Refresh archive</span>
+                  </>
+                )}
               </button>
             )}
+
+            <button
+              type="button"
+              aria-expanded={auditOpen}
+              aria-controls="insights-audit-details"
+              onClick={() => setAuditOpen(v => !v)}
+              className={`px-2 sm:px-2.5 py-1 rounded-lg text-[12px] sm:text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                auditOpen
+                  ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
+                  : 'border-slate-700 bg-slate-950/60 text-slate-200 hover:border-slate-500 hover:text-white'
+              }`}
+            >
+              Audit {auditOpen ? '▴' : '▾'}
+            </button>
           </div>
         </div>
 
-        <div className="text-xs text-slate-300">
-          Independent draws (past counts never raise odds) · Big 65.9¢ / Small 58.0¢ EV · No ball-set or rotation metadata
+        <div className="grid grid-cols-4 sm:flex sm:flex-wrap items-center gap-1" role="group" aria-label="Insight lens">
+          {LENSES.filter(l => l.id !== 'all').map(lens => {
+            const active = activeLens === lens.id;
+            return (
+              <button
+                key={lens.id}
+                type="button"
+                aria-current={active ? 'true' : undefined}
+                onClick={() => switchLens(lens.id)}
+                className={`px-1 sm:px-2.5 py-1 rounded-lg text-[12px] sm:text-xs font-semibold border text-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                  active
+                    ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
+                    : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white'
+                }`}
+              >
+                {lens.label}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            aria-current={activeLens === 'all' ? 'true' : undefined}
+            onClick={() => switchLens('all')}
+            className={`hidden sm:inline-flex px-2.5 py-1 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+              activeLens === 'all'
+                ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
+                : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white'
+            }`}
+          >
+            All 4
+          </button>
         </div>
 
-        {refreshState.status !== 'idle' && refreshState.message && (
-          <div className={`text-xs rounded-lg px-3 py-2 border ${
-            refreshState.status === 'error'
-              ? 'bg-rose-950/30 border-rose-800/60 text-rose-200'
-              : refreshState.status === 'advanced'
-                ? 'bg-emerald-950/30 border-emerald-800/60 text-emerald-200'
-                : 'bg-slate-950/60 border-slate-800 text-slate-200'
-          }`}>
-            {refreshState.message}
-          </div>
-        )}
-
-        <EmpiricalProofStrip
-          chi={chi}
-          drawsCounted={analysis?.eligibleDraws?.length || 0}
-          edgeState={edgeState}
-        />
-
-        {analysis.drawsAnalyzed > 0 && analysis.drawsAnalyzed < 10 && (
-          <div className="text-xs text-amber-300 bg-amber-950/30 border border-amber-800/50 rounded-lg p-2.5">
-            Only {analysis.drawsAnalyzed} eligible draw{analysis.drawsAnalyzed === 1 ? '' : 's'} loaded — short-window counts fluctuate widely.
+        {linkedFocus?.isFocused && (
+          <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t border-slate-800/80 text-[12px]">
+            <span className="font-semibold text-slate-300 truncate">
+              Linked: <strong className="text-emerald-300 font-mono">{linkedFocus.focusLabel}</strong>
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {(activeLens === 'recurrence' || activeLens === 'roll' || activeLens === 'all') && (
+                <button
+                  type="button"
+                  aria-pressed={filterToFocus}
+                  onClick={() => { setFilterToFocus(v => !v); setRowLimit(8); setRollLimit(8); }}
+                  className={`px-2 py-0.5 rounded-md text-[12px] font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                    filterToFocus
+                      ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
+                      : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white'
+                  }`}
+                >
+                  {filterToFocus ? 'Filtered' : 'Filter'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={resetFocus}
+                className="px-2 py-0.5 rounded-md text-[12px] font-semibold border border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+              >
+                Reset
+              </button>
+            </div>
           </div>
         )}
       </section>
 
+      {refreshState.status !== 'idle' && refreshState.message && (
+        <div className={`text-xs rounded-xl px-3 py-2 border ${
+          refreshState.status === 'error'
+            ? 'bg-rose-950/30 border-rose-800/60 text-rose-200'
+            : refreshState.status === 'advanced'
+              ? 'bg-emerald-950/30 border-emerald-800/60 text-emerald-200'
+              : 'bg-slate-950/60 border-slate-800 text-slate-200'
+        }`}>
+          {refreshState.message}
+        </div>
+      )}
+
+      <EmpiricalProofStrip
+        chi={chi}
+        drawsCounted={analysis?.eligibleDraws?.length || 0}
+        edgeState={edgeState}
+        open={auditOpen}
+        analysis={analysis}
+        sourceLabel={sourceLabel}
+        refreshState={refreshState}
+      />
+
+      {analysis.drawsAnalyzed > 0 && analysis.drawsAnalyzed < 10 && (
+        <div className="text-xs text-amber-300 bg-amber-950/30 border border-amber-800/50 rounded-xl p-2.5">
+          Only {analysis.drawsAnalyzed} eligible draw{analysis.drawsAnalyzed === 1 ? '' : 's'} loaded — short-window counts fluctuate widely.
+        </div>
+      )}
+
       {/* 4 Linked Focus Cards (1-to-1 with the 4 visual lenses) */}
-      <section aria-label="Linked focus cards" className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <section aria-label="Linked focus cards" className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3">
         <button
           type="button"
           disabled={!heroExact && !topExact}
@@ -1610,7 +1707,7 @@ export default function InsightsExplorer({
             const target = heroExact ? { kind: 'exact', key: heroExact.number } : (topExact ? { kind: 'exact', key: topExact.number } : null);
             handleHeroCardClick('recurrence', target);
           }}
-          className={`text-left rounded-xl p-3.5 border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-60 ${
+          className={`text-left rounded-xl p-3 sm:p-3.5 border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-60 ${
             activeLens === 'recurrence'
               ? 'border-emerald-500 bg-emerald-500/10'
               : 'bg-slate-900 border-slate-800 hover:border-emerald-500/60'
@@ -1658,7 +1755,7 @@ export default function InsightsExplorer({
               : (heroStructure ? { kind: 'structure', key: heroStructure.id } : null);
             handleHeroCardClick('structures', target);
           }}
-          className={`text-left rounded-xl p-3.5 border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-60 ${
+          className={`text-left rounded-xl p-3 sm:p-3.5 border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-60 ${
             activeLens === 'structures'
               ? 'border-emerald-500 bg-emerald-500/10'
               : 'bg-slate-900 border-slate-800 hover:border-emerald-500/60'
@@ -1698,7 +1795,7 @@ export default function InsightsExplorer({
             if (!heroRoll) return;
             handleHeroCardClick('roll', { kind: 'rollAnchor', key: heroRoll.rollKey });
           }}
-          className={`text-left rounded-xl p-3.5 border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-60 ${
+          className={`text-left rounded-xl p-3 sm:p-3.5 border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-60 ${
             activeLens === 'roll'
               ? 'border-emerald-500 bg-emerald-500/10'
               : 'bg-slate-900 border-slate-800 hover:border-emerald-500/60'
@@ -1741,7 +1838,7 @@ export default function InsightsExplorer({
             if (!targetDigit) return;
             handleHeroCardClick('digits', { kind: 'digit', key: targetDigit });
           }}
-          className={`text-left rounded-xl p-3.5 border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-60 ${
+          className={`text-left rounded-xl p-3 sm:p-3.5 border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-60 ${
             activeLens === 'digits'
               ? 'border-emerald-500 bg-emerald-500/10'
               : 'bg-slate-900 border-slate-800 hover:border-emerald-500/60'
@@ -1795,75 +1892,12 @@ export default function InsightsExplorer({
           No eligible non-Sweep draws are loaded in this dataset. Import valid 4D draws in Data &amp; Sync or refresh the hosted archive.
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-[1.15fr_0.85fr] gap-5">
-          <div className="space-y-4 min-w-0">
-
-            {/* Unified Focus & View Bar */}
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-semibold text-slate-300">
-                  {linkedFocus?.isFocused ? (
-                    <>Linked: <strong className="text-emerald-300 font-mono">{linkedFocus.focusLabel}</strong></>
-                  ) : (
-                    'Window overview'
-                  )}
-                </span>
-                {linkedFocus?.isFocused && (
-                  <>
-                    {(activeLens === 'recurrence' || activeLens === 'roll' || activeLens === 'all') ? (
-                      <button
-                        type="button"
-                        aria-pressed={filterToFocus}
-                        onClick={() => { setFilterToFocus(v => !v); setRowLimit(8); setRollLimit(8); }}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-                          filterToFocus
-                            ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
-                            : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white'
-                        }`}
-                      >
-                        {filterToFocus ? 'Filtered lists' : 'Filter lists to focus'}
-                      </button>
-                    ) : (
-                      <span className="px-2.5 py-1 rounded-lg text-xs font-medium border border-emerald-500/30 bg-emerald-500/10 text-emerald-200">
-                        Highlighting focus
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={resetFocus}
-                      className="px-2.5 py-1 rounded-lg text-xs font-semibold border border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-                    >
-                      Reset
-                    </button>
-                  </>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Insight lens">
-                {LENSES.map(lens => {
-                  const active = activeLens === lens.id;
-                  return (
-                    <button
-                      key={lens.id}
-                      type="button"
-                      aria-current={active ? 'true' : undefined}
-                      onClick={() => switchLens(lens.id)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-                        active
-                          ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
-                          : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white'
-                      }`}
-                    >
-                      {lens.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+        <div className="grid grid-cols-1 lg:grid-cols-[1.15fr_0.85fr] gap-4 sm:gap-5">
+          <div className="space-y-3 sm:space-y-4 min-w-0">
 
             {/* 1. Recurrence Timeline Matrix */}
             {showRecurrence && (
-              <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xl space-y-3.5">
+              <section className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-5 shadow-xl space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
                   <div>
                     <h3 className="text-lg font-bold text-white">Combinations &amp; recurrence</h3>
@@ -1948,6 +1982,8 @@ export default function InsightsExplorer({
                   )}
                 </div>
 
+                {activeSelection && !recurrenceInlineMatched && (activeLens === 'recurrence' || (activeLens === 'all' && mobileSection === 'combos')) && renderInlineDrawer()}
+
                 {visibleRows.length === 0 ? (
                   <div className="text-xs text-slate-300 py-3 flex flex-wrap items-center gap-2">
                     <span>
@@ -2009,81 +2045,84 @@ export default function InsightsExplorer({
                       );
                       const isHovered = hoveredKey === `${comboMode}:${key}`;
                       return (
-                        <button
-                          key={key}
-                          type="button"
-                          aria-pressed={isSelected}
-                          onClick={() => selectItem({ kind: isExactListMode ? 'exact' : 'family', key }, 'combos')}
-                          onMouseEnter={() => setHoveredKey(`${comboMode}:${key}`)}
-                          onMouseLeave={() => setHoveredKey(null)}
-                          onFocus={() => setHoveredKey(`${comboMode}:${key}`)}
-                          onBlur={() => setHoveredKey(null)}
-                          className={`w-full text-left rounded-xl border px-3 py-2.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-                            isSelected
-                              ? 'border-emerald-500 bg-emerald-500/10'
-                              : isMatch
-                                ? 'border-emerald-500/50 bg-emerald-500/5 hover:border-emerald-400'
-                                : 'border-slate-800 bg-slate-950/50 hover:border-slate-600'
-                          }`}
-                        >
-                          <div className="grid grid-cols-1 sm:grid-cols-[110px_1fr_96px] gap-2 sm:gap-3 items-center">
-                            <div className="flex sm:block items-center justify-between gap-2">
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-mono text-base font-extrabold text-white">{key}</span>
-                                <span className="text-xs font-medium text-slate-300 bg-slate-800 rounded px-1.5 py-0.5">
-                                  {row.permCount}p
-                                </span>
+                        <div key={key}>
+                          <button
+                            type="button"
+                            aria-pressed={isSelected}
+                            aria-expanded={isSelected}
+                            onClick={() => (isSelected ? resetFocus() : selectItem({ kind: isExactListMode ? 'exact' : 'family', key }, 'combos'))}
+                            onMouseEnter={() => setHoveredKey(`${comboMode}:${key}`)}
+                            onMouseLeave={() => setHoveredKey(null)}
+                            onFocus={() => setHoveredKey(`${comboMode}:${key}`)}
+                            onBlur={() => setHoveredKey(null)}
+                            className={`w-full text-left rounded-xl border px-3 py-2.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                              isSelected
+                                ? 'border-emerald-500 bg-emerald-500/10'
+                                : isMatch
+                                  ? 'border-emerald-500/50 bg-emerald-500/5 hover:border-emerald-400'
+                                  : 'border-slate-800 bg-slate-950/50 hover:border-slate-600'
+                            }`}
+                          >
+                            <div className="grid grid-cols-1 sm:grid-cols-[110px_1fr_96px] gap-2 sm:gap-3 items-center">
+                              <div className="flex sm:block items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-mono text-base font-extrabold text-white">{key}</span>
+                                  <span className="text-xs font-medium text-slate-300 bg-slate-800 rounded px-1.5 py-0.5">
+                                    {row.permCount}p
+                                  </span>
+                                </div>
+                                <div className="text-xs text-slate-300 tabular-nums sm:mt-0.5">
+                                  {row.hits}× · {row.drawCount}d
+                                  {!isExactListMode && row.hasExactRepeat && (
+                                    <span className="ml-1 text-amber-300 font-semibold">· exact</span>
+                                  )}
+                                </div>
                               </div>
-                              <div className="text-xs text-slate-300 tabular-nums sm:mt-0.5">
-                                {row.hits}× · {row.drawCount}d
-                                {!isExactListMode && row.hasExactRepeat && (
-                                  <span className="ml-1 text-amber-300 font-semibold">· exact</span>
+
+                              <div className="min-w-0 space-y-1">
+                                <DrawTimelineStrip
+                                  windowDraws={analysis.windowDraws}
+                                  hitDraws={row.draws}
+                                  exactRepeatSet={exactRepeatSet}
+                                />
+                                <div className="text-xs font-mono text-slate-200 truncate">
+                                  {!isExactListMode
+                                    ? (row.observedArrangements.length > 0
+                                      ? row.observedArrangements.slice(0, 5).map(a => `${a.number}${a.hits > 1 ? `(${a.hits}×)` : ''}`).join(' · ')
+                                        + (row.observedArrangements.length > 5 ? ` +${row.observedArrangements.length - 5}` : '')
+                                      : '0 arrangements observed in this window')
+                                    : `Family ${row.familyKey} · ${row.draws.length > 0
+                                      ? `${row.draws.slice(0, 4).map(d => `#${d.drawNo}`).join(' · ')}${row.draws.length > 4 ? ` +${row.draws.length - 4}` : ''}`
+                                      : '0 hits in this window'}`}
+                                </div>
+                              </div>
+
+                              <div className="flex sm:flex-col items-center sm:items-end justify-between gap-1.5 tabular-nums">
+                                {!isExactListMode ? (
+                                  <>
+                                    <ArrangementWaffle total={row.permCount} filled={row.distinctArrangementsSeen} compact />
+                                    <span className="text-xs font-mono font-semibold text-slate-200">
+                                      {row.distinctArrangementsSeen}/{row.permCount}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <span className="text-sm font-bold font-mono text-emerald-300">
+                                    {row.hits} / {analysis.observations}
+                                  </span>
                                 )}
                               </div>
                             </div>
 
-                            <div className="min-w-0 space-y-1">
-                              <DrawTimelineStrip
-                                windowDraws={analysis.windowDraws}
-                                hitDraws={row.draws}
-                                exactRepeatSet={exactRepeatSet}
-                              />
-                              <div className="text-xs font-mono text-slate-200 truncate">
-                                {!isExactListMode
-                                  ? (row.observedArrangements.length > 0
-                                    ? row.observedArrangements.slice(0, 5).map(a => `${a.number}${a.hits > 1 ? `(${a.hits}×)` : ''}`).join(' · ')
-                                      + (row.observedArrangements.length > 5 ? ` +${row.observedArrangements.length - 5}` : '')
-                                    : '0 arrangements observed in this window')
-                                  : `Family ${row.familyKey} · ${row.draws.length > 0
-                                    ? `${row.draws.slice(0, 4).map(d => `#${d.drawNo}`).join(' · ')}${row.draws.length > 4 ? ` +${row.draws.length - 4}` : ''}`
-                                    : '0 hits in this window'}`}
+                            {isHovered && (
+                              <div className="mt-1.5 text-xs text-emerald-200 tabular-nums">
+                                {row.lastSeenDrawNo != null
+                                  ? `Last seen #${row.lastSeenDrawNo} (${row.lastSeenDate}) · click to inspect draw proof & bet tradeoffs`
+                                  : 'Not observed in this window · click to inspect draw proof & bet tradeoffs'}
                               </div>
-                            </div>
-
-                            <div className="flex sm:flex-col items-center sm:items-end justify-between gap-1.5 tabular-nums">
-                              {!isExactListMode ? (
-                                <>
-                                  <ArrangementWaffle total={row.permCount} filled={row.distinctArrangementsSeen} compact />
-                                  <span className="text-xs font-mono font-semibold text-slate-200">
-                                    {row.distinctArrangementsSeen}/{row.permCount}
-                                  </span>
-                                </>
-                              ) : (
-                                <span className="text-sm font-bold font-mono text-emerald-300">
-                                  {row.hits} / {analysis.observations}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-
-                          {isHovered && (
-                            <div className="mt-1.5 text-xs text-emerald-200 tabular-nums">
-                              {row.lastSeenDrawNo != null
-                                ? `Last seen #${row.lastSeenDrawNo} (${row.lastSeenDate}) · click to inspect draw proof & bet tradeoffs`
-                                : 'Not observed in this window · click to inspect draw proof & bet tradeoffs'}
-                            </div>
-                          )}
-                        </button>
+                            )}
+                          </button>
+                          {isSelected && renderInlineDrawer()}
+                        </div>
                       );
                     })}
                   </div>
@@ -2118,8 +2157,6 @@ export default function InsightsExplorer({
                 )}
               </section>
             )}
-
-            {(activeLens === 'recurrence' || (activeLens === 'all' && mobileSection === 'combos')) && mobileInspector}
 
             {/* 2. 4D Roll 10-Ending Heatmap Matrix */}
             {showRoll && (
