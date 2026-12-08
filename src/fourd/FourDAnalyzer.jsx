@@ -4,8 +4,8 @@ import { FOURD_SEED_DRAWS } from './seedDraws.js';
 import { permCount } from '../engines/fourd/betMath.js';
 import { NUMBER_SPACE } from '../engines/fourd/constants.js';
 import {
-  slipSummary, slipReplay, legNotOffered, legEmpty, legCostPerDraw,
-  legPayoutTable, LEG_TYPES, MAX_STAKE, normalizeStake,
+  slipSummary, slipFrontier, slipCombinedPayouts, slipReplayCurve,
+  legNotOffered, legEmpty, LEG_TYPES, MAX_STAKE, normalizeStake,
   createBetGrid, toggleBetType, setBetStake, selectedLegsFromGrid,
   rebalanceBetGrid, applyAddIbet, serializeBetGrid, draftForValue, offerForSlip,
 } from '../engines/fourd/slip.js';
@@ -16,7 +16,7 @@ import {
   numberContextFromAnalysis,
   pct,
 } from '../engines/fourd/drawStats.js';
-import InsightsExplorer, { BetTradeoffTable } from './InsightsExplorer.jsx';
+import InsightsExplorer from './InsightsExplorer.jsx';
 
 // 4D analyzer — full UI over the verified engines. Every displayed number is
 // read straight out of an engine function (the quality bar: UI matches engines
@@ -221,6 +221,7 @@ function nextDrawDate(from = new Date()) {
 }
 
 function PlannerNumberContext({ number, missingDigits, analysis, insightsWindow }) {
+  const [open, setOpen] = useState(false);
   const ctx = useMemo(
     () => (missingDigits === 0 ? numberContextFromAnalysis(number, analysis) : null),
     [missingDigits, number, analysis],
@@ -230,17 +231,33 @@ function PlannerNumberContext({ number, missingDigits, analysis, insightsWindow 
     : `Last ${analysis.drawsAnalyzed} eligible draws`;
 
   return (
-    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-xl space-y-3">
-      <div>
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <h2 className="text-base font-bold text-white">Number context</h2>
-          <span className="text-xs text-slate-200 bg-slate-950 border border-slate-700 rounded-full px-2.5 py-0.5 font-semibold">
-            {windowLabel}
-          </span>
+    <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-4 shadow-xl space-y-2.5">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <h2 className="text-sm sm:text-base font-bold text-white">Number context</h2>
+            {missingDigits === 0 && ctx && analysis.drawsAnalyzed > 0 && (
+              <span className="text-[12px] text-slate-300 tabular-nums">
+                {ctx.structure.label} · <strong className="text-emerald-300">{ctx.exactHits}</strong> exact / <strong className="text-emerald-300">{ctx.familyHits}</strong> family
+              </span>
+            )}
+          </div>
         </div>
-        <p className="text-xs text-slate-300 mt-1">
-          How often did this number &amp; family open recently, and what does each bet cover?
-        </p>
+        {missingDigits === 0 && ctx && analysis.drawsAnalyzed > 0 && (
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-controls="planner-number-context-body"
+            onClick={() => setOpen(v => !v)}
+            className={`shrink-0 px-2.5 py-1 rounded-lg text-[12px] font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+              open
+                ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
+                : 'border-slate-700 bg-slate-950/60 text-slate-200 hover:border-slate-500 hover:text-white'
+            }`}
+          >
+            {open ? 'Hide ▴' : 'Details ▾'}
+          </button>
+        )}
       </div>
 
       {missingDigits > 0 ? (
@@ -252,11 +269,16 @@ function PlannerNumberContext({ number, missingDigits, analysis, insightsWindow 
         <p className="text-xs text-slate-300 leading-relaxed">
           No eligible non-Sweep draws are loaded to evaluate <span className="font-mono font-bold text-white">{number}</span>.
         </p>
-      ) : (
-        <>
-          <div className="text-xs text-slate-200">
-            <span className="font-bold text-white">{ctx.structure.label}</span> · {ctx.permCount} arrangement{ctx.permCount === 1 ? '' : 's'} · family{' '}
-            <span className="font-mono font-bold text-white">{ctx.familyKey}</span>
+      ) : open && (
+        <div id="planner-number-context-body" className="space-y-3 pt-1 border-t border-slate-800/80">
+          <div className="flex items-center justify-between gap-2 flex-wrap text-xs text-slate-200">
+            <span>
+              <span className="font-bold text-white">{ctx.structure.label}</span> · {ctx.permCount} arrangement{ctx.permCount === 1 ? '' : 's'} · family{' '}
+              <span className="font-mono font-bold text-white">{ctx.familyKey}</span>
+            </span>
+            <span className="text-[12px] text-slate-200 bg-slate-950 border border-slate-700 rounded-full px-2.5 py-0.5 font-semibold">
+              {windowLabel}
+            </span>
           </div>
 
           <div className="grid grid-cols-2 gap-2 tabular-nums">
@@ -282,69 +304,57 @@ function PlannerNumberContext({ number, missingDigits, analysis, insightsWindow 
             </div>
           </div>
 
-          <details className="bg-slate-950/50 border border-slate-800 rounded-xl p-3">
-            <summary className="cursor-pointer select-none text-xs font-semibold text-emerald-300 hover:text-emerald-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded">
-              Digits, pairs &amp; bet-type tradeoffs
-            </summary>
-            <div className="mt-3 space-y-3 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 tabular-nums">
-                <div className="space-y-1">
-                  <div className="font-semibold text-white">Digits in {ctx.number}</div>
-                  {ctx.digits.map(d => (
-                    <div key={d.digit} className="flex justify-between text-slate-200">
-                      <span className="font-mono font-bold text-white">Digit {d.digit}</span>
-                      <span className="font-mono">{d.occurrences} ({pct(d.share, 1)})</span>
-                    </div>
-                  ))}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs tabular-nums bg-slate-950/50 border border-slate-800 rounded-xl p-3">
+            <div className="space-y-1">
+              <div className="font-semibold text-white">Digits in {ctx.number}</div>
+              {ctx.digits.map(d => (
+                <div key={d.digit} className="flex justify-between text-slate-200">
+                  <span className="font-mono font-bold text-white">Digit {d.digit}</span>
+                  <span className="font-mono">{d.occurrences} ({pct(d.share, 1)})</span>
                 </div>
-                <div className="space-y-1">
-                  <div className="font-semibold text-white">Pairs in {ctx.number}</div>
-                  {ctx.pairs.map(p => (
-                    <div key={p.pair} className="flex justify-between text-slate-200">
-                      <span className="font-mono font-bold text-white">{p.pair}</span>
-                      <span className="font-mono">{p.hits} / {ctx.observations} ({pct(p.rate, 1)})</span>
-                    </div>
-                  ))}
+              ))}
+            </div>
+            <div className="space-y-1">
+              <div className="font-semibold text-white">Pairs in {ctx.number}</div>
+              {ctx.pairs.map(p => (
+                <div key={p.pair} className="flex justify-between text-slate-200">
+                  <span className="font-mono font-bold text-white">{p.pair}</span>
+                  <span className="font-mono">{p.hits} / {ctx.observations} ({pct(p.rate, 1)})</span>
                 </div>
-              </div>
+              ))}
+            </div>
+          </div>
 
-              {ctx.observedArrangements.length > 0 && (
-                <div className="space-y-1 border-t border-slate-800 pt-2">
-                  <div className="font-semibold text-white">Observed arrangements in family {ctx.familyKey}</div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {ctx.observedArrangements.map(a => (
-                      <span key={a.number} className="font-mono text-xs font-semibold bg-slate-900 border border-slate-700 text-slate-100 px-2 py-0.5 rounded">
-                        {a.number} <span className="text-emerald-300">({a.hits}×)</span>
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {ctx.exactDraws.length > 0 && (
-                <div className="space-y-1 border-t border-slate-800 pt-2">
-                  <div className="font-semibold text-white">Dated exact hits</div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {ctx.exactDraws.map(d => (
-                      <span key={d.drawNo} className="font-mono text-xs font-semibold bg-slate-900 border border-slate-700 text-slate-100 px-2 py-0.5 rounded">
-                        #{d.drawNo} ({d.items.map(i => i.tierLabel).join(', ')})
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div className="space-y-1.5 border-t border-slate-800 pt-2">
-                <div className="font-semibold text-white">Bet-type tradeoffs</div>
-                <BetTradeoffTable tradeoffs={ctx.betTradeoffs} />
+          {ctx.observedArrangements.length > 0 && (
+            <div className="space-y-1 text-xs">
+              <div className="font-semibold text-white">Observed arrangements in family {ctx.familyKey}</div>
+              <div className="flex flex-wrap gap-1.5">
+                {ctx.observedArrangements.map(a => (
+                  <span key={a.number} className="font-mono text-xs font-semibold bg-slate-950 border border-slate-700 text-slate-100 px-2 py-0.5 rounded">
+                    {a.number} <span className="text-emerald-300">({a.hits}×)</span>
+                  </span>
+                ))}
               </div>
             </div>
-          </details>
+          )}
+
+          {ctx.exactDraws.length > 0 && (
+            <div className="space-y-1 text-xs">
+              <div className="font-semibold text-white">Dated exact hits</div>
+              <div className="flex flex-wrap gap-1.5">
+                {ctx.exactDraws.map(d => (
+                  <span key={d.drawNo} className="font-mono text-xs font-semibold bg-slate-950 border border-slate-700 text-slate-100 px-2 py-0.5 rounded">
+                    #{d.drawNo} · {d.date} ({d.items.map(i => i.tierLabel).join(', ')})
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
 
           <p className="text-xs text-slate-300 leading-relaxed">
             Descriptive context only — never changes your bets, stakes, or next-draw odds.
           </p>
-        </>
+        </div>
       )}
     </div>
   );
@@ -363,6 +373,8 @@ function PlannerTab({
 }) {
   const [budgetNote, setBudgetNote] = useState('');
   const [addIbetOffer, setAddIbetOffer] = useState(null); // { amt, number, gridKey } | null
+  const [payoutView, setPayoutView] = useState('combined'); // 'combined' | 'byBet'
+  const [replayView, setReplayView] = useState('curve'); // 'curve' | 'hits'
 
   // Partial input reads as its left-aligned digits (typing 8·8·8 prices 8880 —
   // the mockup's pad-right behaviour); a hint says how many digits are missing.
@@ -370,7 +382,7 @@ function PlannerTab({
   const missingDigits = digits.filter(d => d === '').length;
 
   // Canonical lowering: the SELECTED rows only, fixed LEG_TYPES order — the
-  // legs array that feeds slipSummary / slipReplay / the payout tables.
+  // legs array that feeds slipSummary / slipReplayCurve / the payout tables.
   const gridKey = serializeBetGrid(betGrid);
   const legs = useMemo(
     () => selectedLegsFromGrid(betGrid),
@@ -383,9 +395,19 @@ function PlannerTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [n, days, gridKey],
   );
+  const frontier = useMemo(
+    () => slipFrontier({ number: n, legs }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [n, gridKey],
+  );
+  const combinedPayouts = useMemo(
+    () => slipCombinedPayouts({ number: n, legs }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [n, gridKey],
+  );
   const activeLegs = legs.filter(l => !legNotOffered(l, n) && !legEmpty(l));
   const replayResult = useMemo(
-    () => slipReplay({ number: n, legs, draws }),
+    () => slipReplayCurve({ number: n, legs, draws }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [n, gridKey, draws],
   );
@@ -600,6 +622,85 @@ function PlannerTab({
         </div>
       </div>
 
+      {/* RISK VS HIT-CHANCE FRONTIER */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-4 shadow-xl space-y-2.5">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <h2 className="text-base font-bold text-white">Risk vs Hit-Chance Frontier</h2>
+          <span className={`text-[12px] font-semibold px-2.5 py-0.5 rounded-full border ${
+            frontier.referencePool === 'small'
+              ? 'border-pink-500/40 bg-pink-500/10 text-pink-200'
+              : 'border-sky-500/40 bg-sky-500/10 text-sky-200'
+          }`}>
+            Per-$1 unit · {frontier.referencePool === 'small' ? 'Small pool' : 'Big pool'}
+          </span>
+        </div>
+        <p className="text-xs text-slate-300 leading-snug">
+          {frontier.isMixed
+            ? `Mixed slip — comparing per-$1 Big unit on ${n} (Small-only bets excluded from Big unit).`
+            : `Per-$1 unit comparison across all 4 bet types on ${n}.`}
+          {days > 1 && ` Multi-day (${days}d) scaling is in This slip.`}
+        </p>
+        {(() => {
+          const maxHit = Math.max(0.001, ...frontier.rows.map(r => r.pAnyPrize || 0));
+          return (
+            <div className="space-y-2">
+              {frontier.rows.map(row => {
+                const hitPct = row.pAnyPrize != null ? `${(row.pAnyPrize * 100).toFixed(2).replace(/\.?0+$/, '')}%` : null;
+                const barPct = row.pAnyPrize != null ? Math.max(4, Math.round((row.pAnyPrize / maxHit) * 100)) : 0;
+                return (
+                  <div
+                    key={row.type}
+                    className={`rounded-xl border px-3 py-2.5 transition ${
+                      !row.offered
+                        ? 'border-amber-700/50 bg-amber-950/20'
+                        : row.activeOnSlip
+                          ? 'border-emerald-500/70 bg-emerald-500/10'
+                          : 'border-slate-800 bg-slate-950/50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-xs font-extrabold text-white">{BET_TYPE_LABELS[row.type]}</span>
+                        {row.activeOnSlip && (
+                          <span className="text-[12px] font-bold px-2 py-0.5 rounded-full border border-emerald-500/50 bg-emerald-500/15 text-emerald-200">
+                            On slip
+                          </span>
+                        )}
+                        {!row.offered && (
+                          <span className="text-[12px] font-bold px-2 py-0.5 rounded-full border border-amber-500/40 bg-amber-500/10 text-amber-300">
+                            N/A · Rule 2.5
+                          </span>
+                        )}
+                      </div>
+                      {row.offered && (
+                        <span className="text-[12px] font-mono font-bold text-emerald-300 tabular-nums">
+                          Hit {hitPct}
+                        </span>
+                      )}
+                    </div>
+                    {row.offered ? (
+                      <>
+                        <div className="mt-1.5 h-1.5 rounded-full bg-slate-800 overflow-hidden" aria-hidden="true">
+                          <div className="h-full rounded-full bg-emerald-500" style={{ width: `${barPct}%` }} />
+                        </div>
+                        <div className="mt-1.5 flex items-center justify-between gap-2 flex-wrap text-[12px] text-slate-300 font-mono tabular-nums">
+                          <span>Covers {row.distinctCovered} · Unit ${row.unitCost}</span>
+                          <span>1st {money(row.maxFirstPrize)} · SD/$1 ${row.sdPerDollar.toFixed(2)} · {(row.rtpPerDollar * 100).toFixed(1)}¢/$1</span>
+                        </div>
+                      </>
+                    ) : (
+                      <p className="text-[12px] text-amber-300/90 mt-1">
+                        Not offered on {n} (one arrangement only).
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })()}
+      </div>
+
       {/* COMBINED SUMMARY (merged: price + up-to + next draw + split bars + honest line) */}
       <div id="slip-summary" className="bg-gradient-to-br from-emerald-950 to-slate-900 border border-emerald-800 rounded-xl sm:rounded-2xl p-3 sm:p-4 shadow-xl scroll-mt-4">
         <div className="flex justify-between items-baseline gap-2 flex-wrap">
@@ -666,43 +767,122 @@ function PlannerTab({
 
       {/* WHAT EACH BET PAYS */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-4 shadow-xl">
-        <h2 className="text-base font-bold text-white">
-          What each bet pays <span className="text-slate-400 font-semibold text-xs">— per draw, if the number places</span>
-        </h2>
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <h2 className="text-base font-bold text-white">
+            What each bet pays <span className="text-slate-400 font-semibold text-xs">— per draw</span>
+          </h2>
+          <div className="inline-flex bg-slate-950 border border-slate-700 rounded-lg p-0.5" role="group" aria-label="Payout view">
+            {[
+              { id: 'combined', label: 'Combined' },
+              { id: 'byBet', label: 'By bet' },
+            ].map(v => {
+              const active = payoutView === v.id;
+              return (
+                <button
+                  key={v.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setPayoutView(v.id)}
+                  className={`px-2.5 py-1 rounded-md text-[12px] font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                    active ? 'bg-emerald-500 text-slate-950' : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {v.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
         {activeLegs.length === 0 ? (
           <p className="text-xs text-slate-400 mt-3">No active bets — select a bet type and enter an amount above.</p>
+        ) : payoutView === 'combined' ? (
+          (() => {
+            const showBigCol = combinedPayouts.tiers.some(t => t.big > 0);
+            const showSmallCol = combinedPayouts.tiers.some(t => t.small > 0);
+            const showTotalCol = showBigCol && showSmallCol;
+            return (
+              <div className="mt-2 space-y-2">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-slate-400">
+                      <th className="text-left py-1.5 font-extrabold tracking-wider uppercase text-[12px]">Prize</th>
+                      {showBigCol && (
+                        <th className="text-right py-1.5 font-extrabold tracking-wider uppercase text-[12px] text-sky-300">Big win</th>
+                      )}
+                      {showSmallCol && (
+                        <th className="text-right py-1.5 font-extrabold tracking-wider uppercase text-[12px] text-pink-300">Small win</th>
+                      )}
+                      {showTotalCol && (
+                        <th className="text-right py-1.5 font-extrabold tracking-wider uppercase text-[12px] text-emerald-300">Total</th>
+                      )}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {combinedPayouts.tiers.map(t => (
+                      <tr key={t.key} className="border-b border-slate-800/50 last:border-0">
+                        <td className="py-1.5 text-slate-300 text-[12px] font-semibold">{t.label}</td>
+                        {showBigCol && (
+                          <td className={`py-1.5 text-right font-mono font-bold ${t.big > 0 ? 'text-sky-300' : 'text-slate-600'}`}>
+                            {t.big > 0 ? money(t.big) : '—'}
+                          </td>
+                        )}
+                        {showSmallCol && (
+                          <td className={`py-1.5 text-right font-mono font-bold ${t.small > 0 ? 'text-pink-300' : 'text-slate-600'}`}>
+                            {t.small > 0 ? money(t.small) : '—'}
+                          </td>
+                        )}
+                        {showTotalCol && (
+                          <td className={`py-1.5 text-right font-mono font-bold ${t.total > 0 ? 'text-emerald-300' : 'text-slate-600'}`}>
+                            {t.total > 0 ? money(t.total) : '—'}
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <p className="text-[12px] text-slate-400 leading-relaxed">
+                  Exact-number single-tier sum across active bets (never ×perms or ×10).
+                </p>
+              </div>
+            );
+          })()
         ) : (
           <div className="mt-1">
-            {legs.map(leg => {
-              if (legNotOffered(leg, n) || legEmpty(leg)) return null;
-              const rows = legPayoutTable(leg, n);
-              const cost = legCostPerDraw(leg, n);
-              const suffix = leg.type === 'system' ? ` · ×${permCount(n)} arrangements`
+            {combinedPayouts.byLeg.map(leg => {
+              const suffix = leg.type === 'system' ? ` · ×${leg.perms} arrangements`
                 : leg.type === 'roll' ? ' · ×10 numbers' : '';
               return (
                 <div key={leg.type} className="mt-4 first:mt-2">
                   <h3 className="text-sm font-bold text-slate-200">
                     {BET_TYPE_LABELS[leg.type]}{' '}
-                    <span className="text-slate-400 font-semibold">· {money(cost)} per draw{suffix}</span>
+                    <span className="text-slate-400 font-semibold">· {money(leg.costPerDraw)} per draw{suffix}</span>
                   </h3>
                   <table className="w-full text-xs mt-1.5">
                     <thead>
                       <tr className="border-b border-slate-800 text-slate-400">
                         <th className="text-left py-1.5 font-extrabold tracking-wider uppercase text-[12px]">Prize</th>
-                        <th className="text-right py-1.5 font-extrabold tracking-wider uppercase text-[12px] text-sky-300">Big win</th>
-                        <th className="text-right py-1.5 font-extrabold tracking-wider uppercase text-[12px] text-pink-300">Small win</th>
+                        {leg.hasBig && (
+                          <th className="text-right py-1.5 font-extrabold tracking-wider uppercase text-[12px] text-sky-300">Big win</th>
+                        )}
+                        {leg.hasSmall && (
+                          <th className="text-right py-1.5 font-extrabold tracking-wider uppercase text-[12px] text-pink-300">Small win</th>
+                        )}
                       </tr>
                     </thead>
                     <tbody>
-                      {rows.map(r => (
+                      {leg.rows.map(r => (
                         <tr key={r.label} className="border-b border-slate-800/50 last:border-0">
                           <td className="py-1.5 text-slate-300 text-[12px] font-semibold">{r.label}</td>
-                          <td className={`py-1.5 text-right font-mono font-bold ${leg.big > 0 && r.big != null ? 'text-sky-300' : 'text-slate-700'}`}>
-                            {leg.big > 0 && r.big != null ? money(r.big * leg.big) : '—'}
-                          </td>
-                          <td className={`py-1.5 text-right font-mono font-bold ${leg.small > 0 && r.small != null ? 'text-pink-300' : 'text-slate-700'}`}>
-                            {leg.small > 0 && r.small != null ? money(r.small * leg.small) : '—'}
-                          </td>
+                          {leg.hasBig && (
+                            <td className={`py-1.5 text-right font-mono font-bold ${r.big != null ? 'text-sky-300' : 'text-slate-600'}`}>
+                              {r.big != null ? money(r.big) : '—'}
+                            </td>
+                          )}
+                          {leg.hasSmall && (
+                            <td className={`py-1.5 text-right font-mono font-bold ${r.small != null ? 'text-pink-300' : 'text-slate-600'}`}>
+                              {r.small != null ? money(r.small) : '—'}
+                            </td>
+                          )}
                         </tr>
                       ))}
                     </tbody>
@@ -721,7 +901,30 @@ function PlannerTab({
 
       {/* REPLAY */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-4 shadow-xl">
-        <h2 className="text-base font-bold text-white">How this slip has done</h2>
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <h2 className="text-base font-bold text-white">How this slip has done</h2>
+          <div className="inline-flex bg-slate-950 border border-slate-700 rounded-lg p-0.5" role="group" aria-label="Replay view">
+            {[
+              { id: 'curve', label: 'Curve' },
+              { id: 'hits', label: `Hits (${replayResult.hitRows.length})` },
+            ].map(v => {
+              const active = replayView === v.id;
+              return (
+                <button
+                  key={v.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setReplayView(v.id)}
+                  className={`px-2.5 py-1 rounded-md text-[12px] font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                    active ? 'bg-emerald-500 text-slate-950' : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {v.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
         <p className="text-slate-400 text-xs leading-relaxed mt-0.5">
           All bets combined, replayed automatically against our archive{days > 1 ? ' — per-draw stakes' : ''}.
         </p>
@@ -730,7 +933,7 @@ function PlannerTab({
             <span className="text-[12px] font-extrabold tracking-wider uppercase text-slate-400">
               {replayResult.drawsPlayed} archived draws
             </span>
-            <span className={`text-lg font-extrabold ${!hasActive ? 'text-slate-700' : replayResult.net < 0 ? 'text-rose-400' : 'text-emerald-300'}`}>
+            <span className={`text-lg font-extrabold font-mono tabular-nums ${!hasActive ? 'text-slate-700' : replayResult.net < 0 ? 'text-rose-400' : 'text-emerald-300'}`}>
               {!hasActive ? '—' : (replayResult.net < 0 ? '–' : '+') + money(Math.abs(replayResult.net))}
             </span>
           </div>
@@ -742,16 +945,75 @@ function PlannerTab({
               : 'Add an active bet to see the replay.'}
           </div>
         </div>
-        {hasActive && (
-          replayResult.perDraw.length ? (
-            <div className="flex flex-wrap gap-1.5 mt-3">
-              {replayResult.perDraw.slice(0, 12).map(h => (
-                <span key={h.drawNo} className="text-[12px] font-bold border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 px-2.5 py-1 rounded-full">
-                  #{h.drawNo} · {money(h.won)}
+        {hasActive && replayView === 'curve' && replayResult.points.length > 0 && (() => {
+          const pts = replayResult.points;
+          const lo = Math.min(0, replayResult.minNet);
+          const hi = Math.max(0, replayResult.maxNet);
+          const span = Math.max(1, hi - lo);
+          const W = 320;
+          const H = 88;
+          const padY = 8;
+          const yFor = (val) => padY + ((hi - val) / span) * (H - padY * 2);
+          const xFor = (idx) => (pts.length === 1 ? W / 2 : (idx / (pts.length - 1)) * W);
+          const poly = pts.map((p, i) => `${xFor(i).toFixed(1)},${yFor(p.cumulativeNet).toFixed(1)}`).join(' ');
+          const zeroY = yFor(0);
+          const stroke = replayResult.finalNet >= 0 ? '#34d399' : '#fb7185';
+          const peakIdx = replayResult.peakDraw
+            ? pts.findIndex(p => p.drawNo === replayResult.peakDraw.drawNo)
+            : -1;
+          return (
+            <div className="mt-3 bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap text-[12px] text-slate-300 tabular-nums">
+                <span>Cumulative P&amp;L (#{pts[0].drawNo} → #{pts[pts.length - 1].drawNo})</span>
+                {replayResult.peakDraw && (
+                  <span className="font-mono text-emerald-300">
+                    Peak #{replayResult.peakDraw.drawNo} ({(replayResult.peakDraw.cumulativeNet < 0 ? '–' : '+') + money(Math.abs(replayResult.peakDraw.cumulativeNet))})
+                  </span>
+                )}
+              </div>
+              <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-24 block" role="img" aria-label="Cumulative replay profit and loss curve">
+                <line x1="0" y1={zeroY} x2={W} y2={zeroY} stroke="#475569" strokeDasharray="4 3" strokeWidth="1" />
+                {pts.length > 1 && (
+                  <polyline fill="none" stroke={stroke} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" points={poly} />
+                )}
+                {pts.length === 1 && (
+                  <circle cx={xFor(0)} cy={yFor(pts[0].cumulativeNet)} r="3.5" fill={stroke} />
+                )}
+                {pts.length > 1 && peakIdx >= 0 && (
+                  <circle cx={xFor(peakIdx)} cy={yFor(pts[peakIdx].cumulativeNet)} r="3" fill="#34d399" />
+                )}
+              </svg>
+              <div className="flex items-center justify-between gap-2 flex-wrap text-[12px] font-mono text-slate-400 tabular-nums">
+                <span>Low {(replayResult.minNet < 0 ? '–' : '+') + money(Math.abs(replayResult.minNet))}</span>
+                <span>High {(replayResult.maxNet < 0 ? '–' : '+') + money(Math.abs(replayResult.maxNet))}</span>
+                <span className={replayResult.finalNet >= 0 ? 'text-emerald-300 font-bold' : 'text-rose-300 font-bold'}>
+                  End {(replayResult.finalNet < 0 ? '–' : '+') + money(Math.abs(replayResult.finalNet))}
                 </span>
+              </div>
+            </div>
+          );
+        })()}
+        {hasActive && replayView === 'hits' && (
+          replayResult.hitRows.length ? (
+            <div className="space-y-1.5 mt-3">
+              {replayResult.hitRows.slice(0, 12).map(h => (
+                <div key={h.drawNo} className="flex items-center justify-between gap-2 flex-wrap rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[12px] tabular-nums">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-mono font-bold text-emerald-200">#{h.drawNo}</span>
+                    <span className="text-slate-300">{h.date}</span>
+                    <div className="flex flex-wrap gap-1">
+                      {h.legs.map((l, idx) => (
+                        <span key={`${l.type}-${l.pool}-${idx}`} className="px-1.5 py-0.5 rounded bg-slate-950/80 border border-slate-700 text-slate-200 font-mono">
+                          {BET_TYPE_LABELS[l.type]} {l.pool === 'big' ? 'Big' : 'Small'} {money(l.won)}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <span className="font-mono font-extrabold text-emerald-300">{money(h.won)}</span>
+                </div>
               ))}
-              {replayResult.perDraw.length > 12 && (
-                <span className="text-[12px] text-slate-400 self-center">+{replayResult.perDraw.length - 12} more winning draws</span>
+              {replayResult.hitRows.length > 12 && (
+                <div className="text-[12px] text-slate-400 pt-1">+{replayResult.hitRows.length - 12} more winning draws</div>
               )}
             </div>
           ) : (
@@ -1214,7 +1476,7 @@ export default function FourDAnalyzer() {
       </header>
 
       {/* Tab navigation: 1-tap pills on mobile, tab row on >=sm */}
-      <div className="grid grid-cols-4 gap-1 sm:hidden bg-slate-900/80 border border-slate-700 rounded-xl p-1" role="tablist" aria-label="4D section">
+      <div className="grid grid-cols-4 gap-1 sm:hidden bg-slate-900/80 border border-slate-700 rounded-xl p-1" aria-label="4D section">
         {TABS.map(t => {
           const active = activeTab === t.id;
           return (

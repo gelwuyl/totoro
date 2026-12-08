@@ -443,7 +443,7 @@ function EmpiricalProofStrip({ chi, drawsCounted, edgeState, open, analysis, sou
 
 // ---------- Compact Bet-Type Tradeoff Matrix ----------
 
-export function BetTradeoffTable({ tradeoffs }) {
+function BetTradeoffTable({ tradeoffs }) {
   if (!tradeoffs) return null;
   const rows = [
     { label: 'Ordinary', data: tradeoffs.ordinary },
@@ -1496,20 +1496,45 @@ export default function InsightsExplorer({
     );
   };
 
-  const mobileInspector = activeSelection ? renderInlineDrawer() : null;
-
   const isChecking = refreshState.status === 'checking';
   const showRecurrence = activeLens === 'all' || activeLens === 'recurrence';
   const showRoll = activeLens === 'all' || activeLens === 'roll';
   const showStructures = activeLens === 'all' || activeLens === 'structures';
   const showDigits = activeLens === 'all' || activeLens === 'digits';
+  const allowCombosDrawer = activeLens !== 'all' || mobileSection === 'combos';
+  const allowRollDrawer = activeLens !== 'all' || mobileSection === 'roll';
+  const allowStructuresDrawer = activeLens !== 'all' || mobileSection === 'structures';
+  const allowDigitsDrawer = activeLens !== 'all' || mobileSection === 'digits';
   const recurrenceInlineMatched = Boolean(
     activeSelection
     && showRecurrence
+    && allowCombosDrawer
     && visibleRows.some(row => {
       const rowKey = isExactListMode ? row.number : row.familyKey;
       return activeSelection.kind === (isExactListMode ? 'exact' : 'family') && activeSelection.key === rowKey;
     }),
+  );
+  const rollInlineMatched = Boolean(
+    activeSelection
+    && showRoll
+    && allowRollDrawer
+    && visibleRolls.some(r => (
+      (activeSelection.kind === 'rollAnchor' && activeSelection.key === r.rollKey)
+      || (activeSelection.kind === 'exact' && activeSelection.key.startsWith(r.prefix))
+    )),
+  );
+  const structuresInlineMatched = Boolean(
+    activeSelection
+    && showStructures
+    && allowStructuresDrawer
+    && activeSelection.kind === 'structure'
+    && analysis.structures.some(s => s.id === activeSelection.key),
+  );
+  const digitsInlineMatched = Boolean(
+    activeSelection
+    && showDigits
+    && allowDigitsDrawer
+    && (activeSelection.kind === 'digit' || activeSelection.kind === 'digitPos'),
   );
 
   return (
@@ -2121,7 +2146,7 @@ export default function InsightsExplorer({
                               </div>
                             )}
                           </button>
-                          {isSelected && renderInlineDrawer()}
+                          {isSelected && allowCombosDrawer && renderInlineDrawer()}
                         </div>
                       );
                     })}
@@ -2160,7 +2185,7 @@ export default function InsightsExplorer({
 
             {/* 2. 4D Roll 10-Ending Heatmap Matrix */}
             {showRoll && (
-              <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xl space-y-3.5">
+              <section className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-5 shadow-xl space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
                   <div>
                     <h3 className="text-lg font-bold text-white">4D Roll anchors (ABC_)</h3>
@@ -2204,6 +2229,8 @@ export default function InsightsExplorer({
                   )}
                 </div>
 
+                {activeSelection && !rollInlineMatched && (activeLens === 'roll' || (activeLens === 'all' && mobileSection === 'roll')) && renderInlineDrawer()}
+
                 {visibleRolls.length === 0 ? (
                   <div className="text-xs text-slate-300 py-2 flex flex-wrap items-center gap-2">
                     <span>
@@ -2224,60 +2251,62 @@ export default function InsightsExplorer({
                     )}
                   </div>
                 ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full min-w-[460px] text-xs tabular-nums border-separate border-spacing-y-1.5">
-                      <thead>
-                        <tr className="text-slate-300">
-                          <th className="text-left font-semibold pb-1 pr-2">Prefix</th>
-                          {Array.from({ length: 10 }, (_, d) => (
-                            <th key={d} className="text-center font-mono font-semibold pb-1 px-0.5">_{d}</th>
-                          ))}
-                          <th className="text-right font-semibold pb-1 pl-2">Seen</th>
-                          <th className="text-right font-semibold pb-1 pl-2">Hits</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {visibleRolls.map(r => {
-                          const isSelected = activeSelection?.kind === 'rollAnchor' && activeSelection?.key === r.rollKey;
-                          const isMatch = Boolean(linkedFocus?.isFocused && linkedFocus.matchingPrefixesSet?.has(r.rollKey));
-                          const hitByEnding = new Map(r.matchingNumbers.map(m => [m.number[3], m.hits]));
-                          return (
-                            <tr key={r.rollKey}>
-                              <td className="pr-2">
+                  <>
+                    {/* Mobile 2x5 grid cards (zero horizontal scroll) */}
+                    <div className="sm:hidden space-y-2">
+                      {visibleRolls.map(r => {
+                        const isSelected = activeSelection?.kind === 'rollAnchor' && activeSelection?.key === r.rollKey;
+                        const cardHasSelectedExact = activeSelection?.kind === 'exact' && activeSelection?.key.startsWith(r.prefix);
+                        const isMatch = Boolean(linkedFocus?.isFocused && linkedFocus.matchingPrefixesSet?.has(r.rollKey));
+                        const hitByEnding = new Map(r.matchingNumbers.map(m => [m.number[3], m.hits]));
+                        return (
+                          <div key={r.rollKey}>
+                            <div className={`rounded-xl border p-2.5 space-y-2 transition ${
+                              isSelected || cardHasSelectedExact
+                                ? 'border-emerald-500 bg-emerald-500/10'
+                                : isMatch
+                                  ? 'border-emerald-500/50 bg-emerald-500/5'
+                                  : 'border-slate-800 bg-slate-950/50'
+                            }`}>
+                              <div className="flex items-center justify-between gap-2">
                                 <button
                                   type="button"
                                   aria-pressed={isSelected}
-                                  onClick={() => selectItem({ kind: 'rollAnchor', key: r.rollKey }, 'roll')}
-                                  className={`px-2.5 py-1.5 rounded-lg border font-mono text-sm font-extrabold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                                  aria-expanded={isSelected}
+                                  onClick={() => (isSelected ? resetFocus() : selectItem({ kind: 'rollAnchor', key: r.rollKey }, 'roll'))}
+                                  className={`px-2.5 py-1 rounded-lg border font-mono text-sm font-extrabold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                                     isSelected
-                                      ? 'border-emerald-500 bg-emerald-500/15 text-white'
-                                      : isMatch
-                                        ? 'border-emerald-500/60 bg-emerald-500/10 text-emerald-200 hover:border-emerald-400'
-                                        : 'border-slate-800 bg-slate-950/60 text-white hover:border-slate-600'
+                                      ? 'border-emerald-500 bg-emerald-500/20 text-white'
+                                      : 'border-slate-700 bg-slate-900 text-white hover:border-slate-500'
                                   }`}
                                 >
                                   {r.rollKey}
                                 </button>
-                              </td>
-                              {Array.from({ length: 10 }, (_, d) => {
-                                const num = `${r.prefix}${d}`;
-                                const hits = hitByEnding.get(String(d)) || 0;
-                                const cellSelected = activeSelection?.kind === 'exact' && activeSelection?.key === num;
-                                return (
-                                  <td key={d} className="px-0.5 text-center">
+                                <span className="text-[12px] font-mono text-slate-200 tabular-nums">
+                                  {r.distinctEndingsSeen}/10 seen · <strong className="text-emerald-300">{r.hits} hits</strong>
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-5 gap-1.5">
+                                {Array.from({ length: 10 }, (_, d) => {
+                                  const num = `${r.prefix}${d}`;
+                                  const hits = hitByEnding.get(String(d)) || 0;
+                                  const cellSelected = activeSelection?.kind === 'exact' && activeSelection?.key === num;
+                                  return (
                                     <button
+                                      key={d}
                                       type="button"
                                       aria-pressed={cellSelected}
+                                      aria-expanded={cellSelected}
                                       title={`${num}: ${hits} hit${hits === 1 ? '' : 's'}`}
-                                      onClick={() => selectItem({ kind: 'exact', key: num }, 'roll')}
-                                      className={`w-full h-8 rounded-md border font-mono text-xs font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                                      onClick={() => (cellSelected ? resetFocus() : selectItem({ kind: 'exact', key: num }, 'roll'))}
+                                      className={`min-h-[36px] rounded-md border font-mono text-[12px] font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                                         cellSelected
                                           ? 'ring-2 ring-white border-white text-white'
                                           : hits >= 2
                                             ? 'border-transparent text-white hover:opacity-90'
                                             : hits === 1
                                               ? 'border-transparent text-white hover:opacity-90'
-                                              : 'border-slate-800/80 bg-slate-950/50 text-slate-500 hover:border-slate-600 hover:text-slate-200'
+                                              : 'border-slate-800/80 bg-slate-900/70 text-slate-400 hover:border-slate-600 hover:text-slate-200'
                                       }`}
                                       style={
                                         hits >= 2
@@ -2287,23 +2316,110 @@ export default function InsightsExplorer({
                                             : undefined
                                       }
                                     >
-                                      {hits >= 2 ? `${d}·${hits}×` : hits === 1 ? d : '·'}
+                                      {hits >= 2 ? `${d}·${hits}×` : d}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                            {(isSelected || cardHasSelectedExact) && allowRollDrawer && renderInlineDrawer('mt-2')}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Desktop / >=sm 10-column table */}
+                    <div className="hidden sm:block overflow-x-auto">
+                      <table className="w-full min-w-[460px] text-xs tabular-nums border-separate border-spacing-y-1.5">
+                        <thead>
+                          <tr className="text-slate-300">
+                            <th className="text-left font-semibold pb-1 pr-2">Prefix</th>
+                            {Array.from({ length: 10 }, (_, d) => (
+                              <th key={d} className="text-center font-mono font-semibold pb-1 px-0.5">_{d}</th>
+                            ))}
+                            <th className="text-right font-semibold pb-1 pl-2">Seen</th>
+                            <th className="text-right font-semibold pb-1 pl-2">Hits</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {visibleRolls.map(r => {
+                            const isSelected = activeSelection?.kind === 'rollAnchor' && activeSelection?.key === r.rollKey;
+                            const cardHasSelectedExact = activeSelection?.kind === 'exact' && activeSelection?.key.startsWith(r.prefix);
+                            const isMatch = Boolean(linkedFocus?.isFocused && linkedFocus.matchingPrefixesSet?.has(r.rollKey));
+                            const hitByEnding = new Map(r.matchingNumbers.map(m => [m.number[3], m.hits]));
+                            return (
+                              <React.Fragment key={r.rollKey}>
+                                <tr>
+                                  <td className="pr-2">
+                                    <button
+                                      type="button"
+                                      aria-pressed={isSelected}
+                                      onClick={() => (isSelected ? resetFocus() : selectItem({ kind: 'rollAnchor', key: r.rollKey }, 'roll'))}
+                                      className={`px-2.5 py-1.5 rounded-lg border font-mono text-sm font-extrabold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                                        isSelected
+                                          ? 'border-emerald-500 bg-emerald-500/15 text-white'
+                                          : isMatch
+                                            ? 'border-emerald-500/60 bg-emerald-500/10 text-emerald-200 hover:border-emerald-400'
+                                            : 'border-slate-800 bg-slate-950/60 text-white hover:border-slate-600'
+                                      }`}
+                                    >
+                                      {r.rollKey}
                                     </button>
                                   </td>
-                                );
-                              })}
-                              <td className="pl-2 text-right font-mono font-semibold text-slate-200 whitespace-nowrap">
-                                {r.distinctEndingsSeen}/10
-                              </td>
-                              <td className="pl-2 text-right font-mono font-bold text-emerald-300 whitespace-nowrap">
-                                {r.hits}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
+                                  {Array.from({ length: 10 }, (_, d) => {
+                                    const num = `${r.prefix}${d}`;
+                                    const hits = hitByEnding.get(String(d)) || 0;
+                                    const cellSelected = activeSelection?.kind === 'exact' && activeSelection?.key === num;
+                                    return (
+                                      <td key={d} className="px-0.5 text-center">
+                                        <button
+                                          type="button"
+                                          aria-pressed={cellSelected}
+                                          title={`${num}: ${hits} hit${hits === 1 ? '' : 's'}`}
+                                          onClick={() => (cellSelected ? resetFocus() : selectItem({ kind: 'exact', key: num }, 'roll'))}
+                                          className={`w-full h-8 rounded-md border font-mono text-xs font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                                            cellSelected
+                                              ? 'ring-2 ring-white border-white text-white'
+                                              : hits >= 2
+                                                ? 'border-transparent text-white hover:opacity-90'
+                                                : hits === 1
+                                                  ? 'border-transparent text-white hover:opacity-90'
+                                                  : 'border-slate-800/80 bg-slate-950/50 text-slate-500 hover:border-slate-600 hover:text-slate-200'
+                                          }`}
+                                          style={
+                                            hits >= 2
+                                              ? { backgroundColor: CELL_ACCENT }
+                                              : hits === 1
+                                                ? { backgroundColor: CELL_PRIMARY }
+                                                : undefined
+                                          }
+                                        >
+                                          {hits >= 2 ? `${d}·${hits}×` : hits === 1 ? d : '·'}
+                                        </button>
+                                      </td>
+                                    );
+                                  })}
+                                  <td className="pl-2 text-right font-mono font-semibold text-slate-200 whitespace-nowrap">
+                                    {r.distinctEndingsSeen}/10
+                                  </td>
+                                  <td className="pl-2 text-right font-mono font-bold text-emerald-300 whitespace-nowrap">
+                                    {r.hits}
+                                  </td>
+                                </tr>
+                                {(isSelected || cardHasSelectedExact) && allowRollDrawer && (
+                                  <tr className="lg:hidden">
+                                    <td colSpan={13} className="pt-1 pb-2">
+                                      {renderInlineDrawer()}
+                                    </td>
+                                  </tr>
+                                )}
+                              </React.Fragment>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
                 )}
 
                 {filteredRolls.length > 8 && (
@@ -2336,11 +2452,9 @@ export default function InsightsExplorer({
               </section>
             )}
 
-            {(activeLens === 'roll' || (activeLens === 'all' && mobileSection === 'roll')) && mobileInspector}
-
             {/* 3. Number Structures — Pattern Diagrams + Observed vs Expected Dumbbell */}
             {showStructures && (
-              <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xl space-y-3.5">
+              <section className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-5 shadow-xl space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
                   <div>
                     <h3 className="text-lg font-bold text-white">Number structures &amp; bet-type fit</h3>
@@ -2360,6 +2474,8 @@ export default function InsightsExplorer({
                   </div>
                 </div>
 
+                {activeSelection && !structuresInlineMatched && (activeLens === 'structures' || (activeLens === 'all' && mobileSection === 'structures')) && renderInlineDrawer()}
+
                 <div className="space-y-2">
                   {analysis.structures.map(s => {
                     const isSelected = activeSelection?.kind === 'structure' && activeSelection?.key === s.id;
@@ -2373,93 +2489,94 @@ export default function InsightsExplorer({
                     const pills = betFitPillsForStructure(s.permCount);
 
                     return (
-                      <button
-                        key={s.id}
-                        type="button"
-                        aria-pressed={isSelected}
-                        onClick={() => selectItem({ kind: 'structure', key: s.id }, 'structures')}
-                        className={`w-full text-left rounded-xl border px-3.5 py-3 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-                          isSelected
-                            ? 'border-emerald-500 bg-emerald-500/10'
-                            : isMatch
-                              ? 'border-emerald-500/60 bg-emerald-500/5 hover:border-emerald-400'
-                              : 'border-slate-800 bg-slate-950/50 hover:border-slate-600'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <div className="flex items-center gap-2.5 flex-wrap">
-                            <StructureGlyph id={s.id} />
-                            <span className="text-sm font-bold text-white">{s.label}</span>
-                            <span className="text-xs text-slate-300 font-mono">{s.permCount}p</span>
-                            {isMatch && !isSelected && (
-                              <span className="text-xs font-semibold text-emerald-300 bg-emerald-500/15 border border-emerald-500/40 rounded px-1.5 py-0.5">
-                                Focus
-                              </span>
-                            )}
-                            <div className="flex flex-wrap gap-1">
-                              {pills.map(p => (
-                                <span
-                                  key={p.label}
-                                  className={`text-xs font-semibold px-1.5 py-0.5 rounded border ${
-                                    p.ok
-                                      ? 'border-slate-700 bg-slate-900 text-slate-200'
-                                      : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
-                                  }`}
-                                >
-                                  {p.label}
+                      <div key={s.id}>
+                        <button
+                          type="button"
+                          aria-pressed={isSelected}
+                          aria-expanded={isSelected}
+                          onClick={() => (isSelected ? resetFocus() : selectItem({ kind: 'structure', key: s.id }, 'structures'))}
+                          className={`w-full text-left rounded-xl border px-3 sm:px-3.5 py-2.5 sm:py-3 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                            isSelected
+                              ? 'border-emerald-500 bg-emerald-500/10'
+                              : isMatch
+                                ? 'border-emerald-500/60 bg-emerald-500/5 hover:border-emerald-400'
+                                : 'border-slate-800 bg-slate-950/50 hover:border-slate-600'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2.5 flex-wrap">
+                              <StructureGlyph id={s.id} />
+                              <span className="text-sm font-bold text-white">{s.label}</span>
+                              <span className="text-xs text-slate-300 font-mono">{s.permCount}p</span>
+                              {isMatch && !isSelected && (
+                                <span className="text-xs font-semibold text-emerald-300 bg-emerald-500/15 border border-emerald-500/40 rounded px-1.5 py-0.5">
+                                  Focus
                                 </span>
-                              ))}
+                              )}
+                              <div className="flex flex-wrap gap-1">
+                                {pills.map(p => (
+                                  <span
+                                    key={p.label}
+                                    className={`text-xs font-semibold px-1.5 py-0.5 rounded border ${
+                                      p.ok
+                                        ? 'border-slate-700 bg-slate-900 text-slate-200'
+                                        : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                                    }`}
+                                  >
+                                    {p.label}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                            <div className="font-mono tabular-nums text-xs">
+                              <span className="text-sm font-bold text-white">{pct(s.share, 1)}</span>
+                              <span className="text-slate-300"> vs {pct(s.spaceShare, 1)} exp</span>
+                              <span className={`ml-1.5 font-semibold ${deltaPp >= 0 ? 'text-emerald-300' : 'text-amber-300'}`}>
+                                ({deltaPp >= 0 ? '+' : ''}{deltaPp.toFixed(1)}%)
+                              </span>
                             </div>
                           </div>
-                          <div className="font-mono tabular-nums text-xs">
-                            <span className="text-sm font-bold text-white">{pct(s.share, 1)}</span>
-                            <span className="text-slate-300"> vs {pct(s.spaceShare, 1)} exp</span>
-                            <span className={`ml-1.5 font-semibold ${deltaPp >= 0 ? 'text-emerald-300' : 'text-amber-300'}`}>
-                              ({deltaPp >= 0 ? '+' : ''}{deltaPp.toFixed(1)}%)
-                            </span>
-                          </div>
-                        </div>
 
-                        {/* Dumbbell track: Expected ring vs Observed dot */}
-                        <div className="mt-2.5 relative h-4 flex items-center">
-                          <div className="w-full h-0.5 bg-slate-800 rounded" />
-                          <div
-                            className="absolute h-1.5 rounded"
-                            style={{
-                              left: `${leftPct}%`,
-                              width: `${spanPct}%`,
-                              backgroundColor: deltaPp >= 0 ? COLOR_PRIMARY : COLOR_ACCENT,
-                              opacity: 0.75,
-                            }}
-                          />
-                          <div
-                            title={`Expected: ${pct(s.spaceShare, 1)}`}
-                            className="absolute w-3 h-3 rounded-full border-2 bg-slate-950 -translate-x-1/2"
-                            style={{ left: `${expPct}%`, borderColor: COLOR_BASELINE }}
-                          />
-                          <div
-                            title={`Observed: ${pct(s.share, 1)} (${s.hits}/${analysis.observations})`}
-                            className="absolute w-3 h-3 rounded-full ring-2 ring-slate-950 -translate-x-1/2"
-                            style={{ left: `${obsPct}%`, backgroundColor: COLOR_PRIMARY }}
-                          />
-                        </div>
-                      </button>
+                          {/* Dumbbell track: Expected ring vs Observed dot */}
+                          <div className="mt-2.5 relative h-4 flex items-center">
+                            <div className="w-full h-0.5 bg-slate-800 rounded" />
+                            <div
+                              className="absolute h-1.5 rounded"
+                              style={{
+                                left: `${leftPct}%`,
+                                width: `${spanPct}%`,
+                                backgroundColor: deltaPp >= 0 ? COLOR_PRIMARY : COLOR_ACCENT,
+                                opacity: 0.75,
+                              }}
+                            />
+                            <div
+                              title={`Expected: ${pct(s.spaceShare, 1)}`}
+                              className="absolute w-3 h-3 rounded-full border-2 bg-slate-950 -translate-x-1/2"
+                              style={{ left: `${expPct}%`, borderColor: COLOR_BASELINE }}
+                            />
+                            <div
+                              title={`Observed: ${pct(s.share, 1)} (${s.hits}/${analysis.observations})`}
+                              className="absolute w-3 h-3 rounded-full ring-2 ring-slate-950 -translate-x-1/2"
+                              style={{ left: `${obsPct}%`, backgroundColor: COLOR_PRIMARY }}
+                            />
+                          </div>
+                        </button>
+                        {isSelected && allowStructuresDrawer && renderInlineDrawer('mt-2')}
+                      </div>
                     );
                   })}
                 </div>
               </section>
             )}
 
-            {(activeLens === 'structures' || (activeLens === 'all' && mobileSection === 'structures')) && mobileInspector}
-
-            {/* 4. Digits & Positions — 10% Deviation Chart + 10x4 Positional Heatmap */}
+            {/* 4. Digits & Positions — Intervals Fairness Strip + 10% Deviation Chart + 10x4 Positional Heatmap */}
             {showDigits && (
-              <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xl space-y-4">
+              <section className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-5 shadow-xl space-y-3 sm:space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <h3 className="text-lg font-bold text-white">Digits &amp; positions</h3>
-                      <VerdictBadge kind={fairnessSummary.kind}>{fairnessSummary.label}</VerdictBadge>
+                      <VerdictBadge kind={fairnessSummary.kind} compact>{fairnessSummary.shortLabel}</VerdictBadge>
                     </div>
                     <p className="text-xs text-slate-300 mt-0.5">
                       How close are digits 0–9 to an even 10% split across positions?
@@ -2481,6 +2598,60 @@ export default function InsightsExplorer({
                   </div>
                 </div>
 
+                {activeSelection && !digitsInlineMatched && (activeLens === 'digits' || (activeLens === 'all' && mobileSection === 'digits')) && renderInlineDrawer()}
+
+                {/* OpenUI Intervals 4-position fairness strip */}
+                {digitItems.length > 0 && (
+                  <div className="bg-slate-950/50 border border-slate-800 rounded-xl p-3 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
+                      <span className="font-semibold text-slate-200">Positional spread intervals (10.0% baseline)</span>
+                      <span className="text-[12px] text-slate-400">All-eligible χ² p</span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {[0, 1, 2, 3].map(pos => {
+                        const shares = digitItems.map(d => d.positionShares[pos]);
+                        const minS = Math.min(...shares);
+                        const maxS = Math.max(...shares);
+                        const leftPct = Math.max(0, Math.min(100, (minS / 0.2) * 100));
+                        const rightPct = Math.max(0, Math.min(100, (maxS / 0.2) * 100));
+                        const widthPct = Math.max(2, rightPct - leftPct);
+                        const chiRow = chi[pos];
+                        const pLabel = chiRow?.p === null ? '—' : chiRow.p >= 0.001 ? chiRow.p.toFixed(2) : chiRow.p.toExponential(1);
+                        const pColor = chiRow?.verdict === 'outlier'
+                          ? 'text-rose-300'
+                          : chiRow?.verdict === 'watch'
+                            ? 'text-amber-300'
+                            : 'text-emerald-300';
+                        return (
+                          <div key={pos} className="grid grid-cols-[36px_1fr_auto] items-center gap-2 text-[12px] tabular-nums">
+                            <span className="font-semibold text-slate-200">{POSITION_SHORT[pos]}</span>
+                            <div className="relative h-4 bg-slate-900 border border-slate-800 rounded-md overflow-hidden">
+                              <div className="absolute inset-y-0 left-1/2 border-l border-dashed border-sky-400/80" />
+                              <div
+                                className="absolute top-1.5 h-1 rounded-full bg-emerald-500/70"
+                                style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                              />
+                              <div
+                                className="absolute top-1 w-2 h-2 rounded-full bg-amber-400 -translate-x-1/2"
+                                style={{ left: `${leftPct}%` }}
+                                title={`Min ${(minS * 100).toFixed(1)}%`}
+                              />
+                              <div
+                                className="absolute top-1 w-2 h-2 rounded-full bg-emerald-400 -translate-x-1/2"
+                                style={{ left: `${rightPct}%` }}
+                                title={`Max ${(maxS * 100).toFixed(1)}%`}
+                              />
+                            </div>
+                            <span className="font-mono text-slate-300 whitespace-nowrap">
+                              {(minS * 100).toFixed(1)}–{(maxS * 100).toFixed(1)}% · <strong className={pColor}>p={pLabel}</strong>
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {/* Diverging Deviation from 10.0% Baseline */}
                 <div className="bg-slate-950/50 border border-slate-800 rounded-xl p-3">
                   <div className="text-xs font-semibold text-slate-300 mb-2">
@@ -2500,7 +2671,8 @@ export default function InsightsExplorer({
                           key={d.digit}
                           type="button"
                           aria-pressed={isSelected}
-                          onClick={() => selectItem({ kind: 'digit', key: d.digit }, 'digits')}
+                          aria-expanded={isSelected}
+                          onClick={() => (isSelected ? resetFocus() : selectItem({ kind: 'digit', key: d.digit }, 'digits'))}
                           title={`Digit ${d.digit}: ${d.occurrences} (${pct(d.share, 1)}, ${devPp >= 0 ? '+' : ''}${devPp.toFixed(1)}%)`}
                           className={`flex flex-col items-center rounded-lg border p-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                             isSelected
@@ -2541,25 +2713,48 @@ export default function InsightsExplorer({
                   </div>
                 </div>
 
+                {activeSelection?.kind === 'digit' && allowDigitsDrawer && renderInlineDrawer()}
+
                 {/* 10x4 Diverging Positional Heatmap (digits 0-9 as rows, 1st-4th as columns) */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2 flex-wrap text-xs text-slate-300">
                     <span className="font-semibold tabular-nums">
-                      Positional matrix (10.0% baseline = {expectedPerPosLabel} / pos)
+                      Positional matrix (10.0% = {expectedPerPosLabel}/pos)
                     </span>
-                    <span className="text-slate-400">Click a digit row or cell to drill down</span>
+                    <div className="inline-flex bg-slate-950 border border-slate-700 rounded-lg p-0.5" role="group" aria-label="Heatmap display mode">
+                      {[
+                        { id: 'count', label: 'Count' },
+                        { id: 'pp', label: '±pp' },
+                        { id: 'pct', label: '%' },
+                      ].map(m => {
+                        const active = heatmapMode === m.id;
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setHeatmapMode(m.id)}
+                            className={`px-2 py-0.5 rounded-md text-[12px] font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                              active ? 'bg-emerald-500 text-slate-950' : 'text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                   <div className="overflow-x-auto">
-                    <table className="w-full text-xs tabular-nums border-separate border-spacing-1">
+                    <table className="w-full text-[12px] sm:text-xs tabular-nums border-separate border-spacing-1">
                       <thead>
                         <tr className="text-slate-300">
-                          <th scope="col" className="text-left font-semibold pr-2">Digit</th>
+                          <th scope="col" className="text-left font-semibold pr-1">Digit</th>
                           {[0, 1, 2, 3].map(pos => (
                             <th key={pos} scope="col" className="text-center font-semibold">
                               {POSITION_SHORT[pos]}
                             </th>
                           ))}
-                          <th scope="col" className="text-right font-semibold pl-2">Total</th>
+                          <th scope="col" className="text-right font-semibold pl-1">Total</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -2572,8 +2767,8 @@ export default function InsightsExplorer({
                                 <button
                                   type="button"
                                   aria-pressed={isRowSelected}
-                                  onClick={() => selectItem({ kind: 'digit', key: d.digit }, 'digits')}
-                                  className={`w-full py-1.5 px-2 rounded font-bold text-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                                  onClick={() => (isRowSelected ? resetFocus() : selectItem({ kind: 'digit', key: d.digit }, 'digits'))}
+                                  className={`w-full py-1.5 px-1.5 sm:px-2 rounded font-bold text-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                                     isRowSelected || isHighlighted ? 'bg-emerald-500/20 text-emerald-200' : 'text-white hover:bg-slate-800'
                                   }`}
                                 >
@@ -2595,15 +2790,21 @@ export default function InsightsExplorer({
                                 const pattern = [0, 1, 2, 3].map(i => (i === pos ? d.digit : '_')).join('');
                                 const isCellSelected = activeSelection?.kind === 'digitPos' && activeSelection?.key === `${pos}:${d.digit}`;
                                 const isPosMatch = linkedFocus?.highlightPositions?.[pos] === d.digit;
+                                const cellText = heatmapMode === 'pp'
+                                  ? `${devPp >= 0 ? '+' : ''}${devPp.toFixed(1)}`
+                                  : heatmapMode === 'pct'
+                                    ? `${(share * 100).toFixed(1)}%`
+                                    : cnt;
                                 return (
                                   <td key={pos} className="p-0">
                                     <button
                                       type="button"
                                       aria-pressed={isCellSelected}
+                                      aria-expanded={isCellSelected}
                                       aria-label={`${POSITION_LABELS[pos]} digit ${d.digit}: ${cnt} of ${analysis.observations} (${pct(share, 1)}, ${devPp >= 0 ? '+' : ''}${devPp.toFixed(1)}pp vs 10%)`}
-                                      onClick={() => selectItem({ kind: 'digitPos', key: `${pos}:${d.digit}` }, 'digits')}
+                                      onClick={() => (isCellSelected ? resetFocus() : selectItem({ kind: 'digitPos', key: `${pos}:${d.digit}` }, 'digits'))}
                                       title={`${POSITION_LABELS[pos]} digit ${d.digit}: ${cnt} / ${analysis.observations} (${pct(share, 1)}, ${devPp >= 0 ? '+' : ''}${devPp.toFixed(1)}pp vs 10.0%) — click to inspect ${pattern}`}
-                                      className={`w-full py-1.5 rounded font-mono font-semibold text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                                      className={`w-full py-1.5 px-0.5 rounded font-mono font-semibold text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                                         isCellSelected || isPosMatch
                                           ? 'ring-2 ring-white'
                                           : isRowSelected || isHighlighted
@@ -2612,12 +2813,12 @@ export default function InsightsExplorer({
                                       }`}
                                       style={{ backgroundColor: cellBg }}
                                     >
-                                      {cnt}
+                                      {cellText}
                                     </button>
                                   </td>
                                 );
                               })}
-                              <td className="pl-2 text-right font-mono text-slate-200 whitespace-nowrap">
+                              <td className="pl-1 text-right font-mono text-slate-200 whitespace-nowrap">
                                 {d.occurrences} <span className="text-slate-300">({pct(d.share, 1)})</span>
                               </td>
                             </tr>
@@ -2629,7 +2830,7 @@ export default function InsightsExplorer({
                           <th
                             scope="row"
                             title="Chi-square p-value across all eligible loaded draws"
-                            className="border-t border-slate-800 pt-2 pr-2 text-left font-semibold whitespace-nowrap"
+                            className="border-t border-slate-800 pt-2 pr-1 text-left font-semibold whitespace-nowrap"
                           >
                             All-draw p
                           </th>
@@ -2641,16 +2842,16 @@ export default function InsightsExplorer({
                               </td>
                             );
                           })}
-                          <td className="border-t border-slate-800 pt-2 pl-2" />
+                          <td className="border-t border-slate-800 pt-2 pl-1" />
                         </tr>
                       </tfoot>
                     </table>
                   </div>
                 </div>
+
+                {activeSelection?.kind === 'digitPos' && allowDigitsDrawer && renderInlineDrawer()}
               </section>
             )}
-
-            {(activeLens === 'digits' || (activeLens === 'all' && mobileSection === 'digits')) && mobileInspector}
           </div>
 
           <div className="hidden lg:block">

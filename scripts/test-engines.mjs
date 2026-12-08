@@ -20,7 +20,8 @@ import { plan, MODES } from '../src/engines/fourd/budgetPlanner.js';
 import { replay } from '../src/engines/fourd/testBench.js';
 import {
   legNotOffered, legEmpty, legEntries, legCostPerDraw, legCoveredNumbers,
-  legUpTo, legPayoutTable, slipSummary, slipReplay, LEG_TYPES, ROLL_POSITION,
+  legUpTo, legPayoutTable, slipSummary, slipReplay, slipFrontier,
+  slipCombinedPayouts, slipReplayCurve, LEG_TYPES, ROLL_POSITION,
   MAX_STAKE, MAX_LEG_STAKE, normalizeStake,
   createBetGrid, toggleBetType, setBetStake, selectedLegsFromGrid,
   rebalanceBetGrid, applyAddIbet, serializeBetGrid, draftForValue, offerForSlip,
@@ -400,6 +401,19 @@ const psSys1 = portfolioStats([{ number: '7777', betType: 'system', pool: 'big',
 check("portfolioStats system '7777' (not offered): cost 0, EV 0, no coverage",
   psSys1.cost === 0 && psSys1.ev === 0 && psSys1.distinctNumbers === 0 && psSys1.pAnyPrize === 0,
   JSON.stringify(psSys1));
+const psInvalid = portfolioStats([
+  null,
+  { number: '1234', betType: 'bogus', pool: 'big', stake: 1 },
+  { number: '1234', betType: 'ordinary', pool: 'mega', stake: 1 },
+  { number: 'abcd', betType: 'ordinary', pool: 'big', stake: 1 },
+  { number: '1234', betType: 'ordinary', pool: 'big', stake: 0 },
+  { number: '1234', betType: 'ordinary', pool: 'big', stake: -5 },
+  { number: '1234', betType: 'roll', pool: 'big', stake: 1, position: 4 },
+]);
+check('portfolioStats silently drops malformed/invalid entries (cost 0, EV 0, coverage 0)',
+  psInvalid.cost === 0 && psInvalid.ev === 0 && psInvalid.sd === 0
+  && psInvalid.distinctNumbers === 0 && psInvalid.pAnyPrize === 0,
+  JSON.stringify(psInvalid));
 const tbSys = replay({
   entries: [{ number: '7777', betType: 'system', pool: 'big', stake: 1 }],
   draws: FOURD_SEED_DRAWS,
@@ -613,6 +627,153 @@ check('unknown leg type lowers to NOTHING (no free coverage / phantom pricing)',
 check('legEmpty floors fractional stakes (agrees with legEntries)',
   legEmpty({ big: 0.5, small: 0 }) === true && legEmpty({ big: 0, small: 0.9 }) === true
   && legEmpty({ big: 1, small: 0 }) === false);
+
+console.log('\n== slip.js — deep slip projections (frontier / combined payouts / replay curve) ==');
+
+// -- slipFrontier: per-$1 reference-pool comparison across all bet types.
+const fBig = slipFrontier({ number: '1234', legs: [{ type: 'ordinary', big: 2, small: 0 }] });
+check('slipFrontier 1234 Big-only: reference big, not mixed, not empty',
+  fBig.referencePool === 'big' && fBig.isMixed === false && fBig.isEmpty === false
+  && fBig.number === '1234', JSON.stringify(fBig.referencePool));
+check('slipFrontier 1234 Big-only rows: ordinary on-slip $1/1 covered, system $24/24, ibet $1/24, roll $10/10',
+  fBig.rows.length === 4
+  && fBig.rows[0].unitCost === 1 && fBig.rows[0].distinctCovered === 1
+  && fBig.rows[1].unitCost === 24 && fBig.rows[1].distinctCovered === 24
+  && fBig.rows[2].unitCost === 1 && fBig.rows[2].distinctCovered === 24
+  && fBig.rows[3].unitCost === 10 && fBig.rows[3].distinctCovered === 10
+  && fBig.rows[0].activeOnSlip === true && fBig.rows[1].activeOnSlip === false,
+  JSON.stringify(fBig.rows.map(r => [r.type, r.unitCost, r.distinctCovered, r.activeOnSlip])));
+check('slipFrontier per-$1 stats agree with verified anchors (Ordinary Big p 0.23%, rtp 0.659, sd/$ 24.28)',
+  fBig.rows[0].offered === true
+  && close(fBig.rows[0].pAnyPrize, 0.0023, 1e-9) && close(fBig.rows[0].rtpPerDollar, 0.659, 1e-12)
+  && close(fBig.rows[0].sdPerDollar, 24.2832, 0.001) && fBig.rows[0].maxFirstPrize === 2000
+  && close(fBig.rows[1].sdPerDollar, 4.9568, 0.001) && fBig.rows[1].maxFirstPrize === 2000
+  && close(fBig.rows[2].sdPerDollar, 4.8695, 0.001) && fBig.rows[2].maxFirstPrize === 83
+  && fBig.rows[3].maxFirstPrize === 2000, JSON.stringify(fBig.rows.map(r => [
+    r.sdPerDollar, r.rtpPerDollar, r.pAnyPrize, r.maxFirstPrize])));
+
+const fSmall = slipFrontier({ number: '5678', legs: [{ type: 'ordinary', big: 0, small: 3 }] });
+check('slipFrontier Small-only slip: reference pool = small, rows priced on Small $1 unit',
+  fSmall.referencePool === 'small' && fSmall.isMixed === false && fSmall.isEmpty === false
+  && fSmall.rows[0].unitCost === 1 && fSmall.rows[0].maxFirstPrize === 3000
+  && fSmall.rows[0].activeOnSlip === true
+  && close(fSmall.rows[0].rtpPerDollar, 0.58, 1e-12)
+  && close(fSmall.rows[0].pAnyPrize, pAnyPrize(1, 'small'), 1e-12),
+  JSON.stringify({ ref: fSmall.referencePool, r0: fSmall.rows[0] }));
+
+const fMixed = slipFrontier({
+  number: '1234',
+  legs: [{ type: 'ordinary', big: 1, small: 0 }, { type: 'ibet', big: 0, small: 1 }],
+});
+check('slipFrontier mixed slip: isMixed=true, falls back to Big reference unit with mixed-pool note data',
+  fMixed.referencePool === 'big' && fMixed.isMixed === true && fMixed.isEmpty === false
+  && fMixed.rows.find(r => r.type === 'ordinary').activeOnSlip === true
+  && fMixed.rows.find(r => r.type === 'ibet').activeOnSlip === true,
+  JSON.stringify({ ref: fMixed.referencePool, mixed: fMixed.isMixed }));
+
+const fEmpty = slipFrontier({ number: '1234', legs: [{ type: 'ordinary', big: 0, small: 0 }] });
+check('slipFrontier empty slip: isEmpty=true, reference pool big, no leg active',
+  fEmpty.isEmpty === true && fEmpty.isMixed === false && fEmpty.referencePool === 'big'
+  && fEmpty.rows.every(r => r.activeOnSlip === false));
+
+const fRule25 = slipFrontier({ number: '1111', legs: [] });
+check('slipFrontier 1111: System and iBet flagged offered=false with Rule 2.5 nulls',
+  fRule25.rows.find(r => r.type === 'system').offered === false
+  && fRule25.rows.find(r => r.type === 'ibet').offered === false
+  && fRule25.rows.find(r => r.type === 'system').unitCost === null
+  && fRule25.rows.find(r => r.type === 'system').pAnyPrize === null
+  && fRule25.rows.find(r => r.type === 'system').sdPerDollar === null
+  && fRule25.rows.find(r => r.type === 'system').distinctCovered === 0
+  && fRule25.rows.find(r => r.type === 'ibet').maxFirstPrize === null
+  && fRule25.rows.find(r => r.type === 'ordinary').offered === true);
+
+// -- slipCombinedPayouts: exact-number single-tier sums across active legs.
+const cpMix = slipCombinedPayouts({ number: '1234', legs: [{ type: 'ordinary', big: 1, small: 0 }, { type: 'ibet', big: 0, small: 1 }] });
+check('slipCombinedPayouts 1234 Ord Big $1 + iBet Small $1: 1st prize big 2000, small 125, total 2125',
+  cpMix.tiers[0].label === '1st prize' && cpMix.tiers[0].big === 2000
+  && cpMix.tiers[0].small === 125 && cpMix.tiers[0].total === 2125,
+  JSON.stringify(cpMix.tiers[0]));
+check('slipCombinedPayouts: maxCombined = 1st-prize total (once, not ×perms/×10/×Starter slots)',
+  cpMix.maxCombined === 2125 && cpMix.tiers.map(t => t.total).join(',') === '2125,1083,523,250,60',
+  JSON.stringify(cpMix.tiers));
+check('slipCombinedPayouts: never multiplies a System Big $1 by its 24 perms (1st prize = 2000)',
+  slipCombinedPayouts({ number: '1234', legs: [{ type: 'system', big: 1, small: 0 }] }).tiers[0].big === 2000,
+  JSON.stringify(slipCombinedPayouts({ number: '1234', legs: [{ type: 'system', big: 1, small: 0 }] }).tiers[0]));
+check('slipCombinedPayouts: byLeg carries cost, perm count and pool presence flags',
+  cpMix.byLeg.length === 2
+  && cpMix.byLeg[0].type === 'ordinary' && cpMix.byLeg[0].costPerDraw === 1
+  && cpMix.byLeg[0].perms === 24 && cpMix.byLeg[0].hasBig === true && cpMix.byLeg[0].hasSmall === false
+  && cpMix.byLeg[1].type === 'ibet' && cpMix.byLeg[1].hasBig === false && cpMix.byLeg[1].hasSmall === true,
+  JSON.stringify(cpMix.byLeg.map(l => [l.type, l.costPerDraw, l.hasBig, l.hasSmall])));
+check('slipCombinedPayouts: null $0 pool cells and absent Small starter/consolation stay null',
+  cpMix.byLeg[0].rows.every(r => r.small === null)
+  && cpMix.byLeg[0].rows[3].big === 250 && cpMix.byLeg[1].rows[3].big === null
+  && cpMix.byLeg[1].rows[3].small === null,
+  JSON.stringify(cpMix.byLeg));
+const cpEmpty = slipCombinedPayouts({ number: '0000', legs: [
+  { type: 'ordinary', big: 2, small: 1 },         // offered, active
+  { type: 'system', big: 1, small: 0 },           // Rule 2.5 on 0000 -> filtered
+  { type: 'roll', big: 0, small: 0 },             // empty -> filtered
+] });
+check('slipCombinedPayouts: empty and not-offered legs filtered out (0000 System dropped, empty Roll dropped)',
+  cpEmpty.byLeg.length === 1 && cpEmpty.byLeg[0].type === 'ordinary'
+  && cpEmpty.maxCombined === (2 * 2000 + 1 * 3000)
+  && cpEmpty.tiers[0].total === 7000 && cpEmpty.tiers[3].total === 500,
+  JSON.stringify(cpEmpty.tiers));
+const cpFrac = slipCombinedPayouts({ number: '1234', legs: [{ type: 'ordinary', big: 1.7, small: 0 }] });
+check('slipCombinedPayouts: normalizes fractional stakes via legStakes (1.7 -> $1, 1st prize $2000)',
+  cpFrac.byLeg.length === 1 && cpFrac.byLeg[0].costPerDraw === 1
+  && cpFrac.tiers[0].big === 2000 && cpFrac.maxCombined === 2000,
+  JSON.stringify(cpFrac));
+
+// -- slipReplayCurve: single-replay derivative with chronological P&L points.
+const curveDraws = [
+  { drawNo: 5518, date: '05 Aug 2026', isSweepDay: true, '1st': '0715', '2nd': '0901', '3rd': '5730',
+    starter: Array(10).fill('2093'), consolation: Array(10).fill('1833') },
+  { drawNo: 5517, date: '02 Aug 2026', isSweepDay: false, '1st': '0715', '2nd': '7038', '3rd': '2268',
+    starter: Array(10).fill('0051'), consolation: Array(10).fill('0179') },
+  { drawNo: 5516, date: '01 Aug 2026', isSweepDay: false, '1st': '3052', '2nd': '0462', '3rd': '0631',
+    starter: Array(10).fill('2182'), consolation: Array(10).fill('0267') },
+];
+const curve = slipReplayCurve({ number: '0715', legs: [{ type: 'ordinary', big: 1, small: 0 }], draws: curveDraws, excludeSweep: true });
+const curveReplayCtrl = slipReplay({ number: '0715', legs: [{ type: 'ordinary', big: 1, small: 0 }], draws: curveDraws, excludeSweep: true });
+check('slipReplayCurve: chronological ascending drawNo (oldest first), one point per eligible draw',
+  curve.points.length === curveReplayCtrl.drawsPlayed
+  && curve.points[0].drawNo === 5516 && curve.points[1].drawNo === 5517
+  && curve.points.every((p, i) => i === 0 || curve.points[i - 1].drawNo < p.drawNo),
+  JSON.stringify(curve.points.map(p => p.drawNo)));
+check('slipReplayCurve: cumulative running sum and sweep day excluded',
+  curve.points[0].netDelta === -1 && curve.points[0].cumulativeNet === -1
+  && curve.points[1].cumulativeNet === 1998 && curve.points[1].netDelta === 2000 - curve.points[1].costPerDraw
+  && !curve.points.some(p => p.drawNo === 5518),
+  JSON.stringify(curve.points));
+check('slipReplayCurve: finalNet parity with replayResult.net; min/max/peak drawn from points',
+  curve.finalNet === curveReplayCtrl.net && curve.maxNet === 1998 && curve.minNet === -1
+  && curve.peakDraw.drawNo === 5517 && curve.peakDraw.cumulativeNet === 1998,
+  JSON.stringify({ f: curve.finalNet, mx: curve.maxNet, mn: curve.minNet, pk: curve.peakDraw }));
+check('slipReplayCurve: hitRows newest-first, leg-tagged with pool and hit count',
+  curve.hitRows.length === 1 && curve.hitRows[0].drawNo === 5517
+  && curve.hitRows[0].legs.length === 1
+  && curve.hitRows[0].legs[0].type === 'ordinary' && curve.hitRows[0].legs[0].pool === 'big'
+  && curve.hitRows[0].legs[0].won === 2000 && curve.hitRows[0].legs[0].hits === 1,
+  JSON.stringify(curve.hitRows));
+check('slipReplayCurve: empty draws -> zero points, finalNet 0 matching replay, no peak',
+  (() => { const c0 = slipReplayCurve({ number: '0715', legs: [{ type: 'ordinary', big: 1, small: 0 }], draws: [] });
+    return c0.points.length === 0 && c0.finalNet === 0 && c0.peakDraw === null
+      && c0.minNet === 0 && c0.maxNet === 0 && c0.hitRows.length === 0; })());
+check('slipReplayCurve: all-miss slip returns peakDraw === null (never a losing draw)',
+  (() => { const cMiss = slipReplayCurve({ number: '1111', legs: [{ type: 'ordinary', big: 1, small: 0 }], draws: curveDraws, excludeSweep: true });
+    return cMiss.points.length === 2 && cMiss.hitRows.length === 0
+      && cMiss.finalNet === -2 && cMiss.maxNet === -1 && cMiss.peakDraw === null; })());
+// excludeSweep toggle: same fixture including the sweep draw.
+const curveAll = slipReplayCurve({ number: '0715', legs: [{ type: 'ordinary', big: 1, small: 0 }], draws: curveDraws, excludeSweep: false });
+const curveAllCtrl = slipReplay({ number: '0715', legs: [{ type: 'ordinary', big: 1, small: 0 }], draws: curveDraws, excludeSweep: false });
+check('slipReplayCurve excludeSweep=false: includes sweep draw 5518 ($2000 1st), finalNet matches replay',
+  curveAll.points.length === 3 && curveAll.points.some(p => p.drawNo === 5518)
+  && curveAll.finalNet === curveAllCtrl.net && curveAll.finalNet === 3997
+  && curveAll.peakDraw.drawNo === 5518 && curveAll.peakDraw.won === 2000
+  && curveAll.hitRows.some(r => r.drawNo === 5518),
+  JSON.stringify({ f: curveAll.finalNet, pts: curveAll.points.map(p => p.drawNo) }));
 
 console.log('\n== slip.js — betGrid state transitions (button grid) ==');
 

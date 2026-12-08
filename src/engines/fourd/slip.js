@@ -11,9 +11,10 @@
 
 import { ORDINARY_PRIZES, IBET_PRIZES, BET_TYPES } from './constants.js';
 import {
-  ibetGroup, coveredNumbers, portfolioStats, slipCost,
+  ibetGroup, coveredNumbers, portfolioStats, slipCost, permCount,
 } from './betMath.js';
 import { replay } from './testBench.js';
+import { statsDraws } from './drawStats.js';
 
 export const LEG_TYPES = [...BET_TYPES]; // ['ordinary','system','ibet','roll']
 
@@ -172,6 +173,198 @@ export function slipReplay({ number, legs, draws, excludeSweep = false }) {
   }
   const perDraw = [...perDrawMap.values()].sort((a, b) => b.drawNo - a.drawNo);
   return { ...result, perDraw };
+}
+
+// ---------------------------------------------------------------------------
+// Deep slip projections — Risk vs Hit-Chance Frontier, combined payouts, and
+// replay curve. All three reuse the same leg-lowering core above so every
+// figure stays engine-derived (no invented odds, no invented prize amounts).
+// ---------------------------------------------------------------------------
+
+// Per-$1 unit comparison across all bet types for a slip's number. The
+// reference pool is SMALL only when the slip carries no Big money at all
+// (Small-only slips can't win starter/consolation); otherwise Big, since any
+// Big exposure participates in all 23 prize slots. Mixed slips get labeled
+// so the UI can flag that Big-inclusive figures ignore the Small money.
+export function slipFrontier({ number, legs }) {
+  const n = String(number).padStart(4, '0');
+  const entries = legs.flatMap(leg => legEntries(leg, n));
+  const hasBig = entries.some(e => e.pool === 'big');
+  const hasSmall = entries.some(e => e.pool === 'small');
+  const isEmpty = entries.length === 0;
+  const isMixed = hasBig && hasSmall;
+  const referencePool = !hasBig && hasSmall ? 'small' : 'big';
+
+  const rows = LEG_TYPES.map(type => {
+    const offered = !legNotOffered({ type }, n);
+    const activeOnSlip = entries.some(e => e.betType === type);
+
+    if (!offered) {
+      return {
+        type, offered: false, activeOnSlip, unitCost: null, distinctCovered: 0,
+        pAnyPrize: null, maxFirstPrize: null, sdPerDollar: null, rtpPerDollar: null,
+      };
+    }
+
+    // $1 unit of the reference pool for this type — the apples-to-apples row.
+    const unitLeg = {
+      type,
+      big: referencePool === 'big' ? 1 : 0,
+      small: referencePool === 'small' ? 1 : 0,
+    };
+    const unitEntries = legEntries(unitLeg, n);
+    const unitStats = portfolioStats(unitEntries);
+    const unitCost = legCostPerDraw(unitLeg, n);
+    const coverageUnit = unitEntries.length
+      ? coveredNumbers(unitEntries[0]).length
+      : 0;
+
+    return {
+      type, offered: true, activeOnSlip,
+      unitCost,
+      distinctCovered: coverageUnit,
+      pAnyPrize: unitStats.pAnyPrize,
+      maxFirstPrize: legUpTo(unitLeg, n),
+      sdPerDollar: unitCost > 0 ? unitStats.sd / unitCost : 0,
+      rtpPerDollar: unitCost > 0 ? unitStats.ev / unitCost : 0,
+    };
+  });
+
+  return { number: n, referencePool, isMixed, isEmpty, rows };
+}
+
+// Combined exact-number payout projection across all ACTIVE legs. Sums the
+// published per-$1 table amounts weighted by each leg's pool stake — never
+// multiplying by perms, Roll 10 slots, days, or Starter's ×10 winners, since
+// only ONE covered number can take a given tier in a given draw.
+// `tiers` rows carry numeric sums (0 when no leg plays that tier/pool) so
+// the UI can hide $0 pool columns; per-leg `rows` cells stay null for
+// $0/absent cells.
+export function slipCombinedPayouts({ number, legs }) {
+  const n = String(number).padStart(4, '0');
+  const activeLegs = legs.filter(l => !legNotOffered(l, n) && !legEmpty(l));
+
+  const tierDefs = [
+    { label: '1st prize', key: 'first' },
+    { label: '2nd prize', key: 'second' },
+    { label: '3rd prize', key: 'third' },
+    { label: 'Starter (×10)', key: 'starter' },
+    { label: 'Consolation (×10)', key: 'consolation' },
+  ];
+
+  const bigSums = Object.fromEntries(tierDefs.map(t => [t.key, 0]));
+  const smallSums = Object.fromEntries(tierDefs.map(t => [t.key, 0]));
+  for (const leg of activeLegs) {
+    const { big, small } = legStakes(leg);
+    const table = legPayoutTable(leg, n);
+    table.forEach((cell, i) => {
+      const key = tierDefs[i].key;
+      if (cell.big != null) bigSums[key] += cell.big * big;
+      if (cell.small != null) smallSums[key] += cell.small * small;
+    });
+  }
+
+  const tiers = tierDefs.map(t => ({
+    label: t.label,
+    key: t.key,
+    big: bigSums[t.key],
+    small: smallSums[t.key],
+    total: bigSums[t.key] + smallSums[t.key],
+  }));
+
+  const byLeg = activeLegs.map(leg => {
+    const { big, small } = legStakes(leg);
+    const table = legPayoutTable(leg, n);
+    const rows = table.map(cell => ({
+      label: cell.label,
+      big: big > 0 && cell.big != null ? cell.big * big : null,
+      small: small > 0 && cell.small != null ? cell.small * small : null,
+    }));
+    return {
+      type: leg.type,
+      costPerDraw: legCostPerDraw(leg, n),
+      perms: permCount(n),
+      hasBig: big > 0,
+      hasSmall: small > 0,
+      rows,
+      big: rows.reduce((s, r) => s + (r.big ?? 0), 0),
+      small: rows.reduce((s, r) => s + (r.small ?? 0), 0),
+      total: rows.reduce((s, r) => s + (r.big ?? 0) + (r.small ?? 0), 0),
+    };
+  });
+
+  return { tiers, byLeg, maxCombined: tiers[0] ? tiers[0].total : 0 };
+}
+
+// Replay-cumulative projection over the archive. Consumes slipReplay exactly
+// once (never replays twice) and derives everything else from that single
+// result plus the same statsDraws-eligible draws the replay walked, so points
+// and hitRows always match the replay's underlying draw list.
+export function slipReplayCurve({ number, legs, draws, excludeSweep = false }) {
+  const replayResult = slipReplay({ number, legs, draws, excludeSweep });
+
+  const costPerDraw = replayResult.perEntry.reduce((s, e) => s + e.costPerDraw, 0);
+
+  // Per-draw per-leg winnings from the replay's UNCAPPED hit lists, so the
+  // curve stays exact even past the 20-hit display cap.
+  const perEntryByDraw = new Map(); // drawNo -> Map(betType -> $won)
+  for (const e of replayResult.perEntry) {
+    for (const h of (e.allHits || e.hits)) {
+      let m = perEntryByDraw.get(h.drawNo);
+      if (!m) { m = new Map(); perEntryByDraw.set(h.drawNo, m); }
+      m.set(e.betType, (m.get(e.betType) || 0) + h.amount);
+    }
+  }
+
+  const eligible = statsDraws(draws, { excludeSweep });
+  const chronological = [...eligible].sort((a, b) => a.drawNo - b.drawNo);
+
+  let cumulativeNet = 0;
+  const points = chronological.map(d => {
+    const legMap = perEntryByDraw.get(d.drawNo);
+    const won = legMap ? [...legMap.values()].reduce((s, x) => s + x, 0) : 0;
+    const netDelta = won - costPerDraw;
+    cumulativeNet += netDelta;
+    return { drawNo: d.drawNo, date: d.date, won, costPerDraw, netDelta, cumulativeNet };
+  });
+
+  // Hit rows mirror replayResult.perDraw (newest-first), tagging each paying
+  // leg+pool in that draw with its winnings and hit count.
+  const perLegPoolByDraw = new Map(); // drawNo -> Map(`${betType}:${pool}` -> { type, pool, won, hits })
+  for (const e of replayResult.perEntry) {
+    for (const h of (e.allHits || e.hits)) {
+      let m = perLegPoolByDraw.get(h.drawNo);
+      if (!m) { m = new Map(); perLegPoolByDraw.set(h.drawNo, m); }
+      const k = `${e.betType}:${e.pool}`;
+      const prev = m.get(k) || { type: e.betType, pool: e.pool, won: 0, hits: 0 };
+      m.set(k, { type: e.betType, pool: e.pool, won: prev.won + h.amount, hits: prev.hits + 1 });
+    }
+  }
+  const hitRows = (replayResult.perDraw || []).map(h => ({
+    drawNo: h.drawNo,
+    date: h.date,
+    won: h.won,
+    legs: [...(perLegPoolByDraw.get(h.drawNo)?.values() || [])],
+  }));
+
+  const minNet = points.length ? Math.min(...points.map(p => p.cumulativeNet)) : 0;
+  const maxNet = points.length ? Math.max(...points.map(p => p.cumulativeNet)) : 0;
+  const finalNet = points.length ? points[points.length - 1].cumulativeNet : 0;
+  const peak = points.length
+    ? points.reduce((best, p) => (p.cumulativeNet > best.cumulativeNet ? p : best), points[0])
+    : null;
+
+  return {
+    ...replayResult,
+    points,
+    hitRows,
+    minNet,
+    maxNet,
+    finalNet,
+    peakDraw: peak && peak.cumulativeNet > 0
+      ? { drawNo: peak.drawNo, date: peak.date, won: peak.won, cumulativeNet: peak.cumulativeNet }
+      : null,
+  };
 }
 
 // ---------------------------------------------------------------------------
