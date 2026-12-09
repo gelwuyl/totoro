@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { validateReport, verdictCopy, liftCopy } from '../engines/fourd/signalLab.js';
 import { NUMBER_SPACE } from '../engines/fourd/constants.js';
 import {
@@ -16,14 +16,6 @@ const WINDOWS = [
   { id: 30, label: '30 draws' },
   { id: 100, label: '100 draws' },
   { id: 'all', label: 'All eligible' },
-];
-
-const LENSES = [
-  { id: 'recurrence', label: 'Timeline' },
-  { id: 'roll', label: '4D Roll' },
-  { id: 'structures', label: 'Structures' },
-  { id: 'digits', label: 'Digits' },
-  { id: 'all', label: 'All 4' },
 ];
 
 const POSITION_LABELS = ['1st digit', '2nd digit', '3rd digit', '4th digit'];
@@ -1285,6 +1277,7 @@ export default function InsightsExplorer({
   initialLens = 'recurrence',
 }) {
   const [activeLens, setActiveLens] = useState(initialLens); // 'recurrence' | 'roll' | 'structures' | 'digits' | 'all'
+  const [lastSingleLens, setLastSingleLens] = useState(initialLens === 'all' ? 'recurrence' : initialLens);
   const [comboMode, setComboMode] = useState('families'); // 'families' | 'changed' | 'exactRepeats' | 'exact'
   const [query, setQuery] = useState('');
   const [rowLimit, setRowLimit] = useState(8);
@@ -1296,6 +1289,21 @@ export default function InsightsExplorer({
   const [hoveredKey, setHoveredKey] = useState(null);
   const [auditOpen, setAuditOpen] = useState(false);
   const [heatmapMode, setHeatmapMode] = useState('count'); // 'count' | 'pp' | 'pct'
+  const [scrolledPastKpis, setScrolledPastKpis] = useState(false);
+  const kpiRef = useRef(null);
+
+  useEffect(() => {
+    const el = kpiRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return undefined;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        setScrolledPastKpis(!entry.isIntersecting && entry.boundingClientRect.top < 80);
+      },
+      { threshold: 0, rootMargin: '-64px 0px 0px 0px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const edgeState = useEdgeReport();
   const chi = useMemo(
@@ -1391,21 +1399,8 @@ export default function InsightsExplorer({
     return base.filter(r => r.prefix.includes(cleanRollQuery));
   }, [analysis, cleanRollQuery, filterToFocus, linkedFocus]);
 
-  const selectItem = (nextSelection, section, targetLens) => {
-    setSelection(nextSelection);
-    if (!nextSelection) setFilterToFocus(false);
-    if (section) setMobileSection(section);
-    if (targetLens && activeLens !== 'all' && activeLens !== targetLens) {
-      setActiveLens(targetLens);
-    }
-  };
-
-  const resetFocus = () => {
-    setSelection(null);
-    setFilterToFocus(false);
-  };
-
   const switchLens = (lensId) => {
+    if (lensId !== 'all') setLastSingleLens(lensId);
     setActiveLens(lensId);
     const sectionByLens = {
       recurrence: 'combos',
@@ -1416,6 +1411,21 @@ export default function InsightsExplorer({
     if (sectionByLens[lensId]) {
       setMobileSection(sectionByLens[lensId]);
     }
+  };
+
+  const selectItem = (nextSelection, section, targetLens) => {
+    setSelection(nextSelection);
+    if (!nextSelection) setFilterToFocus(false);
+    if (section) setMobileSection(section);
+    if (targetLens && activeLens !== 'all' && activeLens !== targetLens) {
+      setLastSingleLens(targetLens);
+      setActiveLens(targetLens);
+    }
+  };
+
+  const resetFocus = () => {
+    setSelection(null);
+    setFilterToFocus(false);
   };
 
   const switchComboMode = (nextMode) => {
@@ -1554,6 +1564,15 @@ export default function InsightsExplorer({
               {analysis.drawsAnalyzed} draws · {sourceLabel}
               {analysis.newestLoaded ? ` · #${analysis.newestLoaded.drawNo}` : ''}
             </span>
+            {scrolledPastKpis && (
+              <button
+                type="button"
+                onClick={() => kpiRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+                className="px-2 py-0.5 rounded-md text-[12px] font-semibold border border-emerald-500/50 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20 transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+              >
+                ↑ Lenses
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
@@ -1597,6 +1616,19 @@ export default function InsightsExplorer({
               })}
             </div>
 
+            <button
+              type="button"
+              aria-pressed={activeLens === 'all'}
+              onClick={() => switchLens(activeLens === 'all' ? lastSingleLens : 'all')}
+              className={`hidden sm:inline-flex px-2.5 py-1 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                activeLens === 'all'
+                  ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
+                  : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white'
+              }`}
+            >
+              All 4
+            </button>
+
             {onRefresh && (
               <button
                 type="button"
@@ -1627,39 +1659,6 @@ export default function InsightsExplorer({
               Audit {auditOpen ? '▴' : '▾'}
             </button>
           </div>
-        </div>
-
-        <div className="grid grid-cols-4 sm:flex sm:flex-wrap items-center gap-1" role="group" aria-label="Insight lens">
-          {LENSES.filter(l => l.id !== 'all').map(lens => {
-            const active = activeLens === lens.id;
-            return (
-              <button
-                key={lens.id}
-                type="button"
-                aria-current={active ? 'true' : undefined}
-                onClick={() => switchLens(lens.id)}
-                className={`px-1 sm:px-2.5 py-1 rounded-lg text-[12px] sm:text-xs font-semibold border text-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-                  active
-                    ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
-                    : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white'
-                }`}
-              >
-                {lens.label}
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            aria-current={activeLens === 'all' ? 'true' : undefined}
-            onClick={() => switchLens('all')}
-            className={`hidden sm:inline-flex px-2.5 py-1 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-              activeLens === 'all'
-                ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
-                : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white'
-            }`}
-          >
-            All 4
-          </button>
         </div>
 
         {linkedFocus?.isFocused && (
@@ -1722,14 +1721,22 @@ export default function InsightsExplorer({
         </div>
       )}
 
-      {/* 4 Linked Focus Cards (1-to-1 with the 4 visual lenses) */}
-      <section aria-label="Linked focus cards" className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3">
+      {/* 4 Linked Focus Cards (1-to-1 with the 4 visual lenses: Timeline, 4D Roll, Structures, Digits) */}
+      <section ref={kpiRef} aria-label="Linked focus cards" className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3 scroll-mt-20">
         <button
           type="button"
-          disabled={!heroExact && !topExact}
+          disabled={!heroExact && !topExact && !heroFamily}
           aria-current={activeLens === 'recurrence' ? 'true' : undefined}
           onClick={() => {
-            const target = heroExact ? { kind: 'exact', key: heroExact.number } : (topExact ? { kind: 'exact', key: topExact.number } : null);
+            const target = linkedFocus?.focusKind === 'family' && heroFamily
+              ? { kind: 'family', key: heroFamily.familyKey }
+              : heroExact
+                ? { kind: 'exact', key: heroExact.number }
+                : topExact
+                  ? { kind: 'exact', key: topExact.number }
+                  : heroFamily
+                    ? { kind: 'family', key: heroFamily.familyKey }
+                    : null;
             handleHeroCardClick('recurrence', target);
           }}
           className={`text-left rounded-xl p-3 sm:p-3.5 border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-60 ${
@@ -1741,24 +1748,36 @@ export default function InsightsExplorer({
           <div className="flex items-center justify-between gap-1.5">
             <span className="text-xs text-slate-300 font-semibold">
               {linkedFocus?.isFocused
-                ? (linkedFocus.focusKind === 'exact' ? 'Focused exact' : 'Top exact in focus')
-                : 'Top exact number'}
+                ? (linkedFocus.focusKind === 'family'
+                  ? 'Focused family'
+                  : linkedFocus.focusKind === 'exact'
+                    ? 'Focused exact'
+                    : 'Top exact in focus')
+                : 'Top exact & family'}
             </span>
             {activeLens === 'recurrence' && (
               <span className="text-xs font-semibold text-emerald-300">Viewing</span>
             )}
           </div>
           <div className="text-3xl font-extrabold text-white mt-1 font-mono tracking-tight">
-            {heroExact ? heroExact.number : '—'}
+            {linkedFocus?.focusKind === 'family' && heroFamily
+              ? heroFamily.familyKey
+              : (heroExact ? heroExact.number : '—')}
           </div>
           <div className="text-xs text-slate-300 mt-0.5 tabular-nums">
-            {heroExact
-              ? heroExact.hits === 0
-                ? 'Not observed in window'
-                : `${heroExact.hits} / ${analysis.observations} (${heroExact.drawCount} draw${heroExact.drawCount === 1 ? '' : 's'})${!linkedFocus?.isFocused && topExactTied > 1 ? ` · +${topExactTied - 1} tied` : ''}`
-              : 'No hits in focus'}
+            {linkedFocus?.focusKind === 'family' && heroFamily
+              ? `${heroFamily.hits} hits · ${heroFamily.distinctArrangementsSeen}/${heroFamily.permCount} seen`
+              : heroExact
+                ? heroExact.hits === 0
+                  ? `Not observed${heroFamily ? ` · Fam ${heroFamily.familyKey}` : ''}`
+                  : `${heroExact.hits} / ${analysis.observations} (${heroExact.drawCount}d)${heroFamily ? ` · Fam ${heroFamily.familyKey}` : (!linkedFocus?.isFocused && topExactTied > 1 ? ` · +${topExactTied - 1} tied` : '')}`
+                : 'No hits in focus'}
           </div>
-          {heroExact && (
+          {linkedFocus?.focusKind === 'family' && heroFamily ? (
+            <div className="mt-2">
+              <ArrangementWaffle total={heroFamily.permCount} filled={heroFamily.distinctArrangementsSeen} compact />
+            </div>
+          ) : heroExact && (
             <div className="mt-2">
               <DrawTimelineStrip
                 windowDraws={analysis.windowDraws}
@@ -1768,48 +1787,6 @@ export default function InsightsExplorer({
               />
             </div>
           )}
-        </button>
-
-        <button
-          type="button"
-          disabled={!heroFamily && !heroStructure}
-          aria-current={activeLens === 'structures' ? 'true' : undefined}
-          onClick={() => {
-            const target = heroFamily
-              ? { kind: 'family', key: heroFamily.familyKey }
-              : (heroStructure ? { kind: 'structure', key: heroStructure.id } : null);
-            handleHeroCardClick('structures', target);
-          }}
-          className={`text-left rounded-xl p-3 sm:p-3.5 border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-60 ${
-            activeLens === 'structures'
-              ? 'border-emerald-500 bg-emerald-500/10'
-              : 'bg-slate-900 border-slate-800 hover:border-emerald-500/60'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-1.5">
-            <span className="text-xs text-slate-300 font-semibold">
-              {linkedFocus?.isFocused ? 'Family & structure' : 'Most active family'}
-            </span>
-            {activeLens === 'structures' && (
-              <span className="text-xs font-semibold text-emerald-300">Viewing</span>
-            )}
-          </div>
-          <div className="text-3xl font-extrabold text-white mt-1 font-mono tracking-tight">
-            {heroFamily ? heroFamily.familyKey : (heroStructure ? heroStructure.label : '—')}
-          </div>
-          <div className="text-xs text-slate-300 mt-0.5 tabular-nums">
-            {heroFamily
-              ? `${heroFamily.hits} hits · ${heroFamily.distinctArrangementsSeen}/${heroFamily.permCount} seen · coverage ≠ odds`
-              : heroStructure
-                ? `${pct(heroStructure.share, 1)} vs ${pct(heroStructure.spaceShare, 1)} exp`
-                : 'No eligible draws'}
-          </div>
-          <div className="mt-2 flex items-center justify-between gap-2">
-            {heroFamily ? (
-              <ArrangementWaffle total={heroFamily.permCount} filled={heroFamily.distinctArrangementsSeen} compact />
-            ) : <span />}
-            {heroStructure && <StructureGlyph id={heroStructure.id} />}
-          </div>
         </button>
 
         <button
@@ -1847,6 +1824,49 @@ export default function InsightsExplorer({
               matchingNumbers={heroRoll.matchingNumbers}
               highlightEnding={linkedFocus?.focusKind === 'exact' ? linkedFocus.focusKey[3] : null}
             />
+          )}
+        </button>
+
+        <button
+          type="button"
+          disabled={!heroStructure}
+          aria-current={activeLens === 'structures' ? 'true' : undefined}
+          onClick={() => {
+            if (!heroStructure) return;
+            handleHeroCardClick('structures', { kind: 'structure', key: heroStructure.id });
+          }}
+          className={`text-left rounded-xl p-3 sm:p-3.5 border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-60 ${
+            activeLens === 'structures'
+              ? 'border-emerald-500 bg-emerald-500/10'
+              : 'bg-slate-900 border-slate-800 hover:border-emerald-500/60'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-xs text-slate-300 font-semibold">
+              {linkedFocus?.isFocused ? 'Structure in focus' : 'Top structure'}
+            </span>
+            {activeLens === 'structures' && (
+              <span className="text-xs font-semibold text-emerald-300">Viewing</span>
+            )}
+          </div>
+          <div className="text-2xl sm:text-3xl font-extrabold text-white mt-1 tracking-tight">
+            {heroStructure ? heroStructure.label : '—'}
+          </div>
+          <div className="text-xs text-slate-300 mt-0.5 tabular-nums">
+            {heroStructure
+              ? (() => {
+                  const deltaPp = (heroStructure.share - heroStructure.spaceShare) * 100;
+                  return `${pct(heroStructure.share, 1)} vs ${pct(heroStructure.spaceShare, 1)} exp (${deltaPp >= 0 ? '+' : ''}${deltaPp.toFixed(1)}%)`;
+                })()
+              : 'No eligible draws'}
+          </div>
+          {heroStructure && (
+            <div className="mt-2 flex items-center justify-between gap-2 flex-wrap">
+              <StructureGlyph id={heroStructure.id} />
+              <span className="text-[12px] font-mono text-slate-300">
+                {heroStructure.permCount}p · {heroStructure.permCount === 1 ? 'Ord/Roll only' : 'iBet/Sys ok'}
+              </span>
+            </div>
           )}
         </button>
 
