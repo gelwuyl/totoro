@@ -646,7 +646,7 @@ function EvidenceInspector({
           </div>
         </div>
 
-        {onUseInPlanner && (
+        {!inline && onUseInPlanner && (
           <button
             type="button"
             onClick={() => onUseInPlanner(sampleNum)}
@@ -996,7 +996,7 @@ function EvidenceInspector({
           </div>
         </div>
 
-        {onUseInPlanner && (
+        {!inline && onUseInPlanner && (
           <button
             type="button"
             onClick={() => onUseInPlanner(ctx.number)}
@@ -1543,8 +1543,33 @@ export default function InsightsExplorer({
     && (activeSelection.kind === 'digit' || activeSelection.kind === 'digitPos'),
   );
 
+  const mobilePlannerDock = useMemo(() => {
+    if (!onUseInPlanner || !activeSelection || !analysis || analysis.drawsAnalyzed === 0) return null;
+    if (activeSelection.kind === 'exact' && exactContext) {
+      return {
+        number: exactContext.number,
+        title: `Number ${exactContext.number}`,
+        meta: `${exactContext.exactHits} / ${exactContext.observations} · ${exactContext.structure?.label || ''}`,
+        cta: `Use ${exactContext.number} in Planner →`,
+      };
+    }
+    if (activeSelection.kind === 'rollAnchor' && /^\d{3}_$/.test(String(activeSelection.key))) {
+      const rollKey = activeSelection.key;
+      const prefix = rollKey.slice(0, 3);
+      const rec = analysis.byRollAnchor?.[rollKey] || null;
+      const sampleNum = rec?.matchingNumbers?.[0]?.number || `${prefix}0`;
+      return {
+        number: sampleNum,
+        title: `Roll ${rollKey}`,
+        meta: `Covers ${prefix}0–${prefix}9 · ${rec ? `${rec.hits} hits` : '0 hits'}`,
+        cta: `Use ${sampleNum} in Planner →`,
+      };
+    }
+    return null;
+  }, [onUseInPlanner, activeSelection, analysis, exactContext]);
+
   return (
-    <div className={`space-y-3 sm:space-y-4 animate-in fade-in duration-300 transition-opacity ${isChecking ? 'opacity-85' : 'opacity-100'}`}>
+    <div className={`space-y-3 sm:space-y-4 animate-in fade-in duration-300 transition-opacity ${mobilePlannerDock ? 'pb-24 lg:pb-0' : ''} ${isChecking ? 'opacity-85' : 'opacity-100'}`}>
 
       {/* Compact Sticky FilterBar (<= 120px collapsed on 375px) */}
       <section
@@ -2880,6 +2905,38 @@ export default function InsightsExplorer({
                 onResetFocus={activeSelection ? resetFocus : null}
                 onUseInPlanner={onUseInPlanner}
               />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {mobilePlannerDock && (
+        <div
+          role="region"
+          aria-label="Send focused number to Planner"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-slate-950/95 backdrop-blur-md border-t border-emerald-700/60 px-3 py-2.5 shadow-2xl"
+        >
+          <div className="max-w-7xl mx-auto flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-extrabold font-mono text-white truncate">{mobilePlannerDock.title}</div>
+              <div className="text-[12px] text-slate-300 truncate tabular-nums">{mobilePlannerDock.meta}</div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={resetFocus}
+                aria-label="Close focused number"
+                className="px-2.5 py-2 rounded-xl border border-slate-700 bg-slate-900 text-slate-300 hover:text-white text-xs font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+              >
+                ×
+              </button>
+              <button
+                type="button"
+                onClick={() => onUseInPlanner(mobilePlannerDock.number)}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-lg shadow-emerald-900/30 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+              >
+                {mobilePlannerDock.cta}
+              </button>
             </div>
           </div>
         </div>
