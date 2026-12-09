@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FourDigitNumber, isSweepDay } from '../shell/DigitBox.jsx';
 import { FOURD_SEED_DRAWS } from './seedDraws.js';
 import { permCount } from '../engines/fourd/betMath.js';
@@ -419,6 +419,22 @@ function PlannerTab({
   const activeOffer = offerForSlip(addIbetOffer, n, gridKey);
   useEffect(() => { setAddIbetOffer(null); }, [n, gridKey]);
 
+  const plannerTopRef = useRef(null);
+  const slipSummaryRef = useRef(null);
+  const [summaryBelow, setSummaryBelow] = useState(true);
+  useEffect(() => {
+    const el = slipSummaryRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return undefined;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        setSummaryBelow(!entry.isIntersecting && entry.boundingClientRect.top > 0);
+      },
+      { threshold: 0.15 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   const setStake = (type, pool, raw) => setBetGrid(g => setBetStake(g, type, pool, raw));
 
   // Budget rebalance — the money movement itself is the pure grid adapter
@@ -482,7 +498,7 @@ function PlannerTab({
     : money(summary.cost) + (days > 1 ? ` (${days}d)` : '');
 
   return (
-    <div className="max-w-[30rem] mx-auto space-y-3 sm:space-y-5 animate-in fade-in duration-300">
+    <div ref={plannerTopRef} className="max-w-[30rem] mx-auto space-y-3 sm:space-y-5 animate-in fade-in duration-300 scroll-mt-4">
 
       {/* concise subtitle */}
       <p className="text-xs text-slate-300 leading-snug px-0.5">
@@ -702,7 +718,7 @@ function PlannerTab({
       </div>
 
       {/* COMBINED SUMMARY (merged: price + up-to + next draw + split bars + honest line) */}
-      <div id="slip-summary" className="bg-gradient-to-br from-emerald-950 to-slate-900 border border-emerald-800 rounded-xl sm:rounded-2xl p-3 sm:p-4 shadow-xl scroll-mt-4">
+      <div ref={slipSummaryRef} id="slip-summary" className="bg-gradient-to-br from-emerald-950 to-slate-900 border border-emerald-800 rounded-xl sm:rounded-2xl p-3 sm:p-4 shadow-xl scroll-mt-4">
         <div className="flex justify-between items-baseline gap-2 flex-wrap">
           <span className="text-[12px] font-extrabold tracking-wider uppercase text-emerald-300">This slip</span>
           <span className="text-2xl font-extrabold text-emerald-300 text-right font-mono tabular-nums break-all">{costLabel}</span>
@@ -1049,10 +1065,12 @@ function PlannerTab({
           </div>
           <button
             type="button"
-            onClick={() => document.getElementById('slip-summary')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+            onClick={() => (summaryBelow
+              ? slipSummaryRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+              : plannerTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }))}
             className="shrink-0 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[12px] font-bold shadow transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
           >
-            Slip details ↑
+            {summaryBelow ? 'View slip ↓' : 'Edit bets ↑'}
           </button>
         </div>
       </div>
