@@ -109,7 +109,7 @@ export default function AppShell() {
           </ShellErrorBoundary>
         )}
 
-        <footer className="pt-2 pb-4 text-center text-xs text-slate-500 leading-relaxed">
+        <footer className="pt-2 pb-20 sm:pb-4 text-center text-xs text-slate-500 leading-relaxed">
           Odds are fixed and every draw is independent — no tool can predict outcomes.
           Expected return per $1: 4D Big 65.9¢ · 4D Small 58.0¢ · TOTO varies with jackpot.
           Help: National Problem Gambling Service (NCPG) 1800-6-668-668.

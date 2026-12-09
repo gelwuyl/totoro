@@ -422,6 +422,7 @@ function PlannerTab({
   const plannerTopRef = useRef(null);
   const slipSummaryRef = useRef(null);
   const [summaryBelow, setSummaryBelow] = useState(true);
+  const [nearBottom, setNearBottom] = useState(false);
   useEffect(() => {
     const el = slipSummaryRef.current;
     if (!el || typeof IntersectionObserver === 'undefined') return undefined;
@@ -433,6 +434,22 @@ function PlannerTab({
     );
     observer.observe(el);
     return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onScroll = () => {
+      const doc = document.documentElement;
+      const atBottom = window.scrollY > 200
+        && window.scrollY + window.innerHeight >= doc.scrollHeight - 180;
+      setNearBottom(atBottom);
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
+    };
   }, []);
 
   const setStake = (type, pool, raw) => setBetGrid(g => setBetStake(g, type, pool, raw));
@@ -1065,12 +1082,18 @@ function PlannerTab({
           </div>
           <button
             type="button"
-            onClick={() => (summaryBelow
-              ? slipSummaryRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-              : plannerTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }))}
+            onClick={() => {
+              if (nearBottom) {
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              } else if (summaryBelow) {
+                slipSummaryRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              } else {
+                plannerTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }
+            }}
             className="shrink-0 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[12px] font-bold shadow transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
           >
-            {summaryBelow ? 'View slip ↓' : 'Edit bets ↑'}
+            {nearBottom ? 'Back to top ↑' : summaryBelow ? 'View slip ↓' : 'Edit bets ↑'}
           </button>
         </div>
       </div>
