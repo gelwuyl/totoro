@@ -1435,17 +1435,6 @@ export default function InsightsExplorer({
 
   const handleHeroCardClick = (cardLens, fallbackSelection) => {
     if (!fallbackSelection) return;
-    if (!linkedFocus?.isFocused) {
-      selectItem(fallbackSelection, cardLens === 'recurrence' ? 'combos' : cardLens, cardLens);
-      return;
-    }
-    if (activeLens !== cardLens) {
-      switchLens(cardLens);
-      return;
-    }
-    if (cardLens === 'digits' && highlightDigits.length > 1) {
-      return;
-    }
     selectItem(fallbackSelection, cardLens === 'recurrence' ? 'combos' : cardLens, cardLens);
   };
 
@@ -1484,6 +1473,18 @@ export default function InsightsExplorer({
   const focusedDigitMin = focusedDigitItems.length ? Math.min(...focusedDigitItems.map(d => d.share)) : null;
   const focusedDigitMax = focusedDigitItems.length ? Math.max(...focusedDigitItems.map(d => d.share)) : null;
 
+  const inspectorHandlers = {
+    onSelectExact: (num) => {
+      const nextLens = activeLens === 'roll' ? 'roll' : 'recurrence';
+      selectItem({ kind: 'exact', key: num }, nextLens === 'roll' ? 'roll' : 'combos', nextLens);
+    },
+    onSelectFamily: (fk) => selectItem({ kind: 'family', key: fk }, 'combos', 'recurrence'),
+    onSelectRoll: (rk) => selectItem({ kind: 'rollAnchor', key: rk }, 'roll', 'roll'),
+    onSelectDigit: (d) => selectItem({ kind: 'digit', key: d }, 'digits', 'digits'),
+    onSelectDigitPos: (pos, d) => selectItem({ kind: 'digitPos', key: `${pos}:${d}` }, 'digits', 'digits'),
+    onSelectPair: (p) => selectItem({ kind: 'pair', key: p }, mobileSection),
+  };
+
   const renderInlineDrawer = (extraClass = '') => {
     if (!activeSelection) return null;
     return (
@@ -1492,12 +1493,7 @@ export default function InsightsExplorer({
           selection={activeSelection}
           analysis={analysis}
           exactContext={exactContext}
-          onSelectExact={(num) => selectItem({ kind: 'exact', key: num }, mobileSection)}
-          onSelectFamily={(fk) => selectItem({ kind: 'family', key: fk }, mobileSection)}
-          onSelectRoll={(rk) => selectItem({ kind: 'rollAnchor', key: rk }, mobileSection)}
-          onSelectDigit={(d) => selectItem({ kind: 'digit', key: d }, mobileSection)}
-          onSelectDigitPos={(pos, d) => selectItem({ kind: 'digitPos', key: `${pos}:${d}` }, mobileSection)}
-          onSelectPair={(p) => selectItem({ kind: 'pair', key: p }, mobileSection)}
+          {...inspectorHandlers}
           onResetFocus={resetFocus}
           onUseInPlanner={onUseInPlanner}
           inline
@@ -2875,17 +2871,12 @@ export default function InsightsExplorer({
           </div>
 
           <div className="hidden lg:block">
-            <div className="sticky top-4 max-h-[calc(100vh-2rem)] overflow-y-auto pr-1">
+            <div className="sticky top-24 max-h-[calc(100vh-7rem)] overflow-y-auto pr-1">
               <EvidenceInspector
                 selection={activeSelection}
                 analysis={analysis}
                 exactContext={exactContext}
-                onSelectExact={(num) => selectItem({ kind: 'exact', key: num }, mobileSection)}
-                onSelectFamily={(fk) => selectItem({ kind: 'family', key: fk }, mobileSection)}
-                onSelectRoll={(rk) => selectItem({ kind: 'rollAnchor', key: rk }, mobileSection)}
-                onSelectDigit={(d) => selectItem({ kind: 'digit', key: d }, mobileSection)}
-                onSelectDigitPos={(pos, d) => selectItem({ kind: 'digitPos', key: `${pos}:${d}` }, mobileSection)}
-                onSelectPair={(p) => selectItem({ kind: 'pair', key: p }, mobileSection)}
+                {...inspectorHandlers}
                 onResetFocus={activeSelection ? resetFocus : null}
                 onUseInPlanner={onUseInPlanner}
               />
