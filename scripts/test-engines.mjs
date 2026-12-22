@@ -32,6 +32,12 @@ import {
   isValidDraw as totoIsValidDraw, parseTotoCSV, drawPool, computeLookbackRows,
   computeRollingBasket, buildSystemSuggestions, computeWalkForwardBaseline,
 } from '../src/engines/toto/lookback.js';
+import {
+  MAX_K as PREVIEW_MAX_K,
+  computeLookbackRows as computePreviewLookbackRows,
+  computeWalkForwardBaseline as computePreviewWalkForwardBaseline,
+  buildSystemSuggestions as buildPreviewSystemSuggestions,
+} from '../.claude/references/toto-baseline/lookback.preview.js';
 
 let passed = 0;
 let failed = 0;
@@ -1416,6 +1422,25 @@ const FX = [
   mkT(102, [1, 2, 3, 4, 5, 6], 7),
   mkT(101, [10, 11, 12, 13, 14, 15], 16),
 ];
+// Newest-first K=6 fixture: only the sixth prior draw (101) repeats target ball 1.
+const K6_FIXTURE = [
+  mkT(107, [1, 2, 3, 4, 5, 6], 7),
+  mkT(106, [8, 9, 10, 11, 12, 13], 14),
+  mkT(105, [15, 16, 17, 18, 19, 20], 21),
+  mkT(104, [22, 23, 24, 25, 26, 27], 28),
+  mkT(103, [29, 30, 31, 32, 33, 34], 35),
+  mkT(102, [36, 37, 38, 39, 40, 41], 42),
+  mkT(101, [1, 43, 44, 45, 46, 47], 48),
+];
+const previewK5Lookback = computePreviewLookbackRows(K6_FIXTURE, 5, true)[0];
+const previewK6Lookback = computePreviewLookbackRows(K6_FIXTURE, 6, true)[0];
+check('preview K=6 lookback includes the sixth source draw; K=5 control has no echo',
+  PREVIEW_MAX_K === 6 && previewK5Lookback.priorDraws.length === 5 && previewK5Lookback.matchCount === 0
+  && previewK6Lookback.priorDraws.length === 6 && previewK6Lookback.hasWindow === true
+  && sameArr(previewK6Lookback.matched, [1]) && previewK6Lookback.nearestLag === 6
+  && previewK6Lookback.links.length === 1 && previewK6Lookback.links[0].num === 1
+  && previewK6Lookback.links[0].lag === 6 && previewK6Lookback.links[0].drawNo === 101,
+  JSON.stringify({ k5: previewK5Lookback.matched, k6: previewK6Lookback.links }));
 const fxRows3 = computeLookbackRows(FX, 3, true);
 const r105 = fxRows3[0];
 const r104 = fxRows3[1];
@@ -1639,7 +1664,7 @@ check('collision fixture K=2 7-ball hand-derived: ping-pong guard - cluster drop
 console.log('\n== TOTO: computeWalkForwardBaseline ==');
 // Independent reference: every target is predicted by the *live* builder run on its own
 // prefix only (the archive older than the target), so it cannot see the target or the future.
-function referenceBaseline(draws, incl, k) {
+function referenceBaseline(draws, incl, k, builder = buildSystemSuggestions) {
   const chrono = [...draws].reverse();
   const acc = { n: 0, basket: 0, actual: 0, expected: 0, zero: 0, s7: 0, s8: 0,
     st: { recency: [0, 0], band: [0, 0], cluster: [0, 0] } };
@@ -1652,7 +1677,7 @@ function referenceBaseline(draws, incl, k) {
     acc.n++; acc.basket += basket.size; acc.actual += actual;
     acc.expected += (pool.length * basket.size) / 49;
     if (actual === 0) acc.zero++;
-    const sg = buildSystemSuggestions(prior, k, incl);
+    const sg = builder(prior, k, incl);
     const hits = (s) => s.nums.filter((n) => target.numbers.includes(n)).length;
     sg.sys7.forEach((s) => { acc.st[s.strategyKey][0] += hits(s); acc.s7 += hits(s) / 3; });
     sg.sys8.forEach((s) => { acc.st[s.strategyKey][1] += hits(s); acc.s8 += hits(s) / 3; });
@@ -1660,6 +1685,29 @@ function referenceBaseline(draws, incl, k) {
   return acc;
 }
 const wfClose = (a, b) => Math.abs(a - b) < 1e-9;
+
+// K=6 has one target (107) and six source draws. Their union is 42 balls;
+// only ball 1 repeats in the target's 7-ball pool, so expectedAvg = 7*42/49 = 6.
+const previewK6WalkForward = computePreviewWalkForwardBaseline(K6_FIXTURE, true);
+const previewK6BacktestRow = previewK6WalkForward.byK[5];
+const previewK6Reference = referenceBaseline(K6_FIXTURE, true, 6, buildPreviewSystemSuggestions);
+check('preview K=6 backtest has one interval and hand-derived sixth-window metrics',
+  previewK6WalkForward.totalDraws === 7 && previewK6WalkForward.byK.length === 6
+  && previewK6BacktestRow && previewK6BacktestRow.k === 6 && previewK6BacktestRow.intervals === 1
+  && wfClose(previewK6BacktestRow.avgBasket, 42) && wfClose(previewK6BacktestRow.actualAvg, 1)
+  && wfClose(previewK6BacktestRow.expectedAvg, 6) && wfClose(previewK6BacktestRow.zeroPct, 0),
+  JSON.stringify(previewK6BacktestRow));
+check('preview K=6 backtest matches the independent per-prefix reference for every metric and strategy',
+  previewK6BacktestRow && previewK6BacktestRow.intervals === previewK6Reference.n
+  && wfClose(previewK6BacktestRow.avgBasket, previewK6Reference.basket / previewK6Reference.n)
+  && wfClose(previewK6BacktestRow.actualAvg, previewK6Reference.actual / previewK6Reference.n)
+  && wfClose(previewK6BacktestRow.expectedAvg, previewK6Reference.expected / previewK6Reference.n)
+  && wfClose(previewK6BacktestRow.zeroPct, (previewK6Reference.zero / previewK6Reference.n) * 100)
+  && wfClose(previewK6BacktestRow.sys7AvgHits, previewK6Reference.s7 / previewK6Reference.n)
+  && wfClose(previewK6BacktestRow.sys8AvgHits, previewK6Reference.s8 / previewK6Reference.n)
+  && ['recency', 'band', 'cluster'].every((key) => wfClose(previewK6BacktestRow.byStrategy[key].s7, previewK6Reference.st[key][0] / previewK6Reference.n)
+    && wfClose(previewK6BacktestRow.byStrategy[key].s8, previewK6Reference.st[key][1] / previewK6Reference.n)),
+  JSON.stringify({ row: previewK6BacktestRow, reference: previewK6Reference }));
 const wfBonus = computeWalkForwardBaseline(D, true);
 const wfMain = computeWalkForwardBaseline(D, false);
 const pin = (x, v) => Math.abs(x - v) < 5.1e-4;
