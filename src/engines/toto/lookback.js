@@ -31,6 +31,14 @@ export const isValidDraw = (d) => {
   return true;
 };
 
+// Parse only complete decimal-digit cells so malformed numbers are never truncated.
+function parseDecimalCell(cell) {
+  const normalized = cell.trim().replace(/^["']|["']$/g, '').trim();
+  if (!/^[0-9]+$/.test(normalized)) return null;
+  const value = Number(normalized);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
 // Pure CSV parser: DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional (first line is the header).
 export function parseTotoCSV(text) {
   const draws = [];
@@ -46,16 +54,20 @@ export function parseTotoCSV(text) {
     for (let i = 1; i < lines.length; i++) {
       const cols = lines[i].split(',').map((c) => c.trim().replace(/^["']|["']$/g, ''));
       if (cols.length < 9) continue;
-      const drawNo = parseInt(cols[0], 10);
-      const numbers = cols.slice(2, 8).map((c) => parseInt(c, 10));
-      const additional = parseInt(cols[8], 10);
-      const draw = { drawNo, date: cols[1], numbers: numbers.slice().sort((a, b) => a - b), additional };
-      if (!Number.isInteger(drawNo) || !isValidDraw(draw)) {
-        errors.push(`Skipped row ${i} (draw ${drawNo || '?'}): numbers must be 7 unique integers from 1-49 (6 main + distinct additional).`);
+      const parsedCells = [cols[0], ...cols.slice(2, 9)].map(parseDecimalCell);
+      const draw = {
+        drawNo: parsedCells[0],
+        date: cols[1],
+        numbers: parsedCells.slice(1, 7),
+        additional: parsedCells[7],
+      };
+      if (parsedCells.some((value) => value === null) || !isValidDraw(draw)) {
+        errors.push(`Skipped row ${i} (draw ${draw.drawNo || '?'}): numbers must be 7 unique integers from 1-49 (6 main + distinct additional).`);
         continue;
       }
-      if (seen.has(drawNo)) continue;
-      seen.add(drawNo);
+      draw.numbers.sort((a, b) => a - b);
+      if (seen.has(draw.drawNo)) continue;
+      seen.add(draw.drawNo);
       draws.push(draw);
     }
     draws.sort((a, b) => b.drawNo - a.drawNo);

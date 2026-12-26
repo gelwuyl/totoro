@@ -810,6 +810,11 @@ const PrizeBox = ({ title, desc, count, isHigh }) => (
 
 
 
+function formatExactHitProbability(probability) {
+  const percentage = probability * 100;
+  return percentage > 0 && percentage < 0.1 ? '<0.1%' : `${percentage.toFixed(1)}%`;
+}
+
 // Greedy covering-wheel line count: minimum lines so that if m of the n pool
 // numbers are drawn, at least one line contains >= t of them. Returns line count
 // or null if it cannot cover within MAX_LINES. Mirrors the generator's algorithm.
@@ -829,19 +834,35 @@ function coveringLineCount(pool, t, m, cap = 300) {
     for (let i = start; i < n; i++) pickS(i + 1, k - 1, mask | (1 << i));
   };
   pickS(0, m, 0);
-  const uncovered = new Set(subs);
+
+  // Preserve line/subset order and strict > tie-breaking while counting each pair once.
+  const lineSubsets = lines.map(() => []);
+  const subsetLines = subs.map(() => []);
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+    for (let subsetIndex = 0; subsetIndex < subs.length; subsetIndex++) {
+      if (popcount(subs[subsetIndex] & lines[lineIndex]) >= t) {
+        lineSubsets[lineIndex].push(subsetIndex);
+        subsetLines[subsetIndex].push(lineIndex);
+      }
+    }
+  }
+  const uncovered = new Set(subs.map((_, index) => index));
+  const remainingCounts = lineSubsets.map((covered) => covered.length);
   const chosen = [];
   const MAX_LINES = cap;
   while (uncovered.size > 0 && chosen.length < MAX_LINES) {
-    let best = -1, bestCov = -1;
-    for (const lineMask of lines) {
-      let cov = 0;
-      for (const s of uncovered) { if (popcount(s & lineMask) >= t) cov++; }
-      if (cov > bestCov) { bestCov = cov; best = lineMask; }
+    let bestIndex = -1, bestCov = -1;
+    for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+      const cov = remainingCounts[lineIndex];
+      if (cov > bestCov) { bestCov = cov; bestIndex = lineIndex; }
     }
-    if (best < 0 || bestCov === 0) break;
-    chosen.push(best);
-    for (const s of uncovered) { if (popcount(s & best) >= t) uncovered.delete(s); }
+    if (bestIndex < 0 || bestCov === 0) break;
+    chosen.push(lines[bestIndex]);
+    for (const subsetIndex of lineSubsets[bestIndex]) {
+      if (!uncovered.has(subsetIndex)) continue;
+      uncovered.delete(subsetIndex);
+      for (const lineIndex of subsetLines[subsetIndex]) remainingCounts[lineIndex]--;
+    }
   }
   if (uncovered.size > 0) return null;
   return chosen.length;
@@ -947,27 +968,27 @@ function TotoAnalyzerApp() {
     }
   }, [betNumbers]);
 
-  // Measure the Expected Value card width + chart box so the chart fills it.
-  const evCardRef = useRef(null);
-  const [evCardW, setEvCardW] = useState(0);
-  const evChartBoxRef = useRef(null);
-  const [evChartBoxH, setEvChartBoxH] = useState(0);
+  // Measure the exact-hit coverage card width + chart box so the chart fills it.
+  const coverageCardRef = useRef(null);
+  const [coverageCardW, setCoverageCardW] = useState(0);
+  const coverageChartBoxRef = useRef(null);
+  const [coverageChartBoxH, setCoverageChartBoxH] = useState(0);
   const leftStackRef = useRef(null);
   const [leftStackH, setLeftStackH] = useState(0);
   useEffect(() => {
-    if (!evCardRef.current) return;
+    if (!coverageCardRef.current) return;
     const ro = new ResizeObserver((entries) => {
-      for (const e of entries) setEvCardW(e.contentRect.width);
+      for (const e of entries) setCoverageCardW(e.contentRect.width);
     });
-    ro.observe(evCardRef.current);
+    ro.observe(coverageCardRef.current);
     return () => ro.disconnect();
   }, []);
   useEffect(() => {
-    if (!evChartBoxRef.current) return;
+    if (!coverageChartBoxRef.current) return;
     const ro = new ResizeObserver((entries) => {
-      for (const e of entries) setEvChartBoxH(e.contentRect.height);
+      for (const e of entries) setCoverageChartBoxH(e.contentRect.height);
     });
-    ro.observe(evChartBoxRef.current);
+    ro.observe(coverageChartBoxRef.current);
     return () => ro.disconnect();
   }, []);
   useEffect(() => {
@@ -1071,16 +1092,20 @@ function TotoAnalyzerApp() {
 
   };
 
-  const handleLoadIntoPlanner = (nums) => {
-
-    setBetNumbers(nums.slice().sort((a, b) => a - b));
-
+  const clearWheelOutput = () => {
     setGeneratedWheel([]);
-
     setWheelMeta(null);
+    setCopyMsg('');
+  };
 
+  const updateBetNumbers = (nums) => {
+    setBetNumbers(nums);
+    clearWheelOutput();
+  };
+
+  const handleLoadIntoPlanner = (nums) => {
+    updateBetNumbers(nums.slice().sort((a, b) => a - b));
     pendingScrollToRoiRef.current = true;
-
   };
 
 
@@ -1089,11 +1114,11 @@ function TotoAnalyzerApp() {
 
     if (betNumbers.includes(num)) {
 
-      setBetNumbers(betNumbers.filter(n => n !== num));
+      updateBetNumbers(betNumbers.filter(n => n !== num));
 
     } else if (betNumbers.length < 12) {
 
-      setBetNumbers([...betNumbers, num].sort((a, b) => a - b));
+      updateBetNumbers([...betNumbers, num].sort((a, b) => a - b));
 
     }
 
@@ -1122,13 +1147,7 @@ function TotoAnalyzerApp() {
 
 
   const clearBetNumbers = () => {
-
-    setBetNumbers([]);
-
-    setGeneratedWheel([]);
-
-    setWheelMeta(null);
-
+    updateBetNumbers([]);
   };
 
 
@@ -1303,11 +1322,11 @@ function TotoAnalyzerApp() {
 
     const t = wheelT, m = wheelM;
 
-    if (t > m || t > 6 || t < 1 || m < t || m > n) {
+    if (t < 3 || t > 6 || m < 3 || m > 6 || t > m || m > n) {
 
       setGeneratedWheel([]);
 
-      setWheelMeta({ mode: 'abbrev', lines: 0, cost: 0, guarantee: null, verified: false, fullSystemLines: getCombinations(pool, 6).length, error: 'Invalid guarantee (need 1<=t<=m<=pool size, t<=6).' });
+      setWheelMeta({ mode: 'abbrev', lines: 0, cost: 0, guarantee: null, verified: false, fullSystemLines: getCombinations(pool, 6).length, error: 'Invalid guarantee (need 3<=t<=m<=6 and m<=pool size).' });
 
       return;
 
@@ -1393,22 +1412,34 @@ function TotoAnalyzerApp() {
 
     const fullLines = getCombinations(pool, 6).length;
 
-    // Expected value: hypergeometric P(exactly m of your n numbers are among the 6 drawn)
+    if (!verified) {
+      setGeneratedWheel([]);
+      setWheelMeta({
+        mode: 'abbrev',
+        lines: 0,
+        cost: 0,
+        guarantee: null,
+        verified: false,
+        fullSystemLines: fullLines,
+        error: `Coverage incomplete: ${uncovered.size} of ${subs.length} cases remain uncovered after ${chosen.length} lines (maximum ${MAX_LINES}). No lines were generated. Choose Full System or a less demanding guarantee.`,
+      });
+      return;
+    }
+
+    // Exact-hit coverage probability: hypergeometric P(exactly m of your n numbers are among the 6 drawn).
     const C = (a, b) => { if (b < 0 || b > a) return 0; let r = 1; for (let i = 0; i < b; i++) r = r * (a - i) / (i + 1); return r; };
     const total49c6 = C(49, 6);
-    const pHit = C(n, m) * C(49 - n, 6 - m) / total49c6;
-    const prize = t === 3 ? 10 : t === 4 ? 50 : null; // t=5/6 are pool shares (variable)
-    const evRecover = prize != null ? prize * pHit : null;
-    const ev = { pHit, prize, evRecover, stake: wheelLines.length };
+    const selectedExactHitProbability = C(n, m) * C(49 - n, 6 - m) / total49c6;
+    const coverage = { exactHitProbability: selectedExactHitProbability, stake: wheelLines.length };
 
-    // Coverage curves for the chart: for each t, sweep m and compute (stake, coverage%).
+    // Coverage curves for the chart: for each t, sweep m and compute (stake, exact-hit probability).
     const curves = [3, 4, 5, 6].map((ct) => {
       const points = [];
-      for (let cm = ct; cm <= n; cm++) {
+      for (let cm = ct; cm <= Math.min(6, n); cm++) {
         const lc = coveringLineCount(pool, ct, cm, 120);
         if (lc == null) break;
-        const cov = C(n, cm) * C(49 - n, 6 - cm) / total49c6;
-        points.push({ m: cm, stake: lc, cov });
+        const exactHitProbability = C(n, cm) * C(49 - n, 6 - cm) / total49c6;
+        points.push({ m: cm, stake: lc, exactHitProbability });
       }
       return { t: ct, points };
     });
@@ -1429,7 +1460,7 @@ function TotoAnalyzerApp() {
 
       fullSystemLines: fullLines,
 
-      ev,
+      coverage,
 
       curves,
 
@@ -2002,11 +2033,11 @@ function TotoAnalyzerApp() {
 
                     <div className="flex flex-wrap gap-1.5">
 
-                      <button onClick={() => setBetNumbers(randomBetNumbers(6))} className="px-2 py-1 text-xs rounded border border-slate-700 text-slate-400 hover:bg-slate-700 hover:text-slate-200 transition">Ordinary</button>
+                      <button onClick={() => updateBetNumbers(randomBetNumbers(6))} className="px-2 py-1 text-xs rounded border border-slate-700 text-slate-400 hover:bg-slate-700 hover:text-slate-200 transition">Ordinary</button>
 
                       {[7,8,9,10,11,12].map(sys => (
 
-                        <button key={sys} onClick={() => setBetNumbers(randomBetNumbers(sys))} className="px-2 py-1 text-xs rounded border border-slate-700 text-slate-400 hover:bg-slate-700 hover:text-slate-200 transition">System {sys}</button>
+                        <button key={sys} onClick={() => updateBetNumbers(randomBetNumbers(sys))} className="px-2 py-1 text-xs rounded border border-slate-700 text-slate-400 hover:bg-slate-700 hover:text-slate-200 transition">System {sys}</button>
 
                       ))}
 
@@ -2305,8 +2336,8 @@ function TotoAnalyzerApp() {
                             {[3,4,5,6].filter(v => v <= wheelM).map(v => <option key={v} value={v}>{v === 3 ? 'S$10 (3 matches)' : v === 4 ? 'S$50 (4 matches)' : v === 5 ? '5.5% pool (5 matches)' : 'Jackpot (6 matches)'}</option>)}
                           </select>{' '}
                           — as long as{' '}
-                          <select value={wheelM} onChange={(e) => { setWheelM(Number(e.target.value)); setGeneratedWheel([]); setWheelMeta(null); }} className="bg-slate-800 border border-slate-700 rounded px-2 py-0.5 text-slate-100 font-semibold mx-0.5 align-middle">
-                            {Array.from({length: betNumbers.length - 2}, (_, i) => i + 3).filter(v => v >= 3 && v <= betNumbers.length).map(v => <option key={v} value={v}>{v}</option>)}
+                          <select value={wheelM} onChange={(e) => { const next = Number(e.target.value); setWheelM(next); setWheelT(current => Math.min(current, next)); clearWheelOutput(); }} className="bg-slate-800 border border-slate-700 rounded px-2 py-0.5 text-slate-100 font-semibold mx-0.5 align-middle">
+                            {Array.from({length: Math.max(0, Math.min(6, betNumbers.length) - 2)}, (_, i) => i + 3).filter(v => v >= 3 && v <= Math.min(6, betNumbers.length)).map(v => <option key={v} value={v}>{v}</option>)}
                           </select>{' '}
                           of your numbers come up.</p>
 
@@ -2378,45 +2409,49 @@ function TotoAnalyzerApp() {
 
                       </div>
 
-                      <div ref={evCardRef} className="bg-slate-950/60 border border-slate-800 rounded-lg p-3 lg:flex-1 flex flex-col overflow-hidden" style={{ height: leftStackH || undefined }}>
+                      <div ref={coverageCardRef} className="bg-slate-950/60 border border-slate-800 rounded-lg p-3 lg:flex-1 flex flex-col lg:h-[var(--coverage-card-height)] lg:overflow-hidden" style={{ '--coverage-card-height': leftStackH ? `${leftStackH}px` : 'auto' }}>
 
-                        <div className="text-xs text-slate-500 uppercase tracking-wider">Expected Value</div>
+                        <div className="flex-shrink-0 text-xs text-slate-500 uppercase tracking-wider">{wheelMode === 'full' ? 'Full System' : 'Exact-hit coverage probability'}</div>
 
-                        <div className="flex flex-1 min-h-0 mt-1">
+                        <div className="flex flex-col lg:flex-row flex-1 min-h-0 mt-1 gap-3 lg:gap-0">
 
-                          <div className="pr-3 flex flex-col justify-center" style={{ width: '40%' }}>
-                            {wheelMeta.ev ? (
+                          <div className={wheelMeta.curves ? "w-full lg:w-2/5 lg:pr-3 flex flex-col justify-center" : "w-full flex flex-col justify-center"}>
+                            {wheelMeta.coverage ? (
                               <div className="text-xs text-slate-400 leading-relaxed">
-                                You stake <span className="text-slate-200 font-semibold">S${wheelMeta.ev.stake}</span> for a floor of{' '}
-                                <span className="text-slate-200 font-semibold">{wheelMeta.ev.prize != null ? `S$${wheelMeta.ev.prize}` : 'a pool share'}</span>{' '}
-                                when {wheelMeta.guarantee.m} of your {betNumbers.length} numbers hit. That floor lands{' '}
-                                <span className="text-slate-200 font-semibold">{(wheelMeta.ev.pHit * 100).toFixed(1)}%</span> of the time, so on average you recover{' '}
-                                <span className="text-slate-200 font-semibold">{wheelMeta.ev.evRecover != null ? `S$${wheelMeta.ev.evRecover.toFixed(2)}` : 'a variable amount'}</span> — less than you paid.
+                                You stake <span className="text-slate-200 font-semibold">S${wheelMeta.coverage.stake}</span>. Exact-hit coverage probability is{' '}
+                                <span className="text-slate-200 font-semibold">{formatExactHitProbability(wheelMeta.coverage.exactHitProbability)}</span>{' '}
+                                that exactly {wheelMeta.guarantee.m} of your {betNumbers.length} numbers are among the 6 drawn. This is a draw-event probability only, not expected return or prize probability. No expected-return estimate is provided.
                               </div>
+                            ) : wheelMode === 'full' ? (
+                              <p className="text-xs text-slate-400 leading-relaxed">No expected-return estimate is provided. Full System lists every possible 6-line; no prize or return estimate is calculated.</p>
                             ) : (
-                              <p className="text-xs text-slate-400 leading-relaxed">54% of every stake funds the prize pool; the rest is retained. EV is always negative — the wheel buys a <span className="text-slate-200 font-semibold">floor</span>, not better odds.</p>
+                              <p className="text-xs text-slate-400 leading-relaxed">No expected-return estimate is provided. A verified abbreviated wheel is needed to see exact-hit coverage probability.</p>
                             )}
                           </div>
 
-                          <div className="pl-3 border-l border-dashed border-slate-700 flex-1 flex flex-col min-w-0">
-                            <div className="flex-1 min-h-0 flex flex-row">
+                          <div className={wheelMeta.curves ? "w-full lg:flex-1 border-t lg:border-t-0 lg:border-l border-dashed border-slate-700 pt-3 lg:pt-0 lg:pl-3 flex flex-col min-w-0" : "hidden"}>
+                            <div className="flex h-56 flex-none min-h-0 flex-row lg:h-auto lg:flex-1">
                               <div className="flex items-center justify-center" style={{ width: 14 }}>
-                                <span className="text-[10px] text-slate-300 tracking-wide font-semibold" style={{ transform: 'rotate(-90deg)', whiteSpace: 'nowrap' }}>EV %</span>
+                                <span className="text-[10px] text-slate-300 tracking-wide font-semibold" style={{ transform: 'rotate(-90deg)', whiteSpace: 'nowrap' }}>Exact-hit coverage %</span>
                               </div>
-                              <div ref={evChartBoxRef} className="flex-1 min-h-0 flex flex-col">
+                              <div ref={coverageChartBoxRef} className="flex-1 min-h-0 flex flex-col">
                                 {wheelMeta.curves && (() => {
                                   const Wc = 300, Hc = 200;
                                   const padL = 16, padB = 28, padT = 8, padR = 6;
-                                  const allPts = wheelMeta.curves.flatMap(c => c.points);
+                                  const selectedPoint = {
+                                    m: wheelMeta.guarantee.m,
+                                    stake: wheelMeta.coverage.stake,
+                                    exactHitProbability: wheelMeta.coverage.exactHitProbability,
+                                  };
+                                  const allPts = [...wheelMeta.curves.flatMap(c => c.points), selectedPoint];
                                   const maxStake = Math.max(60, ...allPts.map(p => p.stake));
-                                  const dataMax = Math.max(...allPts.map(p => p.cov * 100));
+                                  const dataMax = Math.max(...allPts.map(p => p.exactHitProbability * 100));
                                   const step = dataMax <= 20 ? 5 : 10;
-                                  const yMax = Math.min(100, Math.ceil(dataMax / step) * step);
+                                  const yMax = Math.max(step, Math.min(100, Math.ceil(dataMax / step) * step));
                                   const x = (s) => padL + (s / maxStake) * (Wc - padL - padR);
                                   const y = (c) => padT + (1 - c / yMax) * (Hc - padT - padB);
                                   const colors = { 3: '#60a5fa', 4: '#34d399', 5: '#fbbf24', 6: '#f472b6' };
-                                  const cur = wheelMeta.curves.find(c => c.t === wheelMeta.guarantee.t);
-                                  const curPt = cur && cur.points.find(p => p.m === wheelMeta.guarantee.m);
+                                  const selectedColor = colors[wheelMeta.guarantee.t] || '#94a3b8';
                                   const yTicks = [];
                                   for (let v = 0; v <= yMax + 0.001; v += step) yTicks.push(v);
                                   const xTicks = [0, 0.25, 0.5, 0.75, 1].map(f => Math.round(maxStake * f));
@@ -2436,11 +2471,9 @@ function TotoAnalyzerApp() {
                                       <text x={Wc - padR} y={Hc - padB + 24} fill="#cbd5e1" fontSize="10" fontWeight="600" textAnchor="end">stake S$</text>
                                       {wheelMeta.curves.map(c => c.points.length > 1 && (
                                         <polyline key={c.t} fill="none" stroke={colors[c.t] || '#94a3b8'} strokeWidth="1.5" strokeOpacity="0.9"
-                                          points={c.points.map(p => `${x(p.stake)},${y(p.cov * 100)}`).join(' ')} />
+                                          points={c.points.map(p => `${x(p.stake)},${y(p.exactHitProbability * 100)}`).join(' ')} />
                                       ))}
-                                      {cur && curPt && (
-                                        <circle cx={x(curPt.stake)} cy={y(curPt.cov * 100)} r="3" fill="#fff" stroke={colors[cur.t]} strokeWidth="2" />
-                                      )}
+                                      <circle cx={x(selectedPoint.stake)} cy={y(selectedPoint.exactHitProbability * 100)} r="3" fill="#fff" stroke={selectedColor} strokeWidth="2" />
                                     </svg>
                                   );
                                 })()}
@@ -2452,7 +2485,7 @@ function TotoAnalyzerApp() {
                                   <span key={c.t} className="text-[10px]" style={{ color: { 3: '#60a5fa', 4: '#34d399', 5: '#fbbf24', 6: '#f472b6' }[c.t] }}>t={c.t}</span>
                                 ))}
                               </div>
-                              <p className="text-[10px] text-slate-500 mt-0.5">Y auto-fit. Knee = sweet spot. White dot = your config.</p>
+                              <p className="text-[10px] text-slate-500 mt-0.5">Y auto-fit. Curves cap at 120 lines. White dot = actual verified selection.</p>
                             </div>
                           </div>
 

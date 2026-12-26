@@ -1392,6 +1392,17 @@ check('parseTotoCSV keeps only valid rows, newest-first, numbers sorted, trimmed
   && messy.draws[1].date === '2026-01-01');
 check('parseTotoCSV reports skipped rows in errors (never throws)',
   messy.errors.length === 5 && messy.errors.every((e) => e.startsWith('Skipped row')));
+const strictNumericCsv = [
+  'DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional',
+  '4101,2026-01-01,1,2,3,4,5,6,7',
+  '4102,2026-01-02,12.5,2,3,4,5,6,7',
+  '4103,2026-01-03,12abc,2,3,4,5,6,7',
+  '4104,2026-01-04,1e1,2,3,4,5,6,7',
+  '4105,2026-01-05,9007199254740992,2,3,4,5,6,7',
+].join('\n');
+const strictNumeric = parseTotoCSV(strictNumericCsv);
+check('parseTotoCSV rejects fractional, partial, exponential, and unsafe numeric cells without truncating them',
+  sameArr(strictNumeric.draws.map((d) => d.drawNo), [4101]) && strictNumeric.errors.length === 4);
 const emptyish = ['', '   ', 'DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional', null, undefined, 42, 'garbage\nmore,garbage', '\n\n\n']
   .map((x) => parseTotoCSV(x));
 check('parseTotoCSV on empty/header-only/non-string/garbage input returns no draws, at least one error, never throws',
