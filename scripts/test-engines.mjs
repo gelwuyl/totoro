@@ -922,6 +922,16 @@ check('slipCombinedPayouts: a single-coverage slip has one outcome per tier and 
   cpMix0.tiers.every(t => t.outcomes.length === 1 && t.totalMin === t.total && t.outcomes[0].numbers === 1),
   JSON.stringify(cpMix0.tiers.map(t => [t.total, t.totalMin, t.outcomes.length])));
 
+const cpBogus = slipCombinedPayouts({ number: '1234', legs: [{ type: 'ordinary', big: 1, small: 0 }, { type: 'bogus', big: 1, small: 0 }] });
+check('slipCombinedPayouts: unknown leg types are ignored like the replay lowering (bogus Big $1 adds no tier amount or outcome)',
+  cpBogus.byLeg.length === 1 && cpBogus.maxCombined === 2000
+  && cpBogus.tiers.every(t => t.outcomes.length === 1 && t.totalMin === t.total && t.outcomes[0].numbers === 1)
+  && cpBogus.tiers[0].total === 2000,
+  JSON.stringify({ byLeg: cpBogus.byLeg.length, max: cpBogus.maxCombined, tiers: cpBogus.tiers.map(t => [t.total, t.totalMin]) }));
+check('slipCombinedPayouts: coveredCount equals the union of covered numbers (Ordinary 1, 24-perm slips 24)',
+  cpMix0.coveredCount === 1 && cpCover.coveredCount === 24 && cpMix.coveredCount === 24 && cpBogus.coveredCount === 1,
+  JSON.stringify({ cpMix0: cpMix0.coveredCount, cpCover: cpCover.coveredCount, cpMix: cpMix.coveredCount, cpBogus: cpBogus.coveredCount }));
+
 // -- slipReplayCurve: single-replay derivative with chronological P&L points.
 const curveDraws = [
   { drawNo: 5518, date: '05 Aug 2026', isSweepDay: true, '1st': '0715', '2nd': '0901', '3rd': '5730',

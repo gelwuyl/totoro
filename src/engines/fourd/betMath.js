@@ -167,8 +167,10 @@ export function nextDrawProbabilities() {
 }
 
 // P(a set of k DISTINCT numbers hits at least once among the 23 winning
-// numbers, next draw). EXACT hypergeometric: the 23 winners are distinct, so
-// P(miss) = C(10000-k, 23) / C(10000, 23), computed in log space.
+// slots, next draw). Distinct-slot hypergeometric estimate: it assumes the 23
+// slots hold distinct numbers (machine draws nearly always do; a draw that
+// repeats a number across slots pays every slot it fills in payoutFor/replay),
+// so P(miss) = C(10000-k, 23) / C(10000, 23), computed in log space.
 // Verified anchors: k=10 -> 2.2800%, k=24 -> 5.3822%, k=100 -> 20.65%.
 export function pAnyPrize(distinctCount, pool = 'big') {
   const k = Math.floor(Number(distinctCount));
@@ -194,9 +196,11 @@ function logChooseMiss(k, w, total = NUMBER_SPACE) {
   return logP;
 }
 
-// Exact P(any prize) over one draw when Big entries cover `bigCount` distinct
-// numbers (eligible for all 23 slots) and the union of all entries covers
-// `unionCount` distinct numbers, with U = B ∪ S. The 23 winners are distinct:
+// Distinct-slot P(any prize) over one draw when Big entries cover `bigCount`
+// distinct numbers (eligible for all 23 slots) and the union of all entries
+// covers `unionCount` distinct numbers, with U = B ∪ S. Assumes the 23 slots
+// hold distinct numbers (estimate; repeats across slots are paid per slot by
+// the payout layer):
 // miss all = C(10000-|U|,3)/C(10000,3) [top-3 slots miss every entry's
 // numbers] × C(9997-|B|,20)/C(9997,20) [remaining 20 slots miss the Big-covered
 // numbers, which alone can pay starter/consolation].
@@ -231,8 +235,10 @@ export function expectedValue(betType, pool = 'big', permGroup = null) {
     : (table.first + table.second + table.third) / NUMBER_SPACE;
 }
 
-// Payout vectors follow the five prize categories, with 23 distinct winning
-// numbers sampled without replacement from NUMBER_SPACE.
+// Payout vectors follow the five prize categories, with 23 distinct-slot
+// winners sampled without replacement from NUMBER_SPACE — the distinct-slot
+// estimate used for variance; payoutFor/replay pay every slot a repeated
+// number fills.
 const PRIZE_SLOTS = [['first', 1], ['second', 1], ['third', 1], ['starter', 10], ['consolation', 10]];
 
 function payoutVector(table, stake = 1) {
@@ -307,7 +313,8 @@ export function coveredNumbers(entry) {
 
 // Aggregate stats for a list of entries: [{ betType, number, stake, pool }].
 // P(any prize) uses distinct coverage. Variance combines every entry's payout
-// by number and category before applying exact without-replacement moments.
+// by number and category before applying the distinct-slot without-replacement
+// moments (an estimate; a repeated slot number is still paid per slot).
 export function portfolioStats(entries) {
   let ev = 0;
   let cost = 0;

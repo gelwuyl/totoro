@@ -123,7 +123,7 @@ function SnakeRow({ row, selected, inWindowLag, focusedBall, lookbackK, includeB
     selected
       ? 'border-sky-500/70 bg-sky-950/30 cursor-pointer'
       : row.isContext
-        ? 'border-slate-800/70 border-dashed bg-slate-900/50 opacity-70 cursor-pointer'
+        ? 'border-slate-800/70 border-dashed bg-slate-900/50 cursor-pointer'
         : inWindowLag != null
           ? 'border-amber-500/40 bg-amber-950/10 cursor-pointer hover:border-amber-500/70'
           : 'border-slate-800 bg-slate-900/80 cursor-pointer hover:border-slate-700',
@@ -153,7 +153,7 @@ function SnakeRow({ row, selected, inWindowLag, focusedBall, lookbackK, includeB
             <span className="px-1.5 rounded-full text-[12px] font-bold bg-slate-700/40 text-slate-400 border border-slate-600/60">Context</span>
           )}
         </div>
-        <span className="text-[12px] text-slate-500 tabular-nums">{d.date}</span>
+        <span className="text-[12px] text-slate-400 tabular-nums">{d.date}</span>
       </button>
 
       <div className="flex flex-wrap items-center gap-1.5 min-w-0">
@@ -192,7 +192,7 @@ function SnakeRow({ row, selected, inWindowLag, focusedBall, lookbackK, includeB
         <span className={`px-2 py-0.5 rounded-lg text-[12px] font-bold border whitespace-nowrap ${row.matchCount >= 3 && nPriors > 0 ? 'bg-amber-500/15 text-amber-300 border-amber-500/40' : 'bg-slate-800/80 text-slate-300 border-slate-700'}`}>
           {pillText}
         </span>
-        <span className="text-[12px] text-slate-500 break-words min-w-0">
+        <span className="text-[12px] text-slate-400 break-words min-w-0">
           {echoParts.length ? echoParts.join(' · ') : (nPriors > 0 ? (focusedBall !== null ? `No repeats for ball ${focusedBall}` : 'No repeats') : '—')}
         </span>
         {row.pairEchoes.length > 0 && (

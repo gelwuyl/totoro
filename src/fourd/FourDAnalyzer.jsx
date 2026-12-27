@@ -763,8 +763,8 @@ function PlannerTab({
         </div>
         <p className="text-xs text-slate-300 leading-snug">
           {frontier.isMixed
-            ? `Mixed slip — comparing one Big unit ticket of each bet type on ${n} (Small-only bets excluded from Big unit). Hit chance is per ticket; SD and return are per $1.`
-            : `One unit ticket of each of the 4 bet types on ${n}. Hit chance is per ticket and unit costs differ (Unit $ in each row); SD and return are per $1.`}
+            ? `Mixed slip — comparing one Big unit ticket of each bet type on ${n} (Small-only bets excluded from Big unit). Hit chance is per ticket; SD and return are per $1. Hit and SD assume the 23 prize slots hold distinct numbers.`
+            : `One unit ticket of each of the 4 bet types on ${n}. Hit chance is per ticket and unit costs differ (Unit $ in each row); SD and return are per $1. Hit and SD assume the 23 prize slots hold distinct numbers.`}
           {days > 1 && ` Multi-day (${days}d) scaling is in This slip.`}
         </p>
         {(() => {
@@ -890,6 +890,11 @@ function PlannerTab({
               average (Big 65.9¢ / Small 58.0¢). Expected loss ≈ <b className="text-slate-100">{money(summary.expectedLoss)}</b> on
               this slip — <b className="text-slate-100">no bet has a positive expected return</b>.</>}
         </div>
+        {summary.costPerDraw > 0 && (
+          <div className="mt-2 text-[12px] text-slate-400 leading-snug">
+            Chances and SD assume each draw's 23 prize slots hold distinct numbers. If a draw lists one number in several slots, every slot it fills pays (the replay pays per slot), so treat the chance and risk figures as estimates.
+          </div>
+        )}
       </div>
 
       {/* WHAT EACH BET PAYS */}
@@ -931,6 +936,7 @@ function PlannerTab({
             const outcomeRanges = varyingTiers
               .map(t => `${t.label.replace(' (per slot)', '')} ${money(t.totalMin)}–${money(t.total)}`)
               .join(', ');
+            const coveredCount = combinedPayouts.coveredCount;
             return (
               <div className="mt-2 space-y-2">
                 <table className="w-full text-xs">
@@ -973,8 +979,8 @@ function PlannerTab({
                 </table>
                 <p className="text-[12px] text-slate-400 leading-relaxed">
                   Per winning slot across active bets: each row is what one slot in that tier pays when the winning number is your exact number {n} — every active bet covers it, so that is the most one slot can pay.{' '}
-                  {varyingTiers.length > 0 && <>When another covered number fills the slot, only the bets covering it pay ({outcomeRanges}). </>}
-                  Starter and Consolation pay for every slot your bets fill — a draw has 10 slots of each, can list your number more than once, and several System/iBet/Roll arrangements can each take a slot — so a draw's payout (and the replay below) can exceed one row amount, and a Starter or Consolation row can pay nothing when only a narrower bet covers the winning number.
+                  {varyingTiers.length > 0 && <>Across all {coveredCount} covered number{coveredCount === 1 ? '' : 's'} the per-slot payout ranges {outcomeRanges} — any winner other than your exact number is paid only by the bets that cover it. </>}
+                  Starter and Consolation pay for every slot your bets fill — a draw has 10 slots of each, can list your number more than once, and several System/iBet/Roll arrangements can each take a slot — so a draw's payout (and the replay below) can exceed one row amount; a Starter or Consolation row can pay nothing for a covered winner when no Big bet covers it (Small bets carry no Starter/Consolation prizes).
                 </p>
               </div>
             );

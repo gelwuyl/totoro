@@ -475,7 +475,7 @@ function EmpiricalProofStrip({ chi, drawsCounted, edgeState, open, analysis, sou
                           <td className="py-1 pr-2 font-semibold text-white capitalize">{b.name}</td>
                           <td className="py-1 pr-2 text-right font-mono">{Number(b.metric.model).toFixed(4)}</td>
                           <td className="py-1 pr-2 text-right font-mono">{liftCopy(b.liftPct).replace(' vs uniform baseline', '')}</td>
-                          <td className="py-1 pr-2 text-right font-mono">{Number(b.fdrQ).toFixed(3)}</td>
+                          <td className="py-1 pr-2 text-right font-mono">{formatPValue(Number(b.fdrQ), 3)}</td>
                           <td className="py-1"><VerdictBadge kind={verdictKind[b.verdict]} title={verdictCopy(b.verdict)}>{b.verdict}</VerdictBadge></td>
                         </tr>
                       ))}

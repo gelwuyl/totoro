@@ -119,10 +119,11 @@ export function legPayoutTable(leg, number) {
 // Combined slip summary for a list of legs on one number, entered for `days`
 // draws. Every figure is engine-derived:
 // - cost: sum of per-leg costs × days; costPerDraw stays per draw
-// - any-prize chance: exact mixed-pool figure from portfolioStats over the
-//   UNION of covered numbers (a number with Ordinary + iBet legs covers its
-//   perms once, not twice); slips with no Big money can only win on the 3
-//   top prizes, so they get the Small figure
+// - any-prize chance: distinct-slot mixed-pool estimate from portfolioStats
+//   over the UNION of covered numbers (a number with Ordinary + iBet legs
+//   covers its perms once, not twice; assumes the 23 prize slots hold distinct
+//   numbers); slips with no Big money can only win on the 3 top prizes, so
+//   they get the Small figure
 // - bigSpend / smallSpend: dollars spent per draw in each pool
 // - upTo: every covered number placing 1st simultaneously at its leg's table
 // - rtp: exact expected return per $1 (ev ÷ cost, engine figures — iBet's
@@ -249,7 +250,9 @@ export function slipFrontier({ number, legs }) {
 // $0/absent cells.
 export function slipCombinedPayouts({ number, legs }) {
   const n = String(number).padStart(4, '0');
-  const activeLegs = legs.filter(l => !legNotOffered(l, n) && !legEmpty(l));
+  // Same validity as the replay lowering: unknown bet types lower to no
+  // entries (no coverage, no cost), so they must not enter the projection.
+  const activeLegs = legs.filter(l => LEG_TYPES.includes(l?.type) && !legNotOffered(l, n) && !legEmpty(l));
 
   const tierDefs = [
     { label: '1st prize', key: 'first' },
@@ -337,7 +340,7 @@ export function slipCombinedPayouts({ number, legs }) {
     };
   });
 
-  return { tiers, byLeg, maxCombined: tiers[0] ? tiers[0].total : 0 };
+  return { tiers, byLeg, maxCombined: tiers[0] ? tiers[0].total : 0, coveredCount: unionCovered.length };
 }
 
 // Replay-cumulative projection over the archive. Consumes slipReplay exactly

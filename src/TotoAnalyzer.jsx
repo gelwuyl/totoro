@@ -2685,7 +2685,7 @@ function TotoAnalyzerApp() {
 
             {/* Frequency Heatmap Section */}
 
-            <div ref={hotColdRef} tabIndex={-1} className="bg-slate-900 border border-slate-800 rounded-xl px-3 py-6 shadow-xl scroll-mt-4 focus:outline-none">
+            <div ref={hotColdRef} tabIndex={-1} aria-label="Hot & Cold Heatmap" className="bg-slate-900 border border-slate-800 rounded-xl px-3 py-6 shadow-xl scroll-mt-4 focus:outline-none focus:ring-2 focus:ring-sky-500/60">
 
               <h2 className="text-xl font-bold text-white">Hot & Cold Heatmap</h2>
 
@@ -2736,7 +2736,7 @@ function TotoAnalyzerApp() {
 
             {/* Odd/Even and High/Low Section */}
 
-            <div ref={ratioRef} tabIndex={-1} className="grid grid-cols-1 md:grid-cols-2 gap-8 scroll-mt-4 focus:outline-none">
+            <div ref={ratioRef} tabIndex={-1} aria-label="Odd / Even and High / Low ratios" className="grid grid-cols-1 md:grid-cols-2 gap-8 scroll-mt-4 focus:outline-none focus:ring-2 focus:ring-sky-500/60">
 
               <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl">
 
@@ -2846,7 +2846,7 @@ function TotoAnalyzerApp() {
             </PanelErrorBoundary>
 
 
-            <section ref={historyRef} tabIndex={-1} aria-label="Draw history" className="bg-slate-900 border border-slate-800 rounded-xl shadow-xl scroll-mt-4 focus:outline-none">
+            <section ref={historyRef} tabIndex={-1} aria-label="Draw history" className="bg-slate-900 border border-slate-800 rounded-xl shadow-xl scroll-mt-4 focus:outline-none focus:ring-2 focus:ring-sky-500/60">
 
               <div className="flex items-center justify-between gap-2 px-3 py-3 sm:px-4">
 
