@@ -389,6 +389,17 @@ export default function SnakesLaddersTimeline({
     return false;
   };
 
+  // Adjacent Reversed Cards compare a draw only with the one directly before it,
+  // so their match chips/counts and the inspector use the same 1-draw basis
+  // instead of the K-draw matchCount.
+  const adjacentMode = viewMode === 'reversed' && revMode === 'adjacent';
+  const adjacentMatchedOf = (row) => {
+    const prev = row.priorDraws[0];
+    if (!prev) return [];
+    const prevPool = drawPool(prev, includeBonus);
+    return drawPool(row.draw, includeBonus).filter((n) => prevPool.includes(n));
+  };
+
   // Filter chip counts must match the rows actually filterable.
   const countBasis = useMemo(
     () => rows.filter((r) => r.priorDraws.length > 0 && passesSearch(r)),
@@ -398,16 +409,20 @@ export default function SnakesLaddersTimeline({
   const lookbackCounts = useMemo(() => {
     const counts = { all: countBasis.length, 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
     countBasis.forEach((r) => {
-      const bucket = r.matchCount >= 5 ? 5 : r.matchCount;
+      const mc = adjacentMode ? adjacentMatchedOf(r).length : r.matchCount;
+      const bucket = mc >= 5 ? 5 : mc;
       counts[bucket] += 1;
     });
     return counts;
-  }, [countBasis]);
+  }, [countBasis, adjacentMode, includeBonus]);
 
   const filteredRows = useMemo(() => {
     if (selectedMatchFilter === null) return countBasis;
-    return countBasis.filter((r) => (selectedMatchFilter === 5 ? r.matchCount >= 5 : r.matchCount === selectedMatchFilter));
-  }, [countBasis, selectedMatchFilter]);
+    return countBasis.filter((r) => {
+      const mc = adjacentMode ? adjacentMatchedOf(r).length : r.matchCount;
+      return selectedMatchFilter === 5 ? mc >= 5 : mc === selectedMatchFilter;
+    });
+  }, [countBasis, selectedMatchFilter, adjacentMode, includeBonus]);
 
   // --- Pagination (clamps cleanly if the dataset shrinks) -----------------
   // In reversed mode only rows that actually have priors render as cards,
@@ -534,8 +549,9 @@ export default function SnakesLaddersTimeline({
   useEffect(() => {
     if (scrollTarget == null) return;
     const el = document.getElementById('sl-draw-' + scrollTarget);
-    if (el && typeof el.scrollIntoView === 'function') {
-      el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    const target = el && el.firstElementChild ? el.firstElementChild : el;
+    if (target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'center', behavior: 'smooth' });
       setScrollTarget(null);
     }
   }, [scrollTarget, renderedRows, visibleRows, effectivePageSize, viewMode]);
@@ -696,18 +712,28 @@ export default function SnakesLaddersTimeline({
                     </button>
                   </>
                 );
-              })() : selectedRow ? (
+              })() : selectedRow ? (() => {
+                const adjMatched = adjacentMode ? adjacentMatchedOf(selectedRow) : null;
+                const matchedList = adjMatched || selectedRow.matched;
+                const matchedCount = adjMatched ? adjMatched.length : selectedRow.matchCount;
+                const prevDraw = selectedRow.priorDraws[0] || null;
+                return (
                 <>
                   <div className="text-sm font-extrabold text-slate-100">
-                    Draw #{selectedRow.draw.drawNo} ⬅ Last {lookbackK} {plural(lookbackK, 'Draw')}
+                    {adjacentMode
+                      ? `Draw #${selectedRow.draw.drawNo} ⬅ Draw #${prevDraw ? prevDraw.drawNo : '—'}`
+                      : `Draw #${selectedRow.draw.drawNo} ⬅ Last ${lookbackK} ${plural(lookbackK, 'Draw')}`}
                   </div>
                   <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 text-xs text-slate-300 min-w-0">
                     <div className="font-bold">
-                      {selectedRow.matchCount} matched {plural(selectedRow.matchCount, 'ball')} from{' '}
-                      {selectedRow.priorDraws.map((p) => `#${p.drawNo}`).join(', ') || '—'}:
+                      {adjacentMode ? 'Adjacent mode: compared with the single previous draw · ' : ''}
+                      {matchedCount} matched {plural(matchedCount, 'ball')} from{' '}
+                      {adjacentMode
+                        ? (prevDraw ? `#${prevDraw.drawNo}` : '—')
+                        : (selectedRow.priorDraws.map((p) => `#${p.drawNo}`).join(', ') || '—')}:
                     </div>
                     <div className="mt-2 flex flex-wrap gap-1.5 min-w-0">
-                      {selectedRow.matched.length ? selectedRow.matched.map((n) => {
+                      {matchedList.length ? matchedList.map((n) => {
                         const info = selectedNear[n];
                         return (
                           <button
@@ -717,7 +743,9 @@ export default function SnakesLaddersTimeline({
                             title="Isolate this ball"
                             className="px-2 py-0.5 rounded-lg text-[12px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/40 hover:bg-amber-500/25 transition tabular-nums"
                           >
-                            {n} (L{info.lag} · #{info.drawNo}{info.cross ? ' · cross' : ''})
+                            {adjacentMode
+                              ? `${n} (L1 · #${prevDraw ? prevDraw.drawNo : '—'})`
+                              : `${n} (L${info.lag} · #${info.drawNo}${info.cross ? ' · cross' : ''})`}
                           </button>
                         );
                       }) : <span className="text-[12px] text-slate-600">None in this window.</span>}
@@ -737,7 +765,8 @@ export default function SnakesLaddersTimeline({
                     </div>
                   </div>
                 </>
-              ) : (
+                );
+              })() : (
                 <div className="text-xs text-slate-500">Select a draw to inspect it.</div>
               )}
             

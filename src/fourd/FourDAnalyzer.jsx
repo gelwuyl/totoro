@@ -141,7 +141,7 @@ function DigitInputs({ digits, setDigits }) {
     if (el) { el.focus(); el.select(); }
   };
 
-  const handle = (i, raw, verb) => {
+  const handle = (i, raw, verb, fromPaste = false) => {
     const clean = raw.replace(/\D/g, '');
     if (!clean) {
       setDigits(ds => { const next = ds.slice(); next[i] = ''; return next; });
@@ -150,8 +150,9 @@ function DigitInputs({ digits, setDigits }) {
     }
     // A single typed digit — or an IME/append that leaves the box's old digit in
     // front (raw "88" from old "8" + typed "8") — touches only this box, so one
-    // keystroke can never clobber the next box.
-    if (clean.length === 1 || (clean.length === 2 && clean[0] === digits[i])) {
+    // keystroke can never clobber the next box. Pasted text always distributes,
+    // even when its first digit happens to equal the focused box's digit.
+    if (!fromPaste && (clean.length === 1 || (clean.length === 2 && clean[0] === digits[i]))) {
       const d = clean.slice(-1);
       setDigits(ds => { const next = ds.slice(); next[i] = d; return next; });
       setPasteNote(null);
@@ -186,7 +187,7 @@ function DigitInputs({ digits, setDigits }) {
   const onPaste = (i, e) => {
     e.preventDefault();
     const text = e.clipboardData?.getData('text') || '';
-    if (text.replace(/\D/g, '')) handle(i, text, 'Pasted');
+    if (text.replace(/\D/g, '')) handle(i, text, 'Pasted', true);
   };
 
   return (

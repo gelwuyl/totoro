@@ -91,6 +91,23 @@ function useEdgeReport() {
   return state;
 }
 
+// Format a p-value without letting rounding cross the 0.05 / 0.01 verdict
+// thresholds: if a 2-decimal (or 4-decimal) display would round across a
+// threshold or to 0.00, show extra decimals instead.
+function formatPValue(p, digits = 2) {
+  if (p === null || p === undefined) return '—';
+  if (p < 0.001) return p.toExponential(1);
+  const fmt = p.toFixed(digits);
+  const rounded = Number(fmt);
+  const crosses = (p < 0.05 && rounded >= 0.05) || (p < 0.01 && rounded >= 0.01)
+    || (p >= 0.05 && rounded < 0.05) || (p >= 0.01 && rounded < 0.01);
+  if (rounded === 0 || crosses) {
+    const precise = p.toFixed(digits + 2);
+    return Number(precise) === 0 ? p.toExponential(1) : precise;
+  }
+  return fmt;
+}
+
 function summarizeFairness(chi, drawsCounted, scopeText) {
   const pValues = chi.map(c => c.p).filter(p => p !== null);
   if (drawsCounted === 0 || pValues.length === 0) {
@@ -99,11 +116,11 @@ function summarizeFairness(chi, drawsCounted, scopeText) {
   const scope = scopeText || `all ${drawsCounted} eligible draws`;
   const verdicts = chi.map(c => c.verdict).filter(Boolean);
   const minP = Math.min(...pValues);
-  const pShort = minP < 0.001 ? minP.toExponential(1) : minP.toFixed(2).replace(/^0\./, '.');
+  const pShort = formatPValue(minP, 2).replace(/^0\./, '.');
   if (verdicts.includes('outlier')) {
     return {
       kind: 'bad',
-      label: `Outlier position (${scope} · min p = ${minP < 0.001 ? minP.toExponential(2) : minP.toFixed(2)})`,
+      label: `Outlier position (${scope} · min p = ${formatPValue(minP, 2)})`,
       shortLabel: `Outlier · p=${pShort}`,
       minP,
     };
@@ -111,14 +128,14 @@ function summarizeFairness(chi, drawsCounted, scopeText) {
   if (verdicts.includes('watch')) {
     return {
       kind: 'watch',
-      label: `Watch position (${scope} · min p = ${minP.toFixed(2)})`,
+      label: `Watch position (${scope} · min p = ${formatPValue(minP, 2)})`,
       shortLabel: `Watch · p=${pShort}`,
       minP,
     };
   }
   return {
     kind: 'good',
-    label: `No position flagged (${scope} · min p = ${minP.toFixed(2)})`,
+    label: `No position flagged (${scope} · min p = ${formatPValue(minP, 2)})`,
     shortLabel: `Consistent · p=${pShort}`,
     minP,
   };
@@ -402,7 +419,7 @@ function EmpiricalProofStrip({ chi, drawsCounted, edgeState, open, analysis, sou
                         <td className="py-1 pr-2 text-right font-mono">{c.digitCount}</td>
                         <td className="py-1 pr-2 text-right font-mono">{c.chi2 === null ? '—' : c.chi2.toFixed(2)}</td>
                         <td className="py-1 pr-2 text-right font-mono">
-                          {c.p === null ? '—' : c.p >= 0.001 ? c.p.toFixed(4) : c.p.toExponential(2)}
+                          {formatPValue(c.p, 4)}
                         </td>
                         <td className="py-1">
                           {c.verdict ? (
@@ -2672,7 +2689,7 @@ export default function InsightsExplorer({
                     <div className="flex items-center gap-2 flex-wrap">
                       <h3 className="text-lg font-bold text-white">Digits &amp; positions</h3>
                       <WindowScopePill draws={windowDrawsCounted} allEligible={windowIsAll} />
-                      <VerdictBadge kind={windowFairnessSummary.kind} compact>{windowFairnessSummary.shortLabel}</VerdictBadge>
+                      <VerdictBadge kind={windowFairnessSummary.kind} title={windowFairnessSummary.label} compact>{windowFairnessSummary.shortLabel}</VerdictBadge>
                     </div>
                     <p className="text-xs text-slate-300 mt-0.5">
                       How close are digits 0–9 to an even 10% split across positions?
@@ -2714,7 +2731,7 @@ export default function InsightsExplorer({
                         const rightPct = Math.max(0, Math.min(100, (maxS / 0.2) * 100));
                         const widthPct = Math.max(2, rightPct - leftPct);
                         const chiRow = windowChi[pos];
-                        const pLabel = chiRow?.p === null ? '—' : chiRow.p >= 0.001 ? chiRow.p.toFixed(2) : chiRow.p.toExponential(1);
+                        const pLabel = formatPValue(chiRow?.p, 2);
                         const pColor = chiRow?.verdict === 'outlier'
                           ? 'text-rose-300'
                           : chiRow?.verdict === 'watch'
@@ -2936,7 +2953,7 @@ export default function InsightsExplorer({
                             const chiRow = windowChi[pos];
                             return (
                               <td key={pos} className="border-t border-slate-800 pt-2 text-center font-mono text-slate-200 whitespace-nowrap">
-                                {chiRow?.p === null ? '—' : chiRow.p >= 0.001 ? chiRow.p.toFixed(2) : chiRow.p.toExponential(1)}
+                                {formatPValue(chiRow?.p, 2)}
                               </td>
                             );
                           })}
