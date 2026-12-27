@@ -667,43 +667,12 @@ const BASE_HISTORICAL_DRAWS = [
 
 
 
-const THEORETICAL_6 = [
+// Exact overlap probability (%) between two independent draws from the 49-ball
+// pool for an s-ball set (6 main, or 7 with the bonus ball — both mechanisms
+// are hypergeometric(s, k)). Shared by the overview cards and the match chart.
+const overlapPct = (k, s) => (countCombinations(s, k) * countCombinations(49 - s, s - k) / countCombinations(49, s)) * 100;
 
-  { matches: 0, prob: 43.596, freq: '1 in 2.3' },
-
-  { matches: 1, prob: 41.302, freq: '1 in 2.4' },
-
-  { matches: 2, prob: 13.238, freq: '1 in 7.6' },
-
-  { matches: 3, prob: 1.765, freq: '1 in 56.6' },
-
-  { matches: 4, prob: 0.097, freq: '1 in 1,032' },
-
-  { matches: 5, prob: 0.002, freq: '1 in 54,200' },
-
-  { matches: 6, prob: 0.000007, freq: '1 in 14M' },
-
-];
-
-
-
-const THEORETICAL_7 = [
-
-  { matches: 0, prob: 31.41, freq: '1 in 3.2' },
-
-  { matches: 1, prob: 42.75, freq: '1 in 2.3' },
-
-  { matches: 2, prob: 20.80, freq: '1 in 4.8' },
-
-  { matches: 3, prob: 4.56, freq: '1 in 21.9' },
-
-  { matches: 4, prob: 0.47, freq: '1 in 213' },
-
-  { matches: 5, prob: 0.02, freq: 'Rare' },
-
-  { matches: 6, prob: 0.00, freq: 'Extremely Rare' },
-
-];
+const formatTheoryPct = (p) => (p >= 0.01 ? `${p.toFixed(2)}%` : '<0.01%');
 
 
 
@@ -988,49 +957,34 @@ function TotoAnalyzerApp() {
 
 
 
-  // Exact overlap probability for two independent draws in the current ball mode:
-
-  // 6-vs-6 or 7-vs-7 (bonus from the remaining 43) both equal hypergeometric(s, k).
-
   const overlapPool = includeBonus ? 7 : 6;
 
-  const expectedRepeatPct = (k) => (countCombinations(overlapPool, k) * countCombinations(49 - overlapPool, overlapPool - k) / countCombinations(49, overlapPool)) * 100;
+  const expectedRepeatPct = (k) => overlapPct(k, overlapPool);
 
   const datasetStats = useMemo(() => {
 
-    const counts = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 };
-
+    const maxMatch = includeBonus ? 7 : 6;
+    const counts = {};
+    for (let m = 0; m <= maxMatch; m++) counts[m] = 0;
     consecutivePairs.forEach(pair => {
-
-      if (counts[pair.matchCount] !== undefined) {
-
-        counts[pair.matchCount]++;
-
-      }
-
+      if (counts[pair.matchCount] !== undefined) counts[pair.matchCount]++;
     });
-
     const total = consecutivePairs.length;
-
-    const distribution = [0, 1, 2, 3, 4, 5, 6].map(m => ({
-
+    const distribution = Array.from({ length: maxMatch + 1 }, (_, m) => ({
       matches: m,
-
       count: counts[m],
-
       percentage: total > 0 ? (counts[m] / total) * 100 : 0
-
     }));
-
-    return { total, counts, distribution };
-
-  }, [consecutivePairs]);
+    return { total, counts, distribution, maxMatch };
+  }, [consecutivePairs, includeBonus]);
 
 
 
   const handleSelectMatchFilter = (matchNum) => {
 
     setHistoryK(1);
+
+    setSearchQuery('');
 
     setSelectedMatchFilter(matchNum >= 5 ? 5 : matchNum);
 
@@ -1918,7 +1872,7 @@ function TotoAnalyzerApp() {
 
                 <span className="text-xs text-slate-400 uppercase tracking-wider font-semibold">4+ Rare Repeats</span>
 
-                <div className="text-3xl font-extrabold text-rose-400 mt-1">{(datasetStats.counts[4] + datasetStats.counts[5] + datasetStats.counts[6]) || 0}</div>
+                <div className="text-3xl font-extrabold text-rose-400 mt-1">{[4, 5, 6, 7].reduce((sum, k) => sum + (datasetStats.counts[k] || 0), 0)}</div>
 
                 <span className="text-xs text-slate-500 mt-1 block">High Overlap Frequency</span>
 
@@ -2751,51 +2705,44 @@ function TotoAnalyzerApp() {
 
               <div className="space-y-4">
 
-                {datasetStats.distribution.map(({ matches, count, percentage }) => {
-
-                  if (matches === 6) return null; // 6-match between consecutive draws is not applicable
-
-                  const theory = (includeBonus ? THEORETICAL_7 : THEORETICAL_6).find(t => t.matches === matches);
-
-                  const theoryPct = theory ? theory.prob : 0;
-
-                  return (
-
-                    <div key={matches} onClick={() => handleSelectMatchFilter(matches)} className="space-y-2 bg-slate-950/40 p-3 rounded-xl border border-slate-800/60 hover:border-blue-500/50 hover:bg-slate-900/60 cursor-pointer transition">
-
+                {(() => {
+                  const s = includeBonus ? 7 : 6;
+                  const countOf = (k) => datasetStats.counts[k] || 0;
+                  const pctOf = (c) => (datasetStats.total > 0 ? (c / datasetStats.total) * 100 : 0);
+                  const rowFor = (m) => ({
+                    key: m,
+                    label: `${m} Repeated Ball${m !== 1 ? 's' : ''}`,
+                    filter: m,
+                    count: countOf(m),
+                    percentage: pctOf(countOf(m)),
+                    theoryPct: overlapPct(m, s),
+                  });
+                  const topCount = [5, 6, 7].reduce((sum, k) => sum + countOf(k), 0);
+                  const rows = [0, 1, 2, 3, 4].map(rowFor);
+                  rows.push({
+                    key: 5, label: '5+ Repeated Balls', filter: 5, count: topCount,
+                    percentage: pctOf(topCount),
+                    theoryPct: [5, 6, 7].reduce((sum, k) => sum + (k <= s ? overlapPct(k, s) : 0), 0),
+                  });
+                  return rows.map(({ key, label, filter, count, percentage, theoryPct }) => (
+                    <div key={key} role="button" tabIndex={0} aria-label={`${label} (${count} times) — view log`} onClick={() => handleSelectMatchFilter(filter)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleSelectMatchFilter(filter); } }} className="space-y-2 bg-slate-950/40 p-3 rounded-xl border border-slate-800/60 hover:border-blue-500/50 hover:bg-slate-900/60 cursor-pointer transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
                       <div className="flex justify-between items-center text-sm gap-2">
-
-                        <span className="font-bold text-slate-200 truncate">{matches} Repeated Ball{matches !== 1 && 's'}</span>
-
+                        <span className="font-bold text-slate-200 truncate">{label}</span>
                         <span className="text-xs text-slate-400 font-normal whitespace-nowrap">({count} times)</span>
-
                       </div>
-
                       <div className="space-y-1.5">
-
                         <div className="relative w-full bg-slate-800 h-6 rounded-full overflow-hidden flex">
-
                           <div className="bg-gradient-to-r from-blue-500 to-indigo-500 h-full rounded-full transition-all duration-500" style={{ width: `${Math.min(percentage, 100)}%` }}></div>
-
                           <span className="absolute inset-y-0 right-2 flex items-center text-[11px] font-mono text-blue-200/90 font-semibold">Actual: {percentage.toFixed(2)}%</span>
-
                         </div>
-
                         <div className="relative w-full bg-slate-800/60 h-5 rounded-full overflow-hidden flex">
-
                           <div className="bg-amber-500/70 h-full rounded-full transition-all duration-500" style={{ width: `${Math.min(theoryPct, 100)}%` }}></div>
-
-                          <span className="absolute inset-y-0 right-2 flex items-center text-[11px] font-mono text-amber-100/90 font-semibold">Theoretical: {theoryPct}%</span>
-
+                          <span className="absolute inset-y-0 right-2 flex items-center text-[11px] font-mono text-amber-100/90 font-semibold">Theoretical: {formatTheoryPct(theoryPct)}</span>
                         </div>
-
                       </div>
-
                     </div>
-
-                  );
-
-                })}
+                  ));
+                })()}
 
               </div>
 

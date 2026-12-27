@@ -379,6 +379,24 @@ check('spread rejects zero-fresh duplicate: 1 allocation, unspent $4',
   pDupSpread.allocation.length === 1 && pDupSpread.cost === 1 && pDupSpread.unspent === 4,
   JSON.stringify({ n: pDupSpread.allocation.length, cost: pDupSpread.cost, unspent: pDupSpread.unspent }));
 
+// Round-15: coverage dedupe is per pool (Big adds starter/consolation slots to the
+// same number) and max_ev puts leftover budget into extra stake on top entries.
+const pCrossPool = plan({
+  budget: 2,
+  candidates: [
+    { number: '1234', betType: 'ordinary', pool: 'small' },
+    { number: '1234', betType: 'ordinary', pool: 'big' },
+  ],
+  mode: 'max_hit',
+});
+check('cross-pool pair: Small and Big on the same number are both allocated (pool-aware dedupe)',
+  pCrossPool.allocation.length === 2 && pCrossPool.cost === 2 && pCrossPool.unspent === 0
+  && pCrossPool.allocation.some(a => a.pool === 'small') && pCrossPool.allocation.some(a => a.pool === 'big'),
+  JSON.stringify(pCrossPool.allocation.map(a => `${a.pool}:${a.number}`)));
+const pEvLeft = plan({ budget: 5, candidates: [{ number: '1234', betType: 'ordinary', pool: 'big' }], mode: 'max_ev' });
+check('max_ev spends leftover budget as extra stake on the top entry ($5 on one $1 Ordinary)',
+  pEvLeft.unspent === 0 && pEvLeft.cost === 5 && pEvLeft.allocation[0].stake === 5,
+  JSON.stringify({ unspent: pEvLeft.unspent, cost: pEvLeft.cost, stake: pEvLeft.allocation[0].stake }));
 // Regression (critic finding 2): min_variance ranks by SD PER DOLLAR — a $24
 // System entry (exact SD ≈ 118.83 → 4.95/$) must outscore a $1 Ordinary (SD 24.28/$).
 const pMinVar = plan({

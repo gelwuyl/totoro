@@ -360,10 +360,12 @@ export default function SnakesLaddersTimeline({
     if (!q) return true;
     const d = row.draw;
     const digits = q.replace(/#/g, '').trim();
-    if (digits && String(d.drawNo).includes(digits)) return true; // drawNo substring (with or without #)
+    if (/^\d+$/.test(digits)) { // numeric query only: drawNo substring (with or without #) or exact ball hit
+      if (String(d.drawNo).includes(digits)) return true;
+      const qi = parseInt(digits, 10);
+      if (Number.isInteger(qi) && qi >= 1 && qi <= 49 && drawPool(d, includeBonus).includes(qi)) return true;
+    }
     if (q && String(d.date || '').toLowerCase().includes(q.toLowerCase())) return true; // date substring
-    const qi = parseInt(digits || q, 10);
-    if (Number.isInteger(qi) && qi >= 1 && qi <= 49 && drawPool(d, includeBonus).includes(qi)) return true; // exact ball hit
     return false;
   };
 

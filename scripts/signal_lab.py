@@ -90,7 +90,8 @@ class Markov:
 
     def fit(self, history):
         t = np.ones((4, 10, 10))  # [pos][prev][next], Laplace; 1st-prize digits only
-        for a, b in zip(history[-WINDOW - 1:], history[-WINDOW:]):
+        window = history[-(WINDOW + 1):]
+        for a, b in zip(window, window[1:]):
             for pos in range(4):
                 t[pos, a[0][pos], b[0][pos]] += 1
         self.trans = t / t.sum(axis=2, keepdims=True)
@@ -135,8 +136,9 @@ class MLP:
     def fit(self, history):
         # a few quiet epochs over the trailing window: input = draw t-1
         # one-hot, target = draw t positional digits
+        window = history[-(WINDOW + 1):]
         for _ in range(EPOCHS):
-            for a, b in zip(history[-WINDOW - 1:], history[-WINDOW:]):
+            for a, b in zip(window, window[1:]):
                 x = onehot(a)
                 target = np.array([b[0][k] for k in range(4)])
                 p, h = self._forward(x)
@@ -213,7 +215,8 @@ def run_battery(draws, test_model):
             per_pos[k]["ll"].append(logloss(p[k:k + 1], targets[k:k + 1]))
             per_pos[k]["n"] += 1
             per_pos[k]["hits"] += int(int(np.argmax(p[k])) == targets[k])
-            per_pos[k]["conf"].append(float(p[k, targets[k]]))
+            # Calibration confidence = probability the model assigns to its top-1 prediction.
+            per_pos[k]["conf"].append(float(np.max(p[k])))
             per_pos[k]["correct"].append(float(int(np.argmax(p[k])) == targets[k]))
         base_ll.append(math.log(10))
     return per_pos, float(np.mean(base_ll)) if base_ll else float("nan")

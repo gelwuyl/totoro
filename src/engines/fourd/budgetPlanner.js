@@ -12,12 +12,12 @@ export const MODES = {
   max_ev: {
     id: 'max_ev',
     label: 'Max expected value',
-    blurb: 'Ranks entries by expected value per $1. In 4D every bet type lands within ±0.7% of the same EV (whole-dollar rounding in the published tables), so this mode mostly confirms parity — and steers the last dollars to the top of the ranking.',
+    blurb: 'Ranks entries by expected value per $1. In 4D every bet type lands within ±0.7% of the same EV (whole-dollar rounding in the published tables), so this mode mostly confirms parity — and puts leftover budget into extra stake on the top-ranked entries.',
   },
   max_hit: {
     id: 'max_hit',
     label: 'Max chance of any prize',
-    blurb: 'Maximises P(≥1 prize) for the budget: cover as many DISTINCT numbers as possible — iBet entries cover their permutations cheaply; never spend two entries on the same number.',
+    blurb: 'Maximises P(≥1 prize) for the budget: cover as many DISTINCT numbers as possible — iBet entries cover their permutations cheaply; never buy two same-pool entries on the same number (a Big entry can still be added to a Small one). Budget that cannot be spent without repeating coverage stays unspent.',
   },
   min_variance: {
     id: 'min_variance',
@@ -27,7 +27,7 @@ export const MODES = {
   spread: {
     id: 'spread',
     label: 'Max spread',
-    blurb: 'Evenly spreads the budget across the widest set of distinct numbers — same EV, broader coverage, softer dependence on any single draw.',
+    blurb: 'Prefers the cheapest unit tickets first so the budget buys the most separate entries across distinct numbers — same EV, broader coverage, softer dependence on any single draw.',
   },
 };
 
@@ -47,14 +47,18 @@ export function plan({ budget, candidates, mode = 'max_hit' }) {
 
   const allocation = [];
   let left = b;
-  const seenNumbers = new Set();
+  // Coverage is tracked per pool: Big and Small share the covered numbers but
+  // Big also pays the 20 starter/consolation slots, so a cross-pool pair adds
+  // real prize chance and must not be deduplicated away.
+  const seenByPool = { big: new Set(), small: new Set() };
   for (const c of scored) {
     if (left < c.cost) continue;
-    // Never buy coverage you already have: P(any prize) is linear in DISTINCT
-    // numbers, so a zero-fresh entry adds cost and nothing else.
+    // Never buy same-pool coverage you already have: within a pool P(any prize)
+    // is linear in DISTINCT numbers, so a zero-fresh entry adds cost and nothing else.
+    const seen = seenByPool[c.pool === 'small' ? 'small' : 'big'];
     const covered = coveredNumbers(c);
-    if (covered.every(n => seenNumbers.has(n))) continue;
-    covered.forEach(n => seenNumbers.add(n));
+    if (covered.every(n => seen.has(n))) continue;
+    covered.forEach(n => seen.add(n));
     // Carry `position` through: downstream consumers (portfolioStats coverage,
     // the UI label, testBench replay) all key off it — dropping it would replay
     // a position-3 roll as a position-0 roll and score the wrong 10 numbers.
@@ -64,6 +68,20 @@ export function plan({ budget, candidates, mode = 'max_hit' }) {
     });
     left -= c.cost;
     if (left === 0) break;
+  }
+
+  // max_ev promises to steer leftover dollars to the top of the ranking: add
+  // whole extra stake units to the allocated entries in rank order.
+  if (mode === 'max_ev' && left > 0) {
+    for (const a of allocation) {
+      const unit = a.cost / a.stake;
+      if (unit <= 0 || left < unit) continue;
+      const extra = Math.floor(left / unit);
+      a.stake += extra;
+      a.cost += extra * unit;
+      left -= extra * unit;
+      if (left === 0) break;
+    }
   }
 
   const stats = portfolioStats(allocation);
@@ -113,12 +131,13 @@ function scoreEntry(entry, mode) {
       return evTotal / perDollarCost / (1 + sdPerDollar / 10);
     }
     case 'spread': {
-      // Distinct numbers covered per dollar (like max_hit but indifferent to
-      // duplicates and friendly to cheap coverage).
+      // Cheapest unit tickets first so the budget buys the most separate entries
+      // (distinct-number breadth), with covered numbers as the tiebreak — a
+      // deliberately different ranking from max_hit's density score.
       const k = entry.betType === 'ibet' ? group
         : entry.betType === 'system' ? permCount(entry.number)
         : entry.betType === 'roll' ? 10 : 1;
-      return k / perDollarCost;
+      return 1 / perDollarCost + k / (perDollarCost * 1000);
     }
     default:
       return 0;
