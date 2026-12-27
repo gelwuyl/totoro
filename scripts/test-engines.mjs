@@ -37,11 +37,14 @@ import {
 // checkout still runs all base engine checks instead of failing module loading.
 const previewLookbackPath = new URL('../.claude/references/toto-baseline/lookback.preview.js', import.meta.url);
 let previewLookback = null;
+let previewLookbackPresent = false;
+let previewLoadError = null;
 if (fs.existsSync(previewLookbackPath)) {
+  previewLookbackPresent = true;
   try {
     previewLookback = await import(previewLookbackPath.href);
   } catch (err) {
-    console.warn(`Preview lookback module could not be loaded; preview K=6 checks skipped (${err.message})`);
+    previewLoadError = err;
   }
 } else {
   console.log('Preview lookback module not present; preview K=6 checks skipped (clean checkout).');
@@ -60,6 +63,10 @@ function check(name, cond, detail = '') {
     failures.push(`${name}${detail ? ` — ${detail}` : ''}`);
     console.log(`FAIL  ${name}${detail ? ` — ${detail}` : ''}`);
   }
+}
+
+if (previewLoadError) {
+  check('preview K=6 module loads when present', false, previewLoadError?.message || String(previewLoadError));
 }
 
 const close = (x, target, tol) => Math.abs(x - target) <= tol;
@@ -1462,7 +1469,7 @@ if (previewLookback) {
     && previewK6Lookback.links.length === 1 && previewK6Lookback.links[0].num === 1
     && previewK6Lookback.links[0].lag === 6 && previewK6Lookback.links[0].drawNo === 101,
     JSON.stringify({ k5: previewK5Lookback.matched, k6: previewK6Lookback.links }));
-} else {
+} else if (!previewLookbackPresent) {
   console.log('  skip  preview K=6 lookback check — lookback.preview.js not present');
 }
 const fxRows3 = computeLookbackRows(FX, 3, true);
@@ -1737,7 +1744,7 @@ if (previewLookback) {
     && ['recency', 'band', 'cluster'].every((key) => wfClose(previewK6BacktestRow.byStrategy[key].s7, previewK6Reference.st[key][0] / previewK6Reference.n)
       && wfClose(previewK6BacktestRow.byStrategy[key].s8, previewK6Reference.st[key][1] / previewK6Reference.n)),
     JSON.stringify({ row: previewK6BacktestRow, reference: previewK6Reference }));
-} else {
+} else if (!previewLookbackPresent) {
   console.log('  skip  preview K=6 walk-forward checks — lookback.preview.js not present');
 }
 const wfBonus = computeWalkForwardBaseline(D, true);
