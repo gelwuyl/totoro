@@ -61,6 +61,23 @@ function FairnessScopePill({ count }) {
   );
 }
 
+function WindowScopePill({ draws, allEligible = false }) {
+  if (!(draws > 0)) return null;
+  const text = allEligible ? `All ${draws} eligible` : `${draws}-draw window`;
+  const scope = allEligible
+    ? `Scope: all ${draws} eligible non-Sweep draws (window filter = All eligible)`
+    : `Scope: the selected ${draws}-draw window`;
+  return (
+    <span
+      title={scope}
+      aria-label={scope}
+      className="text-[12px] px-2 py-0.5 whitespace-nowrap rounded-full border border-slate-700 bg-slate-950 text-slate-300 font-semibold"
+    >
+      {text}
+    </span>
+  );
+}
+
 function useEdgeReport() {
   const [state, setState] = useState({ status: 'loading', report: null });
   useEffect(() => {
@@ -74,18 +91,19 @@ function useEdgeReport() {
   return state;
 }
 
-function summarizeFairness(chi, drawsCounted) {
+function summarizeFairness(chi, drawsCounted, scopeText) {
   const pValues = chi.map(c => c.p).filter(p => p !== null);
   if (drawsCounted === 0 || pValues.length === 0) {
     return { kind: 'neutral', label: 'Withheld (0 eligible draws)', shortLabel: 'Withheld', minP: null };
   }
+  const scope = scopeText || `all ${drawsCounted} eligible draws`;
   const verdicts = chi.map(c => c.verdict).filter(Boolean);
   const minP = Math.min(...pValues);
   const pShort = minP < 0.001 ? minP.toExponential(1) : minP.toFixed(2).replace(/^0\./, '.');
   if (verdicts.includes('outlier')) {
     return {
       kind: 'bad',
-      label: `Outlier position (all ${drawsCounted} eligible draws · min p = ${minP < 0.001 ? minP.toExponential(2) : minP.toFixed(2)})`,
+      label: `Outlier position (${scope} · min p = ${minP < 0.001 ? minP.toExponential(2) : minP.toFixed(2)})`,
       shortLabel: `Outlier · p=${pShort}`,
       minP,
     };
@@ -93,14 +111,14 @@ function summarizeFairness(chi, drawsCounted) {
   if (verdicts.includes('watch')) {
     return {
       kind: 'watch',
-      label: `Watch position (all ${drawsCounted} eligible draws · min p = ${minP.toFixed(2)})`,
+      label: `Watch position (${scope} · min p = ${minP.toFixed(2)})`,
       shortLabel: `Watch · p=${pShort}`,
       minP,
     };
   }
   return {
     kind: 'good',
-    label: `No position flagged (all ${drawsCounted} eligible draws · min p = ${minP.toFixed(2)})`,
+    label: `No position flagged (${scope} · min p = ${minP.toFixed(2)})`,
     shortLabel: `Consistent · p=${pShort}`,
     minP,
   };
@@ -1328,12 +1346,24 @@ export default function InsightsExplorer({
   }, []);
 
   const edgeState = useEdgeReport();
-  const chi = useMemo(
+  const eligChi = useMemo(
     () => chiSquareByPosition(analysis?.eligibleDraws || [], { excludeSweep: true }),
     [analysis?.eligibleDraws],
   );
+  const windowChi = useMemo(
+    () => chiSquareByPosition(analysis?.windowDraws || [], { excludeSweep: true }),
+    [analysis?.windowDraws],
+  );
   const fairnessDrawsCounted = analysis?.eligibleDraws?.length || 0;
-  const fairnessSummary = summarizeFairness(chi, fairnessDrawsCounted);
+  const windowDrawsCounted = analysis?.drawsAnalyzed || 0;
+  const windowIsAll = insightsWindow === 'all';
+  const windowScopeLabel = windowIsAll ? `All ${windowDrawsCounted} eligible` : `${windowDrawsCounted}-draw window`;
+  const fairnessSummary = summarizeFairness(eligChi, fairnessDrawsCounted);
+  const windowFairnessSummary = summarizeFairness(
+    windowChi,
+    windowDrawsCounted,
+    windowIsAll ? `all ${windowDrawsCounted} eligible draws` : `selected ${windowDrawsCounted}-draw window`,
+  );
 
   const cleanQuery = query.replace(/\D/g, '').slice(0, 4);
   const cleanRollQuery = rollQuery.replace(/\D/g, '').slice(0, 3);
@@ -1751,8 +1781,8 @@ export default function InsightsExplorer({
       )}
 
       <EmpiricalProofStrip
-        chi={chi}
-        drawsCounted={analysis?.eligibleDraws?.length || 0}
+        chi={eligChi}
+        drawsCounted={fairnessDrawsCounted}
         edgeState={edgeState}
         open={auditOpen}
         analysis={analysis}
@@ -2641,8 +2671,8 @@ export default function InsightsExplorer({
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <h3 className="text-lg font-bold text-white">Digits &amp; positions</h3>
-                      <FairnessScopePill count={fairnessDrawsCounted} />
-                      <VerdictBadge kind={fairnessSummary.kind} compact>{fairnessSummary.shortLabel}</VerdictBadge>
+                      <WindowScopePill draws={windowDrawsCounted} allEligible={windowIsAll} />
+                      <VerdictBadge kind={windowFairnessSummary.kind} compact>{windowFairnessSummary.shortLabel}</VerdictBadge>
                     </div>
                     <p className="text-xs text-slate-300 mt-0.5">
                       How close are digits 0–9 to an even 10% split across positions?
@@ -2672,7 +2702,7 @@ export default function InsightsExplorer({
                     <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
                       <span className="font-semibold text-slate-200">Positional spread intervals (10.0% baseline)</span>
                       <span className="text-[12px] text-slate-400">
-                        {fairnessDrawsCounted > 0 ? `All ${fairnessDrawsCounted} eligible χ² p` : 'All-eligible χ² p'}
+                        {windowDrawsCounted > 0 ? `${windowScopeLabel} χ² p` : 'Window χ² p'}
                       </span>
                     </div>
                     <div className="space-y-1.5">
@@ -2683,7 +2713,7 @@ export default function InsightsExplorer({
                         const leftPct = Math.max(0, Math.min(100, (minS / 0.2) * 100));
                         const rightPct = Math.max(0, Math.min(100, (maxS / 0.2) * 100));
                         const widthPct = Math.max(2, rightPct - leftPct);
-                        const chiRow = chi[pos];
+                        const chiRow = windowChi[pos];
                         const pLabel = chiRow?.p === null ? '—' : chiRow.p >= 0.001 ? chiRow.p.toFixed(2) : chiRow.p.toExponential(1);
                         const pColor = chiRow?.verdict === 'outlier'
                           ? 'text-rose-300'
@@ -2897,13 +2927,13 @@ export default function InsightsExplorer({
                         <tr className="text-slate-300">
                           <th
                             scope="row"
-                            title="Chi-square p-value across all eligible loaded draws"
+                            title={windowIsAll ? 'Chi-square p-value across all eligible loaded draws' : `Chi-square p-value across the selected ${windowDrawsCounted}-draw window`}
                             className="border-t border-slate-800 pt-2 pr-1 text-left font-semibold whitespace-nowrap"
                           >
-                            All-eligible p
+                            {windowScopeLabel} p
                           </th>
                           {[0, 1, 2, 3].map(pos => {
-                            const chiRow = chi[pos];
+                            const chiRow = windowChi[pos];
                             return (
                               <td key={pos} className="border-t border-slate-800 pt-2 text-center font-mono text-slate-200 whitespace-nowrap">
                                 {chiRow?.p === null ? '—' : chiRow.p >= 0.001 ? chiRow.p.toFixed(2) : chiRow.p.toExponential(1)}

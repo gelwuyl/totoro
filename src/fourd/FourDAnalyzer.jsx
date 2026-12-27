@@ -148,8 +148,12 @@ function DigitInputs({ digits, setDigits }) {
       setPasteNote(null);
       return;
     }
-    if (clean.length === 1) {
-      setDigits(ds => { const next = ds.slice(); next[i] = clean; return next; });
+    // A single typed digit — or an IME/append that leaves the box's old digit in
+    // front (raw "88" from old "8" + typed "8") — touches only this box, so one
+    // keystroke can never clobber the next box.
+    if (clean.length === 1 || (clean.length === 2 && clean[0] === digits[i])) {
+      const d = clean.slice(-1);
+      setDigits(ds => { const next = ds.slice(); next[i] = d; return next; });
       setPasteNote(null);
       if (i < 3) focusBox(i + 1);
       return;
@@ -174,7 +178,9 @@ function DigitInputs({ digits, setDigits }) {
     setPasteNote(overflow.length > 0
       ? { text: `${verb} "${clean}" into ${take === 1 ? 'box' : 'boxes'} ${i + 1}${take > 1 ? `–${i + take}` : ''} — "${overflow}" doesn't fit, ignored`, key: next.join('') }
       : null);
-    focusBox(i + take - 1);
+    // Continue at the next empty box so the next typed digit appends rather
+    // than overwriting the digit just filled; if the fill reached box 4, stay there.
+    focusBox(i + take < 4 ? i + take : i + take - 1);
   };
 
   const onPaste = (i, e) => {
