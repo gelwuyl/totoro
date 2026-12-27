@@ -909,7 +909,7 @@ function TotoAnalyzerApp() {
     });
     ro.observe(leftStackRef.current);
     return () => ro.disconnect();
-  }, [wheelMeta]);
+  }, [wheelMeta, activeTab]);
 
 
 

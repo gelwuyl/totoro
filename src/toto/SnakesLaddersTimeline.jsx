@@ -76,7 +76,7 @@ function TimelineBall({ num, drawNo, isAdd = false, matched = false, lagInfo = n
       data-ball={num}
       className={cls}
       title={`Ball ${num}${isAdd ? ' (Additional)' : ''}${lagInfo ? ` — repeats from #${lagInfo.drawNo} (L${lagInfo.lag})` : ''}`}
-      onClick={onBall ? (e) => { e.stopPropagation(); onBall(num); } : undefined}
+      onClick={onBall ? (e) => { e.stopPropagation(); onBall(num, drawNo); } : undefined}
     >
       {num}
       {lagInfo ? (
@@ -400,9 +400,12 @@ export default function SnakesLaddersTimeline({
     return drawPool(row.draw, includeBonus).filter((n) => prevPool.includes(n));
   };
 
-  // Filter chip counts must match the rows actually filterable.
+  // Filter chip counts must match the rows actually filterable. Rows without
+  // priors (the archive floor) stay out of the default counts, but a search
+  // can surface them as the existing "Window floor" row (Reversed Cards still
+  // require a prior draw via baseForView).
   const countBasis = useMemo(
-    () => rows.filter((r) => r.priorDraws.length > 0 && passesSearch(r)),
+    () => rows.filter((r) => (r.priorDraws.length > 0 || (searchQuery || '').trim() !== '') && passesSearch(r)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [rows, searchQuery, includeBonus],
   );
@@ -543,7 +546,16 @@ export default function SnakesLaddersTimeline({
       setScrollTarget(no);
     }
   };
-  const toggleBall = (n) => setFocusedBall((cur) => (cur === n ? null : n));
+  // Tapping a ball turns its Repeat Chain on/off. The tapped draw also becomes
+  // the selected draw when the chain opens, so the mobile inline inspector
+  // mounts inside the row the user actually tapped (and Back to Draw matches).
+  const toggleBall = (n, drawNo) => {
+    const turningOn = effectiveFocusedBall !== n;
+    setFocusedBall(turningOn ? n : null);
+    if (turningOn && drawNo != null && selectedRow && selectedRow.draw.drawNo !== drawNo) {
+      setSelectedDrawNo(drawNo);
+    }
+  };
 
   // Scroll the revealed draw row into view once it is rendered.
   useEffect(() => {
@@ -751,7 +763,7 @@ export default function SnakesLaddersTimeline({
                               : `${n} (L${info.lag} · #${info.drawNo}${info.cross ? ' · cross' : ''})`}
                           </button>
                         );
-                      }) : <span className="text-[12px] text-slate-600">None in this window.</span>}
+                      }) : <span className="text-[12px] text-slate-400">None in this window.</span>}
                     </div>
                   </div>
                   <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 text-xs text-slate-300 min-w-0">
@@ -764,7 +776,7 @@ export default function SnakesLaddersTimeline({
                             <span className="font-bold tabular-nums">#{p.drawNo}</span> (L{p.lag})
                           </div>
                         ))
-                        : <span className="text-slate-500">{adjacentMode ? 'No 2+ ball pair repeated intact in the previous draw.' : 'No 2+ ball pair repeated intact in this window.'}</span>}
+                        : <span className="text-slate-400">{adjacentMode ? 'No 2+ ball pair repeated intact in the previous draw.' : 'No 2+ ball pair repeated intact in this window.'}</span>}
                     </div>
                   </div>
                 </>
