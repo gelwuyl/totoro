@@ -50,6 +50,38 @@ if (fs.existsSync(previewLookbackPath)) {
   console.log('Preview lookback module not present; preview K=6 checks skipped (clean checkout).');
 }
 
+// The preview analyzer owns its strict CSV parser inline. When the gitignored
+// preview source is present, extract and test that exact parser so CSV checks
+// do not only cover the tracked engine parser.
+const previewAnalyzerPath = new URL('../.claude/references/toto-baseline/TotoAnalyzer.preview.jsx', import.meta.url);
+let previewCsvParser = null;
+let previewAnalyzerPresent = false;
+let previewCsvExtractError = null;
+if (fs.existsSync(previewAnalyzerPath)) {
+  previewAnalyzerPresent = true;
+  try {
+    const src = fs.readFileSync(previewAnalyzerPath, 'utf8');
+    const extractFunction = (name) => {
+      const start = src.indexOf(`function ${name}(`);
+      if (start < 0) throw new Error(`preview parser function ${name} not found`);
+      let i = src.indexOf('{', start);
+      let depth = 0;
+      for (; i < src.length; i++) {
+        if (src[i] === '{') depth++;
+        else if (src[i] === '}') {
+          depth--;
+          if (depth === 0) return src.slice(start, i + 1);
+        }
+      }
+      throw new Error(`preview parser function ${name} has no balanced body`);
+    };
+    const code = `${extractFunction('parsePreviewDecimalCell')}\n${extractFunction('parseTotoCSV')}\nreturn { parseTotoCSV };`;
+    previewCsvParser = new Function('isValidDraw', code)(totoIsValidDraw).parseTotoCSV;
+  } catch (err) {
+    previewCsvExtractError = err;
+  }
+}
+
 let passed = 0;
 let failed = 0;
 const failures = [];
@@ -67,6 +99,9 @@ function check(name, cond, detail = '') {
 
 if (previewLoadError) {
   check('preview K=6 module loads when present', false, previewLoadError?.message || String(previewLoadError));
+}
+if (previewCsvExtractError) {
+  check('preview analyzer CSV parser is extractable when present', false, previewCsvExtractError?.message || String(previewCsvExtractError));
 }
 
 const close = (x, target, tol) => Math.abs(x - target) <= tol;
@@ -1471,6 +1506,32 @@ if (previewLookback) {
     JSON.stringify({ k5: previewK5Lookback.matched, k6: previewK6Lookback.links }));
 } else if (!previewLookbackPresent) {
   console.log('  skip  preview K=6 lookback check — lookback.preview.js not present');
+}
+if (previewCsvParser) {
+  const h = 'DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional';
+  const pMixed = previewCsvParser([h, '5002,2026-02-03,4,9,17,23,31,44,12', '5001,2026-02-01,1,2,3'].join('\n'));
+  check('preview CSV parser reports short rows and returns only complete valid rows',
+    pMixed.draws.length === 1 && pMixed.draws[0].drawNo === 5002 && pMixed.errors.length === 1
+    && /expected at least 9 columns/.test(pMixed.errors[0]),
+    JSON.stringify({ draws: pMixed.draws.map((d) => d.drawNo), errors: pMixed.errors }));
+  const pNoHeader = previewCsvParser(['5002,2026-02-03,4,9,17,23,31,44,12', '5001,2026-02-01,1,2,3,4,5,6,7'].join('\n'));
+  check('preview CSV parser rejects a missing header instead of dropping the first draw',
+    pNoHeader.draws.length === 0 && pNoHeader.errors.some((e) => /header must be/.test(e)),
+    JSON.stringify(pNoHeader));
+  const pReversed = previewCsvParser(['DrawNo,Date,N1,N2,N3,N4,N5,Additional,N6', '5002,2026-02-03,4,9,17,23,31,44,12,10'].join('\n'));
+  check('preview CSV parser rejects a reordered header',
+    pReversed.draws.length === 0 && pReversed.errors.some((e) => /header must be/.test(e)),
+    JSON.stringify(pReversed));
+  const pValid = previewCsvParser([h, '5002,2026-02-03,4,9,17,23,31,44,12', '5001,2026-02-01,1,2,3,4,5,6,7'].join('\n'));
+  check('preview CSV parser accepts the canonical header and valid rows',
+    pValid.draws.length === 2 && pValid.errors.length === 0 && pValid.draws[0].drawNo === 5002
+    && sameArr(pValid.draws[1].numbers, [1, 2, 3, 4, 5, 6]));
+  const pDuplicate = previewCsvParser([h, '5002,2026-02-03,4,9,17,23,31,44,12', '5002,2026-02-01,1,2,3,4,5,6,7'].join('\n'));
+  check('preview CSV parser reports duplicate draw numbers',
+    pDuplicate.errors.some((e) => /duplicate draw number/.test(e)),
+    JSON.stringify(pDuplicate.errors));
+} else if (!previewAnalyzerPresent) {
+  console.log('  skip  preview CSV parser checks — TotoAnalyzer.preview.jsx not present');
 }
 const fxRows3 = computeLookbackRows(FX, 3, true);
 const r105 = fxRows3[0];
