@@ -387,12 +387,6 @@ export default function SnakesLaddersTimeline({
     return countBasis.filter((r) => (selectedMatchFilter === 5 ? r.matchCount >= 5 : r.matchCount === selectedMatchFilter));
   }, [countBasis, selectedMatchFilter]);
 
-  useEffect(() => {
-    if (focusedBall !== null && !filteredRows.some((r) => drawPool(r.draw, includeBonus).includes(focusedBall))) {
-      setFocusedBall(null);
-    }
-  }, [filteredRows, focusedBall, includeBonus]);
-
   // --- Pagination (clamps cleanly if the dataset shrinks) -----------------
   // In reversed mode only rows that actually have priors render as cards,
   // so the paging base matches what the active view displays.
@@ -423,6 +417,15 @@ export default function SnakesLaddersTimeline({
     });
     return out.sort((a, b) => b.draw.drawNo - a.draw.drawNo);
   }, [viewMode, visibleRows, rowByNo]);
+
+  // Keep a ball trace alive while that ball appears in any rendered row for the
+  // active view (snakes: visible + context rows; reversed: visible cards).
+  const traceRows = viewMode === 'snakes' ? renderedRows : visibleRows;
+  useEffect(() => {
+    if (focusedBall !== null && !traceRows.some((r) => drawPool(r.draw, includeBonus).includes(focusedBall))) {
+      setFocusedBall(null);
+    }
+  }, [traceRows, focusedBall, includeBonus]);
 
   const selectedRow = selectedDrawNo == null
     ? (filteredRows[0] || rows[0] || null)

@@ -306,6 +306,9 @@ export function portfolioStats(entries) {
     if ((e.betType === 'ibet' || e.betType === 'system') && ibetGroup(number) === null) continue;
     const position = e.position ?? 0;
     if (e.betType === 'roll' && (!Number.isInteger(position) || position < 0 || position > 3)) continue;
+    // Cost is summed per validated original entry (not per merged entry) so
+    // entries differing only in drawDays combine order-independently.
+    cost += slipCost(e) ?? 0;
     const key = JSON.stringify([number, e.betType, e.pool, position]);
     const previous = aggregated.get(key);
     aggregated.set(key, { ...e, number, position, stake: stake + (previous?.stake || 0) });
@@ -321,7 +324,6 @@ export function portfolioStats(entries) {
       : 1;
     ev += expectedValue(e.betType === 'ibet' ? 'ibet' : 'ordinary', e.pool, group)
       * stake * (e.betType === 'ibet' ? 1 : units);
-    cost += slipCost(e) ?? 0;
     const table = e.betType === 'ibet'
       ? IBET_PRIZES[group][e.pool]
       : ORDINARY_PRIZES[e.pool];

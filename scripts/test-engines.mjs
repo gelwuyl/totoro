@@ -32,6 +32,9 @@ import {
   isValidDraw as totoIsValidDraw, parseTotoCSV, drawPool, computeLookbackRows,
   computeRollingBasket, buildSystemSuggestions, computeWalkForwardBaseline,
 } from '../src/engines/toto/lookback.js';
+import {
+  countCombinations, maxSubsetsCoveredByLine, coveringLineCount, wheelCoverageCurves,
+} from '../src/engines/toto/wheelMath.js';
 
 // Preview-only K=6 module is gitignored. Resolve it dynamically so a clean
 // checkout still runs all base engine checks instead of failing module loading.
@@ -497,6 +500,24 @@ check('portfolioStats silently drops malformed/invalid entries (cost 0, EV 0, co
   psInvalid.cost === 0 && psInvalid.ev === 0 && psInvalid.sd === 0
   && psInvalid.distinctNumbers === 0 && psInvalid.pAnyPrize === 0,
   JSON.stringify(psInvalid));
+// Cost order-independence: identical entries differing only in drawDays sum
+// each original entry's cost ($1×1 + $1×3 = $4) regardless of order, while
+// EV/SD/pAnyPrize/distinctNumbers stay order-independent.
+const psDays13 = portfolioStats([
+  { ...duplicateBig, drawDays: 1 },
+  { ...duplicateBig, drawDays: 3 },
+]);
+const psDays31 = portfolioStats([
+  { ...duplicateBig, drawDays: 3 },
+  { ...duplicateBig, drawDays: 1 },
+]);
+check('portfolioStats cost order-independent for identical entries differing only in drawDays ($1×1 + $1×3 = $4)',
+  psDays13.cost === 4 && psDays31.cost === 4
+  && psDays13.ev === psDays31.ev && psDays13.sd === psDays31.sd
+  && psDays13.pAnyPrize === psDays31.pAnyPrize && psDays13.distinctNumbers === psDays31.distinctNumbers
+  && close(psDays13.ev, 1.318, 1e-12) && close(psDays13.sd, 48.57, 0.005)
+  && psDays13.distinctNumbers === 1 && psDays13.pAnyPrize === ps.pAnyPrize,
+  JSON.stringify({ a: psDays13, b: psDays31 }));
 const tbSys = replay({
   entries: [{ number: '7777', betType: 'system', pool: 'big', stake: 1 }],
   draws: FOURD_SEED_DRAWS,
@@ -858,6 +879,31 @@ check('slipReplayCurve excludeSweep=false: includes sweep draw 5518 ($2000 1st),
   && curveAll.peakDraw.drawNo === 5518 && curveAll.peakDraw.won === 2000
   && curveAll.hitRows.some(r => r.drawNo === 5518),
   JSON.stringify({ f: curveAll.finalNet, pts: curveAll.points.map(p => p.drawNo) }));
+// Multi-leg curve: two legs winning on the same draw merge into one curve point
+// and one hit row carrying both leg+pool entries.
+const curveMultiLegs = [{ type: 'ordinary', big: 1, small: 0 }, { type: 'ibet', big: 1, small: 0 }];
+const curveMulti = slipReplayCurve({ number: '0715', legs: curveMultiLegs, draws: curveDraws, excludeSweep: true });
+const curveMultiReplay = slipReplay({ number: '0715', legs: curveMultiLegs, draws: curveDraws, excludeSweep: true });
+check('slipReplayCurve multi-leg: draw 5517 merges Ordinary Big 1st $2000 + iBet-24 Big 1st $83 = $2083, costPerDraw 2',
+  curveMulti.points.length === 2
+  && curveMulti.points.every(p => p.costPerDraw === 2)
+  && curveMulti.points[0].drawNo === 5516 && curveMulti.points[0].cumulativeNet === -2
+  && curveMulti.points[1].drawNo === 5517 && curveMulti.points[1].won === 2083
+  && curveMulti.points[1].netDelta === 2081 && curveMulti.points[1].cumulativeNet === 2079,
+  JSON.stringify(curveMulti.points));
+check('slipReplayCurve multi-leg: cumulative/final net parity with slipReplay on the same legs',
+  curveMulti.finalNet === curveMultiReplay.net && curveMulti.net === curveMultiReplay.net
+  && curveMulti.staked === curveMultiReplay.staked && curveMulti.won === curveMultiReplay.won
+  && curveMulti.won === 2083 && curveMultiReplay.net === 2079
+  && curveMulti.points[curveMulti.points.length - 1].cumulativeNet === curveMultiReplay.net,
+  JSON.stringify({ finalNet: curveMulti.finalNet, replayNet: curveMultiReplay.net }));
+check('slipReplayCurve multi-leg: hitRows for 5517 contain both leg/pool entries with summed winnings',
+  curveMulti.hitRows.length === 1 && curveMulti.hitRows[0].drawNo === 5517
+  && curveMulti.hitRows[0].won === 2083 && curveMulti.hitRows[0].legs.length === 2
+  && curveMulti.hitRows[0].legs.some(l => l.type === 'ordinary' && l.pool === 'big' && l.won === 2000 && l.hits === 1)
+  && curveMulti.hitRows[0].legs.some(l => l.type === 'ibet' && l.pool === 'big' && l.won === 83 && l.hits === 1)
+  && curveMulti.hitRows[0].legs.reduce((s, l) => s + l.won, 0) === 2083,
+  JSON.stringify(curveMulti.hitRows));
 
 console.log('\n== slip.js — betGrid state transitions (button grid) ==');
 
@@ -1952,6 +1998,39 @@ check('synthetic next-draw append updates every live archive shape (rows, interv
   && refreshedWf.totalDraws === D.length + 1 && refreshedWf.byK.every((r, i) => r.intervals === D.length - i)
   && refreshedBasket.anchor.drawNo === nextDrawNo && refreshedBasket.priorCount === 3
   && refreshedBasket.windowDraws.every((w, i) => w.lag === i + 1 && w.draw.drawNo === D[i].drawNo));
+
+console.log('\n== TOTO: shared wheelMath covering-wheel helpers ==');
+const wheelPool = (n) => Array.from({ length: n }, (_, i) => i + 1);
+const wheel12 = wheelPool(12);
+check('coveringLineCount 12-number pool: full 6-of-6 exceeds cap 300 (null); 5-of-6 is 46',
+  coveringLineCount(wheel12, 6, 6, 300) === null
+  && coveringLineCount(wheel12, 5, 6, 300) === 46);
+check('maxSubsetsCoveredByLine(12,6,6) === 1',
+  maxSubsetsCoveredByLine(12, 6, 6) === 1);
+const wheelCurves = wheelCoverageCurves(wheel12);
+const wheelT5 = wheelCurves.find(c => c.t === 5);
+const wheelT6 = wheelCurves.find(c => c.t === 6);
+check('wheelCoverageCurves(pool12): t=5 keeps m=6 stake 46 and omits over-cap m=5; t=6 empty',
+  wheelT5 && wheelT5.points.length === 1
+  && wheelT5.points[0].m === 6 && wheelT5.points[0].stake === 46
+  && !wheelT5.points.some(p => p.m === 5)
+  && wheelT6 && wheelT6.points.length === 0,
+  JSON.stringify(wheelCurves));
+check('feasible covering counts preserved: n=7 t=3 m=3 -> 4; n=9 t=4 m=4 -> 12; n=12 t=3 m=4 -> 8',
+  coveringLineCount(wheelPool(7), 3, 3) === 4
+  && coveringLineCount(wheelPool(9), 4, 4) === 12
+  && coveringLineCount(wheelPool(12), 3, 4) === 8);
+const wheelTotal = countCombinations(49, 6);
+const wheelProbOk = wheelCurves.every(curve => curve.points.every(point =>
+  Math.abs(point.exactHitProbability
+    - countCombinations(12, point.m) * countCombinations(37, 6 - point.m) / wheelTotal) < 1e-15));
+const wheelKnown = wheelT5.points[0];
+check('wheelCoverageCurves exact-hit probabilities match hypergeometric; known m=6 point 924/13983816 (<0.1%)',
+  wheelProbOk && close(wheelKnown.exactHitProbability, 924 / 13983816, 1e-15)
+  && wheelKnown.exactHitProbability < 0.001 && wheelKnown.exactHitProbability > 0);
+check('wheelCoverageCurves every point stake comes from coveringLineCount (shared helper)',
+  wheelCurves.every(curve => curve.points.every(point =>
+    point.stake === coveringLineCount(wheel12, curve.t, point.m, 120))));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {

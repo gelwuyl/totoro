@@ -8,25 +8,32 @@ import { validateReport, verdictCopy } from '../engines/fourd/signalLab.js';
 // fetch, graceful fallback) — deliberately NO imports from TotoAnalyzer.jsx.
 
 function useLatestDraws() {
-  const [state, setState] = useState({ toto: null, fourd: null, report: null, loading: true });
+  const [state, setState] = useState({ toto: null, fourd: null, report: null, loading: true, reportLoading: true });
   useEffect(() => {
     let cancelled = false;
     const get = (url) =>
       fetch(url)
         .then(r => { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
         .catch(() => null);
-    Promise.all([get('toto_official.json'), get('4d_official.json'), get('4d_signal_report.json')]).then(([t, f, report]) => {
+    const newest = (arr, validDraw) => {
+      if (!Array.isArray(arr)) return null;
+      const valid = arr.filter(validDraw);
+      return valid.length ? valid.sort((a, b) => b.drawNo - a.drawNo) : null;
+    };
+    const common = d => d && typeof d === 'object' && Number.isFinite(d.drawNo) && typeof d.date === 'string';
+
+    // Archive draws and the signal report settle independently: a slow or hung
+    // report must never keep the draw cards on their loading skeleton.
+    Promise.all([get('toto_official.json'), get('4d_official.json')]).then(([t, f]) => {
       if (cancelled) return;
-      const newest = (arr, validDraw) => {
-        if (!Array.isArray(arr)) return null;
-        const valid = arr.filter(validDraw);
-        return valid.length ? valid.sort((a, b) => b.drawNo - a.drawNo) : null;
-      };
-      const common = d => d && typeof d === 'object' && Number.isFinite(d.drawNo) && typeof d.date === 'string';
       const toto = newest(t, d => common(d) && Array.isArray(d.numbers) && d.numbers.length === 6
         && d.numbers.every(Number.isFinite) && Number.isFinite(d.additional));
       const fourd = newest(f, d => common(d) && ['1st', '2nd', '3rd'].every(k => typeof d[k] === 'string' && /^\d{4}$/.test(d[k])));
-      setState({ toto, fourd, report: report && validateReport(report).ok ? report : null, loading: false });
+      setState(prev => ({ ...prev, toto, fourd, loading: false }));
+    });
+    get('4d_signal_report.json').then((report) => {
+      if (cancelled) return;
+      setState(prev => ({ ...prev, report: report && validateReport(report).ok ? report : null, reportLoading: false }));
     });
     return () => { cancelled = true; };
   }, []);
@@ -121,7 +128,7 @@ function GameCard({ game }) {
 }
 
 export default function HomePage({ onNavigate }) {
-  const { toto, fourd, report, loading } = useLatestDraws();
+  const { toto, fourd, report, loading, reportLoading } = useLatestDraws();
 
   const totoLatest = toto ? toto[0] : null;
   const fourdLatest = fourd ? fourd[0] : null;
@@ -169,7 +176,7 @@ export default function HomePage({ onNavigate }) {
           <h2 className="text-xs text-slate-400 uppercase tracking-wider font-semibold">Honest statistics</h2>
           <p className="text-xs text-slate-500 mt-2">Hosted archive · Edge report</p>
           <p className="text-sm text-slate-200 mt-1">
-            {loading ? 'Loading report…' : report ? `${verdictCopy(report.overall.verdict)} (${report.drawsAnalyzed} draws analyzed)` : 'Report unavailable or invalid; verdict withheld.'}
+            {reportLoading ? 'Loading report…' : report ? `${verdictCopy(report.overall.verdict)} (${report.drawsAnalyzed} draws analyzed)` : 'Report unavailable or invalid; verdict withheld.'}
           </p>
           <button onClick={() => onNavigate('4d')} className="mt-3 text-sm font-semibold text-emerald-300 hover:text-emerald-200">Open 4D →</button>
         </div>
