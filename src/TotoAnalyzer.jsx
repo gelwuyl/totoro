@@ -797,6 +797,12 @@ function TotoAnalyzerApp() {
 
   const [historyK, setHistoryK] = useState(3); // Draw history only
 
+  const historyRef = useRef(null);
+
+  const hotColdRef = useRef(null);
+
+  const ratioRef = useRef(null);
+
   const [selectedMatchFilter, setSelectedMatchFilter] = useState(null); 
 
   const [recentFilter, setRecentFilter] = useState(1); // 1 = >=1 match, 2 = >=2, 3 = >=3
@@ -988,7 +994,21 @@ function TotoAnalyzerApp() {
 
     setSelectedMatchFilter(matchNum >= 5 ? 5 : matchNum);
 
-    setActiveTab('history');
+    setActiveTab('overview');
+
+    requestAnimationFrame(() => requestAnimationFrame(() => historyRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })));
+
+  };
+
+  const handleHotColdInsight = () => {
+
+    hotColdRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+  };
+
+  const handleRatioInsight = () => {
+
+    ratioRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
   };
 
@@ -1478,6 +1498,59 @@ function TotoAnalyzerApp() {
   }, [activeDraws, includeBonus]);
 
 
+  const hotColdInsight = useMemo(() => {
+
+    if (activeDraws.length === 0) return null;
+
+    const hot = frequencyStats.hot[0];
+
+    const cold = frequencyStats.cold[0];
+
+    return hot && cold ? { hot, cold, spread: hot.count - cold.count } : null;
+
+  }, [activeDraws.length, frequencyStats]);
+
+
+  const oddEvenInsight = oddEvenStats[0] || null;
+
+  const highLowInsight = highLowStats[0] || null;
+
+
+  // Biggest actual-vs-theory gap across the pooled match buckets, using the
+  // exact hypergeometric overlap probability shared with the match chart.
+  const matchSurprise = useMemo(() => {
+
+    if (datasetStats.total === 0) return null;
+
+    const s = includeBonus ? 7 : 6;
+
+    const buckets = new Map();
+
+    datasetStats.distribution.forEach((entry) => {
+
+      const key = entry.matches >= 5 ? 5 : entry.matches;
+
+      const bucket = buckets.get(key) || { matches: key, count: 0, percentage: 0, theoryPct: 0 };
+
+      bucket.count += entry.count;
+
+      bucket.percentage += entry.percentage;
+
+      if (entry.matches <= s) bucket.theoryPct += overlapPct(entry.matches, s);
+
+      buckets.set(key, bucket);
+
+    });
+
+    return [...buckets.values()]
+
+      .map((entry) => ({ ...entry, delta: entry.percentage - entry.theoryPct }))
+
+      .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))[0] || null;
+
+  }, [datasetStats, includeBonus]);
+
+
 
   const sumStats = useMemo(() => {
 
@@ -1787,9 +1860,9 @@ function TotoAnalyzerApp() {
 
 
         {/* Tab Navigation: one-tap pills on mobile, tab row on >=sm */}
-        <div className="grid grid-cols-4 gap-1 sm:hidden bg-slate-900/80 border border-slate-700 rounded-xl p-1" aria-label="TOTO sections">
+        <div className="grid grid-cols-3 gap-1 sm:hidden bg-slate-900/80 border border-slate-700 rounded-xl p-1" aria-label="TOTO sections">
           {[
-            ['overview', 'Stats'], ['history', 'Records'], ['planner', 'Next Bet'], ['data', 'Data'],
+            ['overview', 'Stats'], ['planner', 'Next Bet'], ['data', 'Data'],
           ].map(([id, label]) => (
             <button
               key={id}
@@ -1806,9 +1879,6 @@ function TotoAnalyzerApp() {
           <button onClick={() => setActiveTab('overview')} className={`px-5 py-3 font-semibold text-base rounded-t-xl transition-all border-b-2 flex items-center gap-2 whitespace-nowrap ${activeTab === 'overview' ? 'border-blue-500 text-blue-400 bg-slate-900/80' : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/40'}`}>
             📊 Analytics & Stats
           </button>
-          <button onClick={() => setActiveTab('history')} className={`px-5 py-3 font-semibold text-base rounded-t-xl transition-all border-b-2 flex items-center gap-2 whitespace-nowrap ${activeTab === 'history' ? 'border-blue-500 text-blue-400 bg-slate-900/80' : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/40'}`}>
-            📜 Past Records {activeDraws.length > 0 && <span className="bg-blue-600/30 text-blue-300 text-xs px-2 py-0.5 rounded-full border border-blue-500/30">{activeDraws.length}</span>}
-          </button>
           <button onClick={() => setActiveTab('planner')} className={`px-5 py-3 font-semibold text-base rounded-t-xl transition-all border-b-2 flex items-center gap-2 whitespace-nowrap ${activeTab === 'planner' ? 'border-blue-500 text-blue-400 bg-slate-900/80' : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/40'}`}>
             🎯 Next Bet & ROI
           </button>
@@ -1816,6 +1886,17 @@ function TotoAnalyzerApp() {
             📂 Data & Sync
           </button>
         </div>
+
+
+        {syncMessage && activeTab !== 'data' && (
+
+          <div className={`p-3 rounded-lg text-xs border ${syncMessage.includes('fail') || syncMessage.includes('CORS') ? 'bg-rose-950/40 border-rose-800 text-rose-300' : 'bg-emerald-950/40 border-emerald-800 text-emerald-300'}`}>
+
+            {syncMessage}
+
+          </div>
+
+        )}
 
 
         {/* TAB 1: Overview */}
@@ -1836,47 +1917,145 @@ function TotoAnalyzerApp() {
 
               </div>
 
-              <div role="button" tabIndex={0} aria-label="3 Repeated Balls — view log" onClick={() => handleSelectMatchFilter(3)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleSelectMatchFilter(3); } }} className="bg-slate-900/90 border border-amber-500/30 rounded-xl p-3 shadow-lg hover:border-amber-500/60 cursor-pointer transition group">
+              <button
+
+                type="button"
+
+                onClick={handleHotColdInsight}
+
+                disabled={!hotColdInsight}
+
+                className="w-full text-left bg-slate-900/90 border border-rose-500/30 rounded-xl p-3 shadow-lg hover:border-rose-400/60 cursor-pointer transition group disabled:cursor-default disabled:opacity-60"
+
+              >
+
+                <div className="flex flex-wrap justify-between items-start gap-2">
+
+                  <span className="text-xs text-rose-300 uppercase tracking-wider font-semibold">Hot–Cold Frequency Gap</span>
+
+                  <span className="text-[10px] bg-rose-500/20 text-rose-300 px-2 py-0.5 rounded font-mono group-hover:bg-rose-500/30">View map →</span>
+
+                </div>
+
+                <div className="text-3xl font-extrabold text-rose-300 mt-1">
+
+                  {hotColdInsight ? <>{hotColdInsight.spread} <span className="text-base font-bold">appearances</span></> : '—'}
+
+                </div>
+
+                <span className="text-xs text-slate-400 mt-1 block">
+
+                  {hotColdInsight ? `#${hotColdInsight.hot.num}: ${hotColdInsight.hot.count} vs #${hotColdInsight.cold.num}: ${hotColdInsight.cold.count}` : 'No draw data'}
+
+                </span>
+
+                <span className="text-[10px] text-slate-500 mt-1 block">Hottest minus coldest frequency</span>
+
+              </button>
+
+              <button
+
+                type="button"
+
+                onClick={handleRatioInsight}
+
+                disabled={!oddEvenInsight || !highLowInsight}
+
+                className="w-full text-left bg-slate-900/90 border border-violet-500/30 rounded-xl p-3 shadow-lg hover:border-violet-400/60 cursor-pointer transition group focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 disabled:cursor-default disabled:opacity-60"
+
+              >
+
+                <div className="flex flex-wrap justify-between items-start gap-2">
+
+                  <span className="text-xs text-violet-300 uppercase tracking-wider font-semibold">Most Common Splits</span>
+
+                  <span className="text-[10px] bg-violet-500/20 text-violet-300 px-2 py-0.5 rounded font-mono group-hover:bg-violet-500/30">View distributions →</span>
+
+                </div>
+
+                <div className="mt-2 space-y-2">
+
+                  <div className="flex items-end justify-between gap-3">
+
+                    <div className="min-w-0">
+
+                      <div className="text-xs font-semibold text-violet-300">Odd / Even</div>
+
+                      <div className="text-2xl font-extrabold text-violet-300">
+
+                        {oddEvenInsight ? oddEvenInsight.key.replace(' Odd / ', ' / ').replace(' Even', '') : '—'}
+
+                      </div>
+
+                    </div>
+
+                    <span className="text-xs text-slate-500 text-right shrink-0">
+
+                      {oddEvenInsight ? `${oddEvenInsight.count} draws (${oddEvenInsight.pct.toFixed(1)}%)` : 'No draw data'}
+
+                    </span>
+
+                  </div>
+
+                  <div className="flex items-end justify-between gap-3 border-t border-slate-800 pt-2">
+
+                    <div className="min-w-0">
+
+                      <div className="text-xs font-semibold text-cyan-300">High / Low</div>
+
+                      <div className="text-2xl font-extrabold text-cyan-300">
+
+                        {highLowInsight ? highLowInsight.key.replace(' High / ', ' / ').replace(' Low', '') : '—'}
+
+                      </div>
+
+                    </div>
+
+                    <span className="text-xs text-slate-500 text-right shrink-0">
+
+                      {highLowInsight ? `${highLowInsight.count} draws (${highLowInsight.pct.toFixed(1)}%)` : 'No draw data'}
+
+                    </span>
+
+                  </div>
+
+                </div>
+
+              </button>
+
+              <button
+
+                type="button"
+
+                onClick={() => matchSurprise && handleSelectMatchFilter(matchSurprise.matches)}
+
+                disabled={!matchSurprise}
+
+                className="w-full text-left bg-slate-900/90 border border-sky-500/30 rounded-xl p-3 shadow-lg hover:border-sky-400/60 cursor-pointer transition group disabled:cursor-default disabled:opacity-60"
+
+              >
 
                 <div className="flex justify-between items-start gap-2">
 
-                  <span className="text-xs text-amber-400 uppercase tracking-wider font-semibold">3 Repeated Balls</span>
+                  <span className="text-xs text-sky-300 uppercase tracking-wider font-semibold">Actual vs Expected</span>
 
-                  <span className="text-[10px] bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded font-mono group-hover:bg-amber-500/30 whitespace-nowrap shrink-0">View Log →</span>
-
-                </div>
-
-                <div className="text-3xl font-extrabold text-amber-300 mt-1">{datasetStats.counts[3] || 0} <span className="text-lg font-normal text-amber-400/80">({datasetStats.distribution[3]?.percentage.toFixed(1)}%)</span></div>
-
-                <span className="text-xs text-slate-400 mt-1 block">Expected Math: ~{expectedRepeatPct(3).toFixed(2)}%</span>
-
-              </div>
-
-              <div role="button" tabIndex={0} aria-label="2 Repeated Balls — view log" onClick={() => handleSelectMatchFilter(2)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleSelectMatchFilter(2); } }} className="bg-slate-900/90 border border-slate-800 rounded-xl p-3 shadow-lg hover:border-slate-700 cursor-pointer transition">
-
-                <div className="flex justify-between items-start">
-
-                  <span className="text-xs text-slate-400 uppercase tracking-wider font-semibold">2 Repeated Balls</span>
-
-                  <span className="text-[10px] bg-slate-800 text-slate-400 px-2 py-0.5 rounded font-mono whitespace-nowrap shrink-0">View Log →</span>
+                  <span className="text-[10px] bg-sky-500/20 text-sky-300 px-2 py-0.5 rounded font-mono group-hover:bg-sky-500/30">View log →</span>
 
                 </div>
 
-                <div className="text-3xl font-extrabold text-emerald-400 mt-1">{datasetStats.counts[2] || 0} <span className="text-lg font-normal text-slate-400">({datasetStats.distribution[2]?.percentage.toFixed(1)}%)</span></div>
+                <div className="text-3xl font-extrabold text-sky-300 mt-1">
 
-                <span className="text-xs text-slate-500 mt-1 block">Expected Math: ~{expectedRepeatPct(2).toFixed(2)}%</span>
+                  {matchSurprise ? `${matchSurprise.delta >= 0 ? '+' : '−'}${Math.abs(matchSurprise.delta).toFixed(2)} pp` : '—'}
 
-              </div>
+                </div>
 
-              <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-3 shadow-lg">
+                <span className="text-xs text-slate-400 mt-1 block">
 
-                <span className="text-xs text-slate-400 uppercase tracking-wider font-semibold">4+ Rare Repeats</span>
+                  {matchSurprise ? `${matchSurprise.matches === 5 ? '5+' : matchSurprise.matches} match${matchSurprise.matches === 1 ? '' : 'es'}: ${matchSurprise.percentage.toFixed(2)}% / ${matchSurprise.theoryPct.toFixed(2)}%` : 'No pair data'}
 
-                <div className="text-3xl font-extrabold text-rose-400 mt-1">{[4, 5, 6, 7].reduce((sum, k) => sum + (datasetStats.counts[k] || 0), 0)}</div>
+                </span>
 
-                <span className="text-xs text-slate-500 mt-1 block">High Overlap Frequency</span>
-
-              </div>
+              </button>
 
             </div>
 
@@ -1890,39 +2069,6 @@ function TotoAnalyzerApp() {
 
 
 
-        {/* TAB 2: History */}
-
-        {activeTab === 'history' && (
-
-          <div className="space-y-6 animate-in fade-in duration-300">
-
-            <PanelErrorBoundary name="Snakes & Ladders Timeline">
-
-              <SnakesLaddersTimeline
-
-                draws={activeDraws}
-
-                lookbackK={historyK}
-
-                onChangeLookbackK={setHistoryK}
-
-                includeBonus={includeBonus}
-
-                selectedMatchFilter={selectedMatchFilter}
-
-                onChangeMatchFilter={setSelectedMatchFilter}
-
-                searchQuery={searchQuery}
-
-                onChangeSearchQuery={setSearchQuery}
-
-              />
-
-            </PanelErrorBoundary>
-
-          </div>
-
-        )}
 
 
 
@@ -2532,7 +2678,7 @@ function TotoAnalyzerApp() {
 
             {/* Frequency Heatmap Section */}
 
-            <div className="bg-slate-900 border border-slate-800 rounded-xl px-3 py-6 shadow-xl">
+            <div ref={hotColdRef} className="bg-slate-900 border border-slate-800 rounded-xl px-3 py-6 shadow-xl scroll-mt-4">
 
               <h2 className="text-xl font-bold text-white">Hot & Cold Heatmap</h2>
 
@@ -2578,29 +2724,12 @@ function TotoAnalyzerApp() {
 
 
 
-            {/* Rolling Basket 7x7 Heatmap Section (replaces 49x49 Co-Occurrence Matrix) */}
-
-            <PanelErrorBoundary name="Rolling Basket 7×7 Heatmap">
-
-              <RollingBasketHeatmap
-
-                draws={activeDraws}
-
-                lookbackK={lookbackK}
-
-                onChangeLookbackK={setLookbackK}
-
-                includeBonus={includeBonus}
-
-              />
-
-            </PanelErrorBoundary>
 
 
 
             {/* Odd/Even and High/Low Section */}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+            <div ref={ratioRef} className="grid grid-cols-1 md:grid-cols-2 gap-8 scroll-mt-4">
 
               <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl">
 
@@ -2626,7 +2755,9 @@ function TotoAnalyzerApp() {
 
               <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl">
 
-                <h2 className="text-xl font-bold text-white mb-6">High / Low Ratio</h2>
+                <h2 className="text-xl font-bold text-white mb-1">High / Low Ratio</h2>
+
+                <p className="text-xs text-slate-400 mb-6">Low numbers are 1–24; high numbers are 25–49. This shows historical frequency, not a prediction.</p>
 
                 <div className="space-y-5 max-w-3xl mx-auto">
 
@@ -2689,64 +2820,50 @@ function TotoAnalyzerApp() {
               </div>
 
             </div>
-<div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl space-y-6">
+            {/* Rolling Basket 7x7 Heatmap Section (replaces 49x49 Co-Occurrence Matrix) */}
 
-              <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-2 border-b border-slate-800 pb-4">
+            <PanelErrorBoundary name="Rolling Basket 7×7 Heatmap">
 
-                <div>
+              <RollingBasketHeatmap
 
-                  <h2 className="text-2xl font-bold text-white">Observed vs Expected Matches</h2>
+                draws={activeDraws}
 
-                  <p className="text-sm text-slate-400">Comparing actual consecutive draw matches against mathematical calculations.</p>
+                lookbackK={lookbackK}
 
-                </div>
+                onChangeLookbackK={setLookbackK}
 
-              </div>
+                includeBonus={includeBonus}
 
-              <div className="space-y-4">
+              />
 
-                {(() => {
-                  const s = includeBonus ? 7 : 6;
-                  const countOf = (k) => datasetStats.counts[k] || 0;
-                  const pctOf = (c) => (datasetStats.total > 0 ? (c / datasetStats.total) * 100 : 0);
-                  const rowFor = (m) => ({
-                    key: m,
-                    label: `${m} Repeated Ball${m !== 1 ? 's' : ''}`,
-                    filter: m,
-                    count: countOf(m),
-                    percentage: pctOf(countOf(m)),
-                    theoryPct: overlapPct(m, s),
-                  });
-                  const topCount = [5, 6, 7].reduce((sum, k) => sum + countOf(k), 0);
-                  const rows = [0, 1, 2, 3, 4].map(rowFor);
-                  rows.push({
-                    key: 5, label: '5+ Repeated Balls', filter: 5, count: topCount,
-                    percentage: pctOf(topCount),
-                    theoryPct: [5, 6, 7].reduce((sum, k) => sum + (k <= s ? overlapPct(k, s) : 0), 0),
-                  });
-                  return rows.map(({ key, label, filter, count, percentage, theoryPct }) => (
-                    <div key={key} role="button" tabIndex={0} aria-label={`${label} (${count} times) — view log`} onClick={() => handleSelectMatchFilter(filter)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleSelectMatchFilter(filter); } }} className="space-y-2 bg-slate-950/40 p-3 rounded-xl border border-slate-800/60 hover:border-blue-500/50 hover:bg-slate-900/60 cursor-pointer transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
-                      <div className="flex justify-between items-center text-sm gap-2">
-                        <span className="font-bold text-slate-200 truncate">{label}</span>
-                        <span className="text-xs text-slate-400 font-normal whitespace-nowrap">({count} times)</span>
-                      </div>
-                      <div className="space-y-1.5">
-                        <div className="relative w-full bg-slate-800 h-6 rounded-full overflow-hidden flex">
-                          <div className="bg-gradient-to-r from-blue-500 to-indigo-500 h-full rounded-full transition-all duration-500" style={{ width: `${Math.min(percentage, 100)}%` }}></div>
-                          <span className="absolute inset-y-0 right-2 flex items-center text-[11px] font-mono text-blue-200/90 font-semibold">Actual: {percentage.toFixed(2)}%</span>
-                        </div>
-                        <div className="relative w-full bg-slate-800/60 h-5 rounded-full overflow-hidden flex">
-                          <div className="bg-amber-500/70 h-full rounded-full transition-all duration-500" style={{ width: `${Math.min(theoryPct, 100)}%` }}></div>
-                          <span className="absolute inset-y-0 right-2 flex items-center text-[11px] font-mono text-amber-100/90 font-semibold">Theoretical: {formatTheoryPct(theoryPct)}</span>
-                        </div>
-                      </div>
-                    </div>
-                  ));
-                })()}
+            </PanelErrorBoundary>
+
+
+            <section ref={historyRef} className="bg-slate-900 border border-slate-800 rounded-xl shadow-xl scroll-mt-4">
+
+              <div className="flex items-center justify-between gap-2 px-3 py-3 sm:px-4">
+
+                <h2 className="text-xl font-bold text-white flex flex-wrap items-center gap-2">
+
+                  Draw history
+
+                  <span className="bg-blue-600/30 text-blue-300 text-xs px-2 py-0.5 rounded-full border border-blue-500/30">{activeDraws.length}</span>
+
+                </h2>
 
               </div>
 
-            </div>
+              <div id="draw-history-content">
+
+                <PanelErrorBoundary name="Snakes & Ladders Timeline">
+
+                  <SnakesLaddersTimeline draws={activeDraws} lookbackK={historyK} onChangeLookbackK={setHistoryK} includeBonus={includeBonus} selectedMatchFilter={selectedMatchFilter} onChangeMatchFilter={setSelectedMatchFilter} searchQuery={searchQuery} onChangeSearchQuery={setSearchQuery} />
+
+                </PanelErrorBoundary>
+
+              </div>
+
+            </section>
 
 
           </div>

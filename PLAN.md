@@ -87,14 +87,14 @@ Rework mobile framing, visual hierarchy, and interactive analytical flow across 
 - **What makes a good test:**
   - Independent mathematical oracles for `pAnyPrizeMixed` (all-Big, all-Small, identical Big/Small, and mixed `1234` Ord Big + iBet Small = `0.9170%`), duplicate-entry `portfolioStats` SD invariance (`2×$1 === 1×$2`), `slipFrontier` Rule 2.5 `1111` and Big/Small/mixed pool switching, `slipCombinedPayouts` exact-number summation without multiplying by perms/Roll/days/Starter slots, and `slipReplayCurve` chronological endpoint parity (`finalNet === replayResult.net`), Sweep-day exclusion, and empty-archive safety.
   - Malformed `validateReport` inputs (`battery: {}`, `battery: [null]`).
-  - Live browser interaction checks: TOTO 4-tab regression (`Snakes & Ladders`, `Rolling Basket 7×7`, `System 7/8` → `Load into Planner` → ROI scroll, wheeling after tab re-entry, `includeBonus`, CSV import/export) and 4D flows (Rule 2.5 `1111`, `MAX_STAKE` `$100M`, `offerForSlip` / `draftForValue` synchronous invalidation, `Use in Planner` handoff, sticky `FilterBar` collapsed height `<= 120px` on `375px`, Sticky Slip Dock clearance at last replay row).
+  - Live browser interaction checks: TOTO 3-tab regression (Stats / Next Bet & ROI / Data & Sync; Draw history timeline folded into Stats — `Snakes & Ladders`, `Reversed Cards` adjacent mode, `Rolling Basket 7×7`, `System 7/8` → `Load into Planner` → ROI scroll, wheeling after tab re-entry, `includeBonus`, CSV import/export) and 4D flows (Rule 2.5 `1111`, `MAX_STAKE` `$100M`, `offerForSlip` / `draftForValue` synchronous invalidation, `Use in Planner` handoff, sticky `FilterBar` collapsed height `<= 120px` on `375px`, Sticky Slip Dock clearance at last replay row).
 - **Prior art:** `scripts/test-engines.mjs` (`306` existing checks covering 4D constants, `slip.js` spend conservation, `drawStats.js` analysis/context, `signalLab.js`, and TOTO lookback/walk-forward).
 
 ---
 
 ## User Stories / Scope
 
-1. **Ticket 1 — Global Tight Cards Shell, TOTO 1-Tap Pills & Live Home Status Tiles** *(no blockers)*
+1. **Ticket 1 — Global Tight Cards Shell, TOTO 1-Tap Pills & Live Home Status Tiles** *(no blockers)* — TOTO adopts the 3-tab layout from the design preview (Stats / Next Bet & ROI / Data & Sync) with the Snakes & Ladders timeline folded into Stats as `Draw history`; the Stats top row shows `Hot–Cold Frequency Gap`, `Most Common Splits` and `Actual vs Expected` cards computed from the exact hypergeometric overlap shared with the match chart (user scope decision 2026-12-28).
 2. **Ticket 2 — 4D Shell Framing, 1-Tap Tabs, Mixed-Pool Engine Fix & Live Slip Dock** *(blocked by Ticket 1)*
 3. **Ticket 3 — 4D Bet & Planner Live Frontier, Light Context Drawer, Combined Payouts & Replay Curve** *(blocked by Ticket 2)*
 4. **Ticket 4 — 4D Insights Sticky FilterBar, 2×2 KPI Strip & Timeline Inline Accordion** *(blocked by Ticket 1; parallel with Tickets 2–3)*
