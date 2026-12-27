@@ -996,7 +996,10 @@ function TotoAnalyzerApp() {
 
     setActiveTab('overview');
 
-    requestAnimationFrame(() => requestAnimationFrame(() => historyRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })));
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      historyRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      historyRef.current?.focus({ preventScroll: true });
+    }));
 
   };
 
@@ -1004,11 +1007,15 @@ function TotoAnalyzerApp() {
 
     hotColdRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
+    hotColdRef.current?.focus({ preventScroll: true });
+
   };
 
   const handleRatioInsight = () => {
 
     ratioRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+    ratioRef.current?.focus({ preventScroll: true });
 
   };
 
@@ -2051,7 +2058,7 @@ function TotoAnalyzerApp() {
 
                 <span className="text-xs text-slate-400 mt-1 block">
 
-                  {matchSurprise ? `${matchSurprise.matches === 5 ? '5+' : matchSurprise.matches} match${matchSurprise.matches === 1 ? '' : 'es'}: ${matchSurprise.percentage.toFixed(2)}% / ${matchSurprise.theoryPct.toFixed(2)}%` : 'No pair data'}
+                  {matchSurprise ? `${matchSurprise.matches === 5 ? '5+' : matchSurprise.matches} match${matchSurprise.matches === 1 ? '' : 'es'}: ${matchSurprise.percentage.toFixed(2)}% / ${formatTheoryPct(matchSurprise.theoryPct)}` : 'No pair data'}
 
                 </span>
 
@@ -2678,7 +2685,7 @@ function TotoAnalyzerApp() {
 
             {/* Frequency Heatmap Section */}
 
-            <div ref={hotColdRef} className="bg-slate-900 border border-slate-800 rounded-xl px-3 py-6 shadow-xl scroll-mt-4">
+            <div ref={hotColdRef} tabIndex={-1} className="bg-slate-900 border border-slate-800 rounded-xl px-3 py-6 shadow-xl scroll-mt-4 focus:outline-none">
 
               <h2 className="text-xl font-bold text-white">Hot & Cold Heatmap</h2>
 
@@ -2729,7 +2736,7 @@ function TotoAnalyzerApp() {
 
             {/* Odd/Even and High/Low Section */}
 
-            <div ref={ratioRef} className="grid grid-cols-1 md:grid-cols-2 gap-8 scroll-mt-4">
+            <div ref={ratioRef} tabIndex={-1} className="grid grid-cols-1 md:grid-cols-2 gap-8 scroll-mt-4 focus:outline-none">
 
               <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl">
 
@@ -2839,7 +2846,7 @@ function TotoAnalyzerApp() {
             </PanelErrorBoundary>
 
 
-            <section ref={historyRef} className="bg-slate-900 border border-slate-800 rounded-xl shadow-xl scroll-mt-4">
+            <section ref={historyRef} tabIndex={-1} aria-label="Draw history" className="bg-slate-900 border border-slate-800 rounded-xl shadow-xl scroll-mt-4 focus:outline-none">
 
               <div className="flex items-center justify-between gap-2 px-3 py-3 sm:px-4">
 

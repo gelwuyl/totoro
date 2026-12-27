@@ -237,7 +237,10 @@ export function slipFrontier({ number, legs }) {
 // Combined per-winning-slot payout projection across all ACTIVE legs. Sums
 // the published per-$1 table amounts weighted by each leg's pool stake — one
 // amount per tier for a SINGLE winning slot (never ×perms, ×Roll numbers or
-// ×days). Starter and Consolation pay for EVERY slot the slip fills: an
+// ×days). Those sums are the per-slot payout when the winning number is the
+// slip's exact number n (the maximum — every active leg covers n); each tier's
+// `outcomes` / `totalMin` give the other possible per-slot payouts when a
+// different covered number fills the slot and only some legs cover it. Starter and Consolation pay for EVERY slot the slip fills: an
 // official draw can list one number in several slots, and System/iBet/Roll
 // arrangements can each take a slot, so actual wins (and the replay) can
 // exceed these single-slot amounts.
@@ -268,13 +271,50 @@ export function slipCombinedPayouts({ number, legs }) {
     });
   }
 
-  const tiers = tierDefs.map(t => ({
-    label: t.label,
-    key: t.key,
-    big: bigSums[t.key],
-    small: smallSums[t.key],
-    total: bigSums[t.key] + smallSums[t.key],
+  // A leg pays a slot only when the winning number is one of the numbers it
+  // covers (Ordinary: the exact number only; System/iBet: its arrangements;
+  // Roll: its 10 numbers). The sums above are the exact-number outcome — the
+  // maximum, since every active leg covers the slip's own number n. Each tier
+  // also lists every distinct per-slot outcome by coverage with how many
+  // covered numbers produce it, so a combined total is never read as what
+  // every covered winner pays.
+  const legCov = activeLegs.map(leg => ({
+    covered: new Set(legCoveredNumbers(leg, n)),
+    table: legPayoutTable(leg, n),
+    ...legStakes(leg),
   }));
+  const unionCovered = [...new Set(legCov.flatMap(l => [...l.covered]))];
+  const outcomesFor = (i) => {
+    const map = new Map();
+    for (const w of unionCovered) {
+      let big = 0;
+      let small = 0;
+      for (const l of legCov) {
+        if (!l.covered.has(w)) continue;
+        const cell = l.table[i];
+        if (cell.big != null) big += cell.big * l.big;
+        if (cell.small != null) small += cell.small * l.small;
+      }
+      const k = `${big}|${small}`;
+      const entry = map.get(k) || { big, small, total: big + small, numbers: 0 };
+      entry.numbers += 1;
+      map.set(k, entry);
+    }
+    return [...map.values()].sort((a, b) => b.total - a.total || b.big - a.big);
+  };
+
+  const tiers = tierDefs.map((t, i) => {
+    const outcomes = unionCovered.length ? outcomesFor(i) : [];
+    return {
+      label: t.label,
+      key: t.key,
+      big: bigSums[t.key],
+      small: smallSums[t.key],
+      total: bigSums[t.key] + smallSums[t.key],
+      totalMin: outcomes.length ? outcomes[outcomes.length - 1].total : 0,
+      outcomes,
+    };
+  });
 
   const byLeg = activeLegs.map(leg => {
     const { big, small } = legStakes(leg);

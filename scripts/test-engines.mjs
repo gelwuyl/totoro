@@ -905,6 +905,23 @@ check('slipCombinedPayouts: normalizes fractional stakes via legStakes (1.7 -> $
   && cpFrac.tiers[0].big === 2000 && cpFrac.maxCombined === 2000,
   JSON.stringify(cpFrac));
 
+const cpCover = slipCombinedPayouts({ number: '7340', legs: [{ type: 'ordinary', big: 1, small: 0 }, { type: 'system', big: 0, small: 1 }] });
+check('slipCombinedPayouts: 7340 Ord Big $1 + System Small $1 — 1st prize total $5000 is the exact-number maximum; the other 23 arrangements pay only the System $3000',
+  cpCover.tiers[0].total === 5000 && cpCover.tiers[0].totalMin === 3000
+  && cpCover.tiers[0].outcomes.length === 2
+  && cpCover.tiers[0].outcomes[0].numbers === 1 && cpCover.tiers[0].outcomes[0].total === 5000
+  && cpCover.tiers[0].outcomes[1].numbers === 23 && cpCover.tiers[0].outcomes[1].total === 3000,
+  JSON.stringify(cpCover.tiers[0]));
+check('slipCombinedPayouts: coverage outcomes — 1234 Ord Big $1 + iBet Small $1: 1st $2125 for the exact number, $125 for the other 23 permutations',
+  cpMix.tiers[0].total === 2125 && cpMix.tiers[0].totalMin === 125
+  && cpMix.tiers[0].outcomes.length === 2
+  && cpMix.tiers[0].outcomes[0].numbers === 1 && cpMix.tiers[0].outcomes[1].numbers === 23
+  && cpMix.tiers[0].outcomes[1].total === 125,
+  JSON.stringify(cpMix.tiers[0].outcomes));
+check('slipCombinedPayouts: a single-coverage slip has one outcome per tier and totalMin equals its total',
+  cpMix0.tiers.every(t => t.outcomes.length === 1 && t.totalMin === t.total && t.outcomes[0].numbers === 1),
+  JSON.stringify(cpMix0.tiers.map(t => [t.total, t.totalMin, t.outcomes.length])));
+
 // -- slipReplayCurve: single-replay derivative with chronological P&L points.
 const curveDraws = [
   { drawNo: 5518, date: '05 Aug 2026', isSweepDay: true, '1st': '0715', '2nd': '0901', '3rd': '5730',

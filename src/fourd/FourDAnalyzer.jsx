@@ -927,6 +927,10 @@ function PlannerTab({
             const showBigCol = combinedPayouts.tiers.some(t => t.big > 0);
             const showSmallCol = combinedPayouts.tiers.some(t => t.small > 0);
             const showTotalCol = showBigCol && showSmallCol;
+            const varyingTiers = combinedPayouts.tiers.filter(t => t.outcomes.length > 1);
+            const outcomeRanges = varyingTiers
+              .map(t => `${t.label.replace(' (per slot)', '')} ${money(t.totalMin)}–${money(t.total)}`)
+              .join(', ');
             return (
               <div className="mt-2 space-y-2">
                 <table className="w-full text-xs">
@@ -968,7 +972,9 @@ function PlannerTab({
                   </tbody>
                 </table>
                 <p className="text-[12px] text-slate-400 leading-relaxed">
-                  Per winning slot across active bets: each row is what one slot in that tier pays. Starter and Consolation pay for every slot your bets fill — a draw has 10 slots of each, can list your number more than once, and several System/iBet/Roll arrangements can each take a slot — so a draw's payout (and the replay below) can exceed one row amount.
+                  Per winning slot across active bets: each row is what one slot in that tier pays when the winning number is your exact number {n} — every active bet covers it, so that is the most one slot can pay.{' '}
+                  {varyingTiers.length > 0 && <>When another covered number fills the slot, only the bets covering it pay ({outcomeRanges}). </>}
+                  Starter and Consolation pay for every slot your bets fill — a draw has 10 slots of each, can list your number more than once, and several System/iBet/Roll arrangements can each take a slot — so a draw's payout (and the replay below) can exceed one row amount, and a Starter or Consolation row can pay nothing when only a narrower bet covers the winning number.
                 </p>
               </div>
             );
