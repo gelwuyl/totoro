@@ -47,6 +47,20 @@ function VerdictBadge({ kind, children, title, compact = false }) {
   );
 }
 
+function FairnessScopePill({ count }) {
+  if (!(count > 0)) return null;
+  const scope = `Scope: all ${count} eligible non-Sweep draws — ignores the window filter`;
+  return (
+    <span
+      title={scope}
+      aria-label={scope}
+      className="text-[12px] px-2 py-0.5 whitespace-nowrap rounded-full border border-slate-700 bg-slate-950 text-slate-300 font-semibold"
+    >
+      All {count} eligible
+    </span>
+  );
+}
+
 function useEdgeReport() {
   const [state, setState] = useState({ status: 'loading', report: null });
   useEffect(() => {
@@ -431,7 +445,7 @@ function EmpiricalProofStrip({ chi, drawsCounted, edgeState, open, analysis, sou
                 </div>
                 )}
                 <p className="text-[11px] text-slate-400 leading-snug pt-1 border-t border-slate-800/60">
-                  {"Lift compares log-loss with the uniform baseline. FDR q tests top-1 hit counts per digit position against the 10% chance level (one-sided binomial, Benjamini–Hochberg across all 12 model×position tests; each model shows its smallest q), which is a different statistic — a model with negative lift can still show q near 1. Verdicts follow the lift: no-edge when lift ≤ 0, inconclusive when lift > 0 and q ≥ 0.05, suspicious when lift > 0 and q < 0.05."}</p>
+                  {"Lift compares log-loss with the uniform baseline on the 1st-prize number's four digit positions. FDR q tests top-1 hit counts per 1st-prize position against the 10% chance level (one-sided binomial, Benjamini–Hochberg across all 12 model×position tests: 3 models × 4 positions; each model shows its smallest q), which is a different statistic — a model with negative lift can still show q near 1. Verdicts follow the lift: no-edge when lift ≤ 0, inconclusive when lift > 0 and q ≥ 0.05, suspicious when lift > 0 and q < 0.05."}</p>
               </>
             ) : (
               <div className="text-xs text-slate-300">{edgeSummary}</div>
@@ -1318,7 +1332,8 @@ export default function InsightsExplorer({
     () => chiSquareByPosition(analysis?.eligibleDraws || [], { excludeSweep: true }),
     [analysis?.eligibleDraws],
   );
-  const fairnessSummary = summarizeFairness(chi, analysis?.eligibleDraws?.length || 0);
+  const fairnessDrawsCounted = analysis?.eligibleDraws?.length || 0;
+  const fairnessSummary = summarizeFairness(chi, fairnessDrawsCounted);
 
   const cleanQuery = query.replace(/\D/g, '').slice(0, 4);
   const cleanRollQuery = rollQuery.replace(/\D/g, '').slice(0, 3);
@@ -1585,7 +1600,8 @@ export default function InsightsExplorer({
         className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur-md border border-slate-800 rounded-xl sm:rounded-2xl px-2.5 py-2 sm:px-4 sm:py-3 shadow-xl space-y-1.5 sm:space-y-2"
       >
         <div className="flex items-center justify-between gap-1 sm:gap-2 flex-wrap sm:flex-nowrap">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+            <FairnessScopePill count={fairnessDrawsCounted} />
             <VerdictBadge kind={fairnessSummary.kind} title={fairnessSummary.label} compact>
               {fairnessSummary.shortLabel}
             </VerdictBadge>
@@ -2625,6 +2641,7 @@ export default function InsightsExplorer({
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <h3 className="text-lg font-bold text-white">Digits &amp; positions</h3>
+                      <FairnessScopePill count={fairnessDrawsCounted} />
                       <VerdictBadge kind={fairnessSummary.kind} compact>{fairnessSummary.shortLabel}</VerdictBadge>
                     </div>
                     <p className="text-xs text-slate-300 mt-0.5">
@@ -2654,7 +2671,9 @@ export default function InsightsExplorer({
                   <div className="bg-slate-950/50 border border-slate-800 rounded-xl p-3 space-y-1.5">
                     <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
                       <span className="font-semibold text-slate-200">Positional spread intervals (10.0% baseline)</span>
-                      <span className="text-[12px] text-slate-400">All-eligible χ² p</span>
+                      <span className="text-[12px] text-slate-400">
+                        {fairnessDrawsCounted > 0 ? `All ${fairnessDrawsCounted} eligible χ² p` : 'All-eligible χ² p'}
+                      </span>
                     </div>
                     <div className="space-y-1.5">
                       {[0, 1, 2, 3].map(pos => {
@@ -2881,7 +2900,7 @@ export default function InsightsExplorer({
                             title="Chi-square p-value across all eligible loaded draws"
                             className="border-t border-slate-800 pt-2 pr-1 text-left font-semibold whitespace-nowrap"
                           >
-                            All-draw p
+                            All-eligible p
                           </th>
                           {[0, 1, 2, 3].map(pos => {
                             const chiRow = chi[pos];

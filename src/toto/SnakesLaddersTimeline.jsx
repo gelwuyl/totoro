@@ -7,7 +7,7 @@
 // All filtering state (lookbackK / matchFilter / searchQuery / includeBonus)
 // is owned by TotoAnalyzerApp and passed down via props.
 
-import React, { useEffect, useMemo, useLayoutEffect, useRef, useState } from 'react';
+import React, { useMemo, useLayoutEffect, useRef, useState } from 'react';
 import { computeLookbackRows, drawPool, MAX_K } from '../engines/toto/lookback.js';
 
 const PAGE_STEP = 25;
@@ -420,14 +420,12 @@ export default function SnakesLaddersTimeline({
     return out.sort((a, b) => b.draw.drawNo - a.draw.drawNo);
   }, [viewMode, visibleRows, rowByNo]);
 
-  // Keep a ball trace alive while that ball appears in any rendered row for the
-  // active view (snakes: visible + context rows; reversed: visible cards).
+  // The ball trace stays open across page/filter changes and Repeat-Chain clicks
+  // as long as the ball exists in the archive (see effectiveFocusedBall); the
+  // inspector notes when the ball is not on the current page.
   const traceRows = viewMode === 'snakes' ? renderedRows : visibleRows;
-  useEffect(() => {
-    if (focusedBall !== null && !traceRows.some((r) => drawPool(r.draw, includeBonus).includes(focusedBall))) {
-      setFocusedBall(null);
-    }
-  }, [traceRows, focusedBall, includeBonus]);
+  const ballOnPage = effectiveFocusedBall !== null
+    && traceRows.some((r) => drawPool(r.draw, includeBonus).includes(effectiveFocusedBall));
 
   const selectedRow = selectedDrawNo == null
     ? (filteredRows[0] || rows[0] || null)
@@ -489,6 +487,7 @@ export default function SnakesLaddersTimeline({
   }, [activeLinks]);
 
   const selectDraw = (no) => { setSelectedDrawNo(no); setFocusedBall(null); };
+  const selectChainDraw = (no) => setSelectedDrawNo(no); // keeps the Repeat Chain open
   const toggleBall = (n) => setFocusedBall((cur) => (cur === n ? null : n));
 
   // --- O14: SVG connectors (measured inside the stage) ----------------------
@@ -798,18 +797,25 @@ export default function SnakesLaddersTimeline({
                     <div className="text-sm font-extrabold text-slate-100">Ball {ball} — Repeat Chain</div>
                     <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 text-xs text-slate-300 min-w-0">
                       <div className="font-bold">{hits.length} {plural(hits.length, 'appearance')} across {rows.length} draws</div>
+                      {!ballOnPage && (
+                        <div className="text-[12px] text-slate-500 mt-0.5">Not on this page — chain lists all archive appearances</div>
+                      )}
                       <div className="mt-2 space-y-1.5">
                         {hits.length === 0 && <span className="text-slate-500">Ball not present in this dataset.</span>}
                         {hits.map((h, i) => {
                           const older = hits[i + 1];
                           const gap = older ? h.draw.drawNo - older.draw.drawNo : null;
                           const role = includeBonus && h.draw.additional === ball ? 'Add' : 'Main';
+                          const chainSelected = selectedRow?.draw.drawNo === h.draw.drawNo;
                           return (
                             <button
                               key={`h${h.draw.drawNo}`}
                               type="button"
-                              onClick={() => selectDraw(h.draw.drawNo)}
-                              className="block w-full text-left px-2 py-1 rounded-md hover:bg-slate-800/70 transition min-w-0"
+                              aria-current={chainSelected ? 'true' : undefined}
+                              onClick={() => selectChainDraw(h.draw.drawNo)}
+                              className={`block w-full text-left px-2 py-1 rounded-md border transition min-w-0 ${
+                                chainSelected ? 'border-sky-500/70 bg-sky-950/30' : 'border-transparent hover:bg-slate-800/70'
+                              }`}
                             >
                               <span className="font-bold tabular-nums">#{h.draw.drawNo}</span>
                               <span className="text-slate-500"> ({h.draw.date})</span> · {role}

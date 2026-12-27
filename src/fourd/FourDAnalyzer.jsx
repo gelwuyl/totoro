@@ -132,30 +132,79 @@ function Chip({ on = false, add = false, onClick, title, children }) {
 }
 
 function DigitInputs({ digits, setDigits }) {
-  const handle = (i, raw) => {
-    const d = raw.replace(/\D/g, '').slice(-1);
-    setDigits(ds => { const next = ds.slice(); next[i] = d; return next; });
-    if (d && i < 3) {
-      const el = document.getElementById(`planner-digit-${i + 1}`);
-      if (el) { el.focus(); el.select(); }
-    }
+  // Partial-acceptance note for pastes/autofill, shown only while the boxes
+  // still hold the digits it describes (key = the digits string it produced).
+  const [pasteNote, setPasteNote] = useState(null); // { text, key } | null
+
+  const focusBox = (idx) => {
+    const el = document.getElementById(`planner-digit-${idx}`);
+    if (el) { el.focus(); el.select(); }
   };
+
+  const handle = (i, raw, verb) => {
+    const clean = raw.replace(/\D/g, '');
+    if (!clean) {
+      setDigits(ds => { const next = ds.slice(); next[i] = ''; return next; });
+      setPasteNote(null);
+      return;
+    }
+    if (clean.length === 1) {
+      setDigits(ds => { const next = ds.slice(); next[i] = clean; return next; });
+      setPasteNote(null);
+      if (i < 3) focusBox(i + 1);
+      return;
+    }
+    if (clean.length >= 4) {
+      // Any 4+ digit string is a whole 4D number: fill all four boxes, ignore extras.
+      const next = clean.slice(0, 4).split('');
+      const extra = clean.length - 4;
+      setDigits(next);
+      setPasteNote(extra > 0
+        ? { text: `${verb} "${clean}" — filled ${next.join('')}; ${extra} extra digit${extra === 1 ? '' : 's'} ignored`, key: next.join('') }
+        : null);
+      focusBox(3);
+      return;
+    }
+    // 1–3 digits: fill from the focused box forward; anything past box 4 is ignored.
+    const take = Math.min(clean.length, 4 - i);
+    const next = digits.slice();
+    for (let k = 0; k < take; k += 1) next[i + k] = clean[k];
+    const overflow = clean.slice(take);
+    setDigits(next);
+    setPasteNote(overflow.length > 0
+      ? { text: `${verb} "${clean}" into ${take === 1 ? 'box' : 'boxes'} ${i + 1}${take > 1 ? `–${i + take}` : ''} — "${overflow}" doesn't fit, ignored`, key: next.join('') }
+      : null);
+    focusBox(i + take - 1);
+  };
+
+  const onPaste = (i, e) => {
+    e.preventDefault();
+    const text = e.clipboardData?.getData('text') || '';
+    if (text.replace(/\D/g, '')) handle(i, text, 'Pasted');
+  };
+
   return (
-    <div className="flex gap-2 mt-3">
-      {digits.map((d, i) => (
-        <input
-          key={i}
-          id={`planner-digit-${i}`}
-          value={d}
-          inputMode="numeric"
-          autoComplete="off"
-          aria-label={`Digit ${i + 1}`}
-          onChange={(e) => handle(i, e.target.value)}
-          onFocus={(e) => e.target.select()}
-          className={`w-14 h-16 text-center text-3xl font-extrabold bg-slate-950 border-[1.5px] rounded-xl text-slate-100 outline-none transition focus:border-emerald-500 focus:ring-[3px] focus:ring-emerald-500/20 ${d ? 'border-emerald-600' : 'border-slate-700'}`}
-        />
-      ))}
-    </div>
+    <>
+      <div className="flex gap-2 mt-3">
+        {digits.map((d, i) => (
+          <input
+            key={i}
+            id={`planner-digit-${i}`}
+            value={d}
+            inputMode="numeric"
+            autoComplete="off"
+            aria-label={`Digit ${i + 1}`}
+            onChange={(e) => handle(i, e.target.value, 'Entered')}
+            onPaste={(e) => onPaste(i, e)}
+            onFocus={(e) => e.target.select()}
+            className={`w-14 h-16 text-center text-3xl font-extrabold bg-slate-950 border-[1.5px] rounded-xl text-slate-100 outline-none transition focus:border-emerald-500 focus:ring-[3px] focus:ring-emerald-500/20 ${d ? 'border-emerald-600' : 'border-slate-700'}`}
+          />
+        ))}
+      </div>
+      {pasteNote && pasteNote.key === digits.join('') && (
+        <p className="text-[12px] text-amber-300/90 mt-2">{pasteNote.text}</p>
+      )}
+    </>
   );
 }
 
@@ -377,8 +426,8 @@ function PlannerTab({
   const [payoutView, setPayoutView] = useState('combined'); // 'combined' | 'byBet'
   const [replayView, setReplayView] = useState('curve'); // 'curve' | 'hits'
 
-  // Partial input reads as its left-aligned digits (typing 8·8·8 prices 8880 —
-  // the mockup's pad-right behaviour); a hint says how many digits are missing.
+  // Blank boxes price as 0 in place (8 _ _ _ prices 8000; 8 _ 8 5 prices 8085;
+  // typing 8, 8, 8 into boxes 1–3 prices 8880); a hint counts missing digits.
   const n = digits.map(d => d || '0').join('');
   const missingDigits = digits.filter(d => d === '').length;
 
@@ -1106,7 +1155,7 @@ function PlannerTab({
       <div
         role="region"
         aria-label="Live slip summary dock"
-        className="fixed bottom-0 inset-x-0 z-40 sm:hidden bg-slate-950/95 backdrop-blur-md border-t border-emerald-700/60 px-3 py-2 shadow-2xl"
+        className="fixed bottom-0 inset-x-0 z-40 sm:hidden bg-slate-950/95 backdrop-blur-md border-t border-emerald-700/60 px-3 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] shadow-2xl"
       >
         <div className="flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0 flex-1">
@@ -1373,6 +1422,7 @@ export default function FourDAnalyzer() {
   const [plannerDigits, setPlannerDigits] = useState(['8', '8', '8', '5']);
   const [plannerDays, setPlannerDays] = useState(1);
   const [plannerBetGrid, setPlannerBetGrid] = useState(createBetGrid);
+  const [recordsLimit, setRecordsLimit] = useState(10);
 
   const [hostedDraws, setHostedDraws] = useState(null); // null = seed snapshot underneath
   const [importedOverlay, setImportedOverlay] = useState({}); // { [drawNo]: validatedDraw }
@@ -1538,7 +1588,7 @@ export default function FourDAnalyzer() {
   };
 
   return (
-    <div className={`space-y-3 sm:space-y-6 ${activeTab === 'planner' ? 'pb-24 sm:pb-0' : ''}`}>
+    <div className={`space-y-3 sm:space-y-6 ${activeTab === 'planner' ? 'pb-28 sm:pb-0' : ''}`}>
 
       {/* Section header */}
       <header className="bg-slate-900/90 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-2xl">
@@ -1621,17 +1671,47 @@ export default function FourDAnalyzer() {
           onUseInPlanner={handleUseInPlanner}
         />
       )}
-      {activeTab === 'records' && (
-        <div className="space-y-3 sm:space-y-4 animate-in fade-in duration-300">
-          <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-3 sm:p-4 text-xs text-slate-400">
-            Showing all {activeDraws.length} loaded draws (newest first){importCount > 0 ? `, including ${importCount} local import override${importCount === 1 ? '' : 's'}` : ''}. Amber badges mark
-            Singapore Sweep days, whose results are Sweep-prize endings rather than machine draws; the
-            official public archive (rolling 3 years, no gaps) is fetched automatically on open from the
-            pipeline-hosted database.
+      {activeTab === 'records' && (() => {
+        const sortedRecords = [...activeDraws].sort((a, b) => b.drawNo - a.drawNo);
+        const shownRecords = sortedRecords.slice(0, recordsLimit);
+        const remainingRecords = Math.max(0, sortedRecords.length - shownRecords.length);
+        return (
+          <div className="space-y-3 sm:space-y-4 animate-in fade-in duration-300">
+            <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-3 sm:p-4 text-xs text-slate-400">
+              Showing {shownRecords.length} of {sortedRecords.length} loaded draws (newest first){importCount > 0 ? `, including ${importCount} local import override${importCount === 1 ? '' : 's'}` : ''}. Amber badges mark
+              Singapore Sweep days, whose results are Sweep-prize endings rather than machine draws; the
+              official public archive (rolling 3 years, no gaps) is fetched automatically on open from the
+              pipeline-hosted database.
+            </div>
+            {shownRecords.map(d => <DrawCard key={d.drawNo} draw={d} />)}
+            {(remainingRecords > 0 || recordsLimit > 10) && (
+              <div className="flex flex-wrap justify-center items-center gap-2 pt-1">
+                {remainingRecords > 0 && (
+                  <>
+                    <span className="text-[12px] text-slate-500">Showing {shownRecords.length} of {sortedRecords.length}</span>
+                    <button
+                      type="button"
+                      onClick={() => setRecordsLimit(n => n + 25)}
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                    >
+                      Show {Math.min(25, remainingRecords)} more
+                    </button>
+                  </>
+                )}
+                {recordsLimit > 10 && (
+                  <button
+                    type="button"
+                    onClick={() => setRecordsLimit(10)}
+                    className="text-xs font-semibold text-slate-300 hover:text-white underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded"
+                  >
+                    Collapse to top 10
+                  </button>
+                )}
+              </div>
+            )}
           </div>
-          {[...activeDraws].sort((a, b) => b.drawNo - a.drawNo).map(d => <DrawCard key={d.drawNo} draw={d} />)}
-        </div>
-      )}
+        );
+      })()}
       {activeTab === 'data' && (
         <DataTab
           activeDraws={activeDraws}
