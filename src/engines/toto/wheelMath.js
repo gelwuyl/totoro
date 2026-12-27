@@ -27,9 +27,18 @@ export function maxSubsetsCoveredByLine(n, t, m) {
 export function buildCoveringWheel(pool, t, m, cap = 300) {
   const n = Array.isArray(pool) ? pool.length : 0;
   const MAX_LINES = cap;
-  const poolOk = Array.isArray(pool)
-    && pool.every(v => Number.isInteger(v) && v >= 1 && v <= 49)
-    && new Set(pool).size === pool.length;
+  let poolOk = Array.isArray(pool);
+  if (poolOk) {
+    const seen = new Set();
+    for (let i = 0; i < pool.length; i++) {
+      const v = pool[i];
+      if (!(i in pool) || !Number.isInteger(v) || v < 1 || v > 49 || seen.has(v)) {
+        poolOk = false;
+        break;
+      }
+      seen.add(v);
+    }
+  }
   if (!poolOk || !Number.isInteger(t) || !Number.isInteger(m)
     || t > m || t > 6 || t < 1 || m < t || m > n) {
     return { valid: false, verified: false, reason: 'invalid', lines: [], lineCount: 0, uncoveredCount: 0, totalCases: 0, maxCover: 0, minLinesNeeded: null, cap: MAX_LINES };

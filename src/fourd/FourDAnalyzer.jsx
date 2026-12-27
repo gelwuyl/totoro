@@ -481,6 +481,11 @@ function PlannerTab({
       setBudgetNote(null);
       return;
     }
+    if (status === 'tie_ibet') {
+      setAddIbetOffer(null);
+      setNote(`Keeping your current bets — iBet Big at ${money(total)} would give the same any-prize chance (${chancePct(candidateP)} from ${candidateDistinct} numbers), not a higher one.`);
+      return;
+    }
     if (status === 'worse_ibet') {
       setAddIbetOffer(null);
       setNote(`Keeping your current bets — moving ${money(total)} to iBet Big would lower any-prize chance from ${chancePct(currentP)} (${currentDistinct} numbers) to ${chancePct(candidateP)} (${candidateDistinct} numbers).`);
@@ -513,7 +518,12 @@ function PlannerTab({
     } else if (mode === 'smooth') {
       setNote(`All ${money(total)} moved to Big — 23 prize places, small wins land more often.`, grid);
     } else {
-      setNote('Split 2:1 Big:Small within each bet — frequent places plus a bigger top-3.', grid);
+      const alloc = selectedLegsFromGrid(grid)
+        .filter(l => !legNotOffered(l, n) && l.big + l.small > 0)
+        .reduce((a, l) => ({ big: a.big + l.big, small: a.small + l.small }), { big: 0, small: 0 });
+      setNote(alloc.small === 0
+        ? `Rounded 2:1 Big:Small — your stake is too small to fund both pools, so all ${money(alloc.big)} moved to Big.`
+        : `Split 2:1 Big:Small within each bet — rounded to ${money(alloc.big)} Big / ${money(alloc.small)} Small.`, grid);
     }
   };
 

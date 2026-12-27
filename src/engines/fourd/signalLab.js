@@ -40,8 +40,11 @@ export function validateReport(report) {
     const label = nameOk ? b.name : '?';
     need(b.walkForward === true, `battery[${i}] ${label}: walk-forward is mandatory`);
     need(b.baseline === 'uniform', `battery[${i}] ${label}: uniform baseline is mandatory`);
-    need(b.metric && Number.isFinite(b.metric.model) && Number.isFinite(b.metric.baseline),
+    need(b.metric && b.metric.metricName === 'log-loss', `battery[${i}] ${label}: metric.metricName must be log-loss`);
+    need(b.metric && Number.isFinite(b.metric.model) && b.metric.model >= 0
+      && Number.isFinite(b.metric.baseline) && b.metric.baseline >= 0,
       `battery[${i}] ${label}: metric.model/baseline missing`);
+    if (b.liftPct !== undefined) need(Number.isFinite(b.liftPct), `battery[${i}] ${label}: liftPct invalid`);
     need(b.calibration && Number.isFinite(b.calibration.ece) && b.calibration.ece >= 0 && b.calibration.ece <= 1,
       `battery[${i}] ${label}: calibration ECE missing`);
     need(Number.isFinite(b.fdrQ) && b.fdrQ >= 0 && b.fdrQ <= 1, `battery[${i}] ${label}: FDR q-value missing`);

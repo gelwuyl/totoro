@@ -2249,7 +2249,9 @@ function TotoAnalyzerApp() {
 
                   <li>Full System plays every possible 6-line from your numbers.</li>
 
-                  <li>Abbreviated is a covering wheel: it buys extra lines so that whenever enough of your numbers are drawn, at least one line is guaranteed a real prize — your worst case is capped, not zero.</li>
+                  <li>Abbreviated is a covering wheel: if at least M of your pool numbers are among the 6 drawn, at least one line is guaranteed to match at least T of them. If fewer than M of your numbers are drawn, no prize is guaranteed.</li>
+
+                  <li>Prize amounts follow the official TOTO prize structure and are not fixed by this wheel.</li>
 
                 </ul>
 
@@ -2289,15 +2291,15 @@ function TotoAnalyzerApp() {
 
                     <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800">
 
-                      <p className="text-sm text-slate-400 leading-relaxed">Guarantee a minimum win of{' '}
-                          <select value={wheelT} onChange={(e) => { setWheelT(Number(e.target.value)); setGeneratedWheel([]); setWheelMeta(null); }} className="bg-slate-800 border border-slate-700 rounded px-2 py-0.5 text-slate-100 font-semibold mx-0.5 align-middle">
-                            {[3,4,5,6].filter(v => v <= wheelM).map(v => <option key={v} value={v}>{v === 3 ? 'S$10 (3 matches)' : v === 4 ? 'S$50 (4 matches)' : v === 5 ? '5.5% pool (5 matches)' : 'Jackpot (6 matches)'}</option>)}
+                      <p className="text-sm text-slate-400 leading-relaxed">At least one line is guaranteed to match at least{' '}
+                          <select aria-label="Minimum matches (T)" value={wheelT} onChange={(e) => { setWheelT(Number(e.target.value)); setGeneratedWheel([]); setWheelMeta(null); }} className="bg-slate-800 border border-slate-700 rounded px-2 py-0.5 text-slate-100 font-semibold mx-0.5 align-middle">
+                            {[3,4,5,6].filter(v => v <= wheelM).map(v => <option key={v} value={v}>{v} matches</option>)}
                           </select>{' '}
-                          — as long as{' '}
-                          <select value={wheelM} onChange={(e) => { const next = Number(e.target.value); setWheelM(next); setWheelT(current => Math.min(current, next)); clearWheelOutput(); }} className="bg-slate-800 border border-slate-700 rounded px-2 py-0.5 text-slate-100 font-semibold mx-0.5 align-middle">
+                          if at least{' '}
+                          <select aria-label="Pool hits required (M)" value={wheelM} onChange={(e) => { const next = Number(e.target.value); setWheelM(next); setWheelT(current => Math.min(current, next)); clearWheelOutput(); }} className="bg-slate-800 border border-slate-700 rounded px-2 py-0.5 text-slate-100 font-semibold mx-0.5 align-middle">
                             {Array.from({length: Math.max(0, Math.min(6, betNumbers.length) - 2)}, (_, i) => i + 3).filter(v => v >= 3 && v <= Math.min(6, betNumbers.length)).map(v => <option key={v} value={v}>{v}</option>)}
                           </select>{' '}
-                          of your numbers come up.</p>
+                          of your pool numbers are among the 6 drawn.</p>
 
                       </div>
 

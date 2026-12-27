@@ -456,13 +456,14 @@ function reshapeSelected(grid, mode, number) {
 // per-draw spend when moving into iBet. For mode 'odds' ("iBet vs all-Big"),
 // compares exact any-prize chance (portfolioStats over legEntries) of the
 // current slip, an all-in iBet Big at the same total and the same-price
-// all-Big reshape: iBet is offered/moved only when it is at least as good as
-// both (and offered on the number); if all-Big is strictly best it returns
-// that reshaped grid ('moved_to_big'); otherwise the grid is untouched
-// ('worse_ibet', or 'not_offered' on a one-perm number). Returns
-// { grid, status, total } plus comparison figures { currentP, candidateP,
-// currentDistinct, candidateDistinct, bigP, bigDistinct } on 'odds' outcomes
-// (except empty/exceeds_cap; iBet fields are null when not offered).
+// all-Big reshape: iBet is offered/moved only when it STRICTLY improves the
+// chance and is at least as good as all-Big; if all-Big strictly improves and
+// beats iBet it returns that reshaped grid ('moved_to_big'); ties keep the
+// current slip ('tie_ibet', except 'not_offered' on a one-perm number where
+// iBet is unavailable, and 'worse_ibet' when iBet would lower the chance).
+// Returns { grid, status, total } plus comparison figures { currentP,
+// candidateP, currentDistinct, candidateDistinct, bigP, bigDistinct } on
+// 'odds' outcomes (except empty; iBet fields are null when not a candidate).
 export function rebalanceBetGrid(grid, mode, number) {
   const activeTypes = LEG_TYPES.filter(t => grid?.[t]?.selected === true
     && !legNotOffered({ type: t }, number)
@@ -474,19 +475,17 @@ export function rebalanceBetGrid(grid, mode, number) {
 
   if (mode === 'odds') {
     // "iBet vs all-Big" compares the current slip, an all-in iBet Big leg at
-    // the same total and the same-price all-Big reshape. On a one-perm number
-    // (clause 2.5) iBet is not offered, but all-Big is still a valid move:
-    // evaluate it before refusing with 'not_offered'. The offer must never
-    // fire on a one-perm number.
+    // the same total and the same-price all-Big reshape. It never offers or
+    // moves on a tie — the existing slip stays (iBet's table can pay less).
+    // On a one-perm number (clause 2.5), or when the all-in iBet input would
+    // exceed the cap, iBet is not a candidate but all-Big is still evaluated.
     const ibetOffered = !legNotOffered({ type: 'ibet' }, number);
     if (ibetOffered && total === 0) return { grid, status: 'empty', total: 0 };
-    if (ibetOffered && total > MAX_LEG_STAKE) {
-      return { grid, status: 'exceeds_cap', total };
-    }
+    const ibetCan = ibetOffered && total > 0 && total <= MAX_LEG_STAKE;
     const currentStats = portfolioStats(activeTypes.flatMap(
       t => legEntries({ type: t, ...legStakes(grid[t]) }, number),
     ));
-    const candidateStats = ibetOffered
+    const candidateStats = ibetCan
       ? portfolioStats(legEntries({ type: 'ibet', big: total, small: 0 }, number))
       : null;
     const bigRes = reshapeSelected(grid, 'smooth', number);
@@ -504,10 +503,9 @@ export function rebalanceBetGrid(grid, mode, number) {
       bigDistinct: bigStats ? bigStats.distinctNumbers : null,
     };
     const TOL = 1e-12;
-    const ibetIsBest = ibetOffered
-      && comparison.candidateP >= comparison.currentP - TOL
-      && (bigStats == null || comparison.candidateP >= bigStats.pAnyPrize - TOL);
-    if (ibetIsBest) {
+    const ibetImproves = ibetCan && comparison.candidateP > comparison.currentP + TOL;
+    const bigImproves = !!bigStats && comparison.bigP > comparison.currentP + TOL;
+    if (ibetImproves && (!bigImproves || comparison.candidateP >= comparison.bigP - TOL)) {
       if (grid?.ibet?.selected !== true) {
         return { grid, status: 'offer_ibet', total, ...comparison };
       }
@@ -520,11 +518,16 @@ export function rebalanceBetGrid(grid, mode, number) {
         ...comparison,
       };
     }
-    if (bigStats && comparison.bigP > comparison.currentP + TOL
-      && (comparison.candidateP == null || comparison.bigP > comparison.candidateP + TOL)) {
+    if (bigImproves && (!ibetImproves || comparison.bigP > comparison.candidateP + TOL)) {
       return { grid: bigRes.grid, status: 'moved_to_big', total, ...comparison };
     }
+    if (ibetOffered && total > MAX_LEG_STAKE) {
+      return { grid, status: 'exceeds_cap', total, ...comparison };
+    }
     if (!ibetOffered) return { grid, status: 'not_offered', total, ...comparison };
+    if (comparison.candidateP != null && comparison.candidateP >= comparison.currentP - TOL) {
+      return { grid, status: 'tie_ibet', total, ...comparison };
+    }
     return { grid, status: 'worse_ibet', total, ...comparison };
   }
 

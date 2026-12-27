@@ -1063,6 +1063,15 @@ const r10 = rebalanceBetGrid((() => {
 check("rebalance 'both' rounds Big at 2/3: $7 -> $5 Big / $2 Small",
   r10.status === 'rebalanced' && r10.total === 7
   && r10.grid.ordinary.big === 5 && r10.grid.ordinary.small === 2);
+const gBothTiny = (() => {
+  let g = toggleBetType(g0, 'ordinary');
+  g = setBetStake(g, 'ordinary', 'small', 1);
+  return g;
+})();
+const rBothTiny = rebalanceBetGrid(gBothTiny, 'both', '8885');
+check("rebalance 'both' with $1 stake rounds to all Big ($1 Big / $0 Small) — UI must report the real allocation",
+  rBothTiny.status === 'rebalanced' && rBothTiny.total === 1
+  && rBothTiny.grid.ordinary.big === 1 && rBothTiny.grid.ordinary.small === 0);
 check('rebalance never mutates the input grid',
   g6.ordinary.big === 1 && g6.ordinary.small === 2 && g6.system.big === 9 && g6.roll.big === 7);
 
@@ -1181,6 +1190,25 @@ check('R2 round-9: 1234 Roll Big $1 + Ordinary Big $1 ($11) compares current/all
   && rRollPlusOrd1234.candidateP > rRollPlusOrd1234.bigP,
   JSON.stringify({ s: rRollPlusOrd1234.status, c: rRollPlusOrd1234.candidateP, b: rRollPlusOrd1234.bigP }));
 
+// -- R2 round-10: an over-cap iBet candidate must not block a valid all-Big
+//    move: 1112 Roll Small with a $10,000,001 stake costs $100,000,010/draw
+//    (iBet all-in would exceed MAX_LEG_STAKE) while Roll Big stays within cap.
+const gRollSmallOver = (() => {
+  let g = toggleBetType(g0, 'roll');
+  g = setBetStake(g, 'roll', 'small', 10_000_001);
+  return g;
+})();
+const rRollSmallOver = rebalanceBetGrid(gRollSmallOver, 'odds', '1112');
+check("R2 round-10: over-cap iBet candidate is skipped, all-Big still moves ('moved_to_big', candidateP null)",
+  gRollSmallOver.roll.small === 10_000_001 && rRollSmallOver.status === 'moved_to_big'
+  && rRollSmallOver.total === 100_000_010
+  && rRollSmallOver.grid.roll.big === 10_000_001 && rRollSmallOver.grid.roll.small === 0
+  && rRollSmallOver.candidateP === null && rRollSmallOver.candidateDistinct === null
+  && close(rRollSmallOver.bigP, pAnyPrize(10), 1e-12)
+  && close(rRollSmallOver.currentP, pAnyPrize(10, 'small'), 1e-12)
+  && slipSummary({ number: '1112', legs: selectedLegsFromGrid(rRollSmallOver.grid) }).costPerDraw === 100_000_010,
+  JSON.stringify({ s: rRollSmallOver.status, t: rRollSmallOver.total }));
+
 const g8 = (() => {
   let g = toggleBetType(g0, 'ordinary');
   g = setBetStake(g, 'ordinary', 'big', 2);
@@ -1239,7 +1267,8 @@ check('System Entry ($24) + 4D Roll ($50) on 1234: worse_ibet keeps $74/draw gri
   JSON.stringify({ before: gSysRollBefore.costPerDraw, s: rSysRoll.status, t: rSysRoll.total, d: rSysRoll.currentDistinct }));
 
 // -- Compatible System-only slip on 1234: current = iBet-24 coverage (same 24
-//    perms), so offer_ibet -> applyAddIbet conserves spend.
+//    perms, pAnyPrize(24)) so the odds comparison is a TIE — R2 round-10: a
+//    tie must keep the existing slip (no offer, no auto-move).
 const gSysOnly = (() => {
   let g = toggleBetType(g0, 'system');
   g = setBetStake(g, 'system', 'big', 1); // 24 perms on 1234 = $24/draw
@@ -1247,19 +1276,26 @@ const gSysOnly = (() => {
 })();
 const gSysOnlyBefore = slipSummary({ number: '1234', legs: selectedLegsFromGrid(gSysOnly), days: 3 });
 const rSysOnly = rebalanceBetGrid(gSysOnly, 'odds', '1234');
-const gSysOnlyAfter = applyAddIbet(gSysOnly, '1234', rSysOnly.total);
-const gSysOnlyAfterSummary = slipSummary({ number: '1234', legs: selectedLegsFromGrid(gSysOnlyAfter), days: 3 });
-check('offer_ibet on System-only 1234 ($24, 24 perms): equals iBet-24 coverage (24 numbers, pAnyPrize(24))',
-  gSysOnlyBefore.costPerDraw === 24 && rSysOnly.status === 'offer_ibet' && rSysOnly.total === 24
+check('odds on System-only 1234 ($24, 24 perms): tie_ibet leaves slip untouched (same 24-number coverage, pAnyPrize(24))',
+  gSysOnlyBefore.costPerDraw === 24 && rSysOnly.status === 'tie_ibet' && rSysOnly.total === 24
   && rSysOnly.grid === gSysOnly
   && rSysOnly.currentDistinct === 24 && rSysOnly.candidateDistinct === 24
-  && close(rSysOnly.currentP, pAnyPrize(24), 1e-12) && close(rSysOnly.candidateP, pAnyPrize(24), 1e-12));
-check('offer_ibet -> applyAddIbet on System-only 1234 conserves $24/draw, $72 over 3 days',
-  gSysOnlyAfter.ibet.selected === true && gSysOnlyAfter.ibet.big === 24
-  && gSysOnlyAfter.system.selected === true && gSysOnlyAfter.system.big === 0
-  && gSysOnlyAfterSummary.costPerDraw === gSysOnlyBefore.costPerDraw
-  && gSysOnlyAfterSummary.cost === gSysOnlyBefore.cost,
-  JSON.stringify({ before: gSysOnlyBefore.cost, after: gSysOnlyAfterSummary.cost }));
+  && close(rSysOnly.currentP, pAnyPrize(24), 1e-12) && close(rSysOnly.candidateP, pAnyPrize(24), 1e-12),
+  JSON.stringify({ s: rSysOnly.status }));
+check('odds on System-only 1234 with iBet selected at $0: still tie_ibet, never auto-moves $24',
+  (() => {
+    const gSel = toggleBetType(gSysOnly, 'ibet');
+    const r = rebalanceBetGrid(gSel, 'odds', '1234');
+    return r.status === 'tie_ibet' && r.grid === gSel && r.grid.ibet.big === 0
+      && r.grid.system.big === 1 && r.grid.system.selected === true;
+  })());
+check('applyAddIbet still applies a valid offer (8885 ordinary $3 offer -> $3 iBet Big, spend conserved)',
+  (() => {
+    const applied = applyAddIbet(g7, '8885', r7.total);
+    return r7.status === 'offer_ibet' && applied.ibet.selected === true && applied.ibet.big === 3
+      && applied.ordinary.selected === true && applied.ordinary.big === 0 && applied.ordinary.small === 0
+      && slipSummary({ number: '8885', legs: selectedLegsFromGrid(applied) }).costPerDraw === 3;
+  })());
 
 // -- Finite bounded stake normalization (prevents $Infinity / $NaN displays)
 check('normalizeStake rejects non-finite and bounds large finite values',
@@ -1280,11 +1316,12 @@ check('slipSummary ignores rejected Infinity Big stake when computing pAnyPrize 
   JSON.stringify({ cost: ssInfBig.costPerDraw, p: ssInfBig.pAnyPrize, small: pAnyPrize(1, 'small') }));
 
 // -- Cumulative multi-round rebalance at the $100M MAX_LEG_STAKE boundary
-//    (compatible slip: System + Ordinary on 1234 both cover the same 24 perms
-//    as iBet-24, so iBet never lowers any-prize chance)
-//    Round 1: System ($48M) + Ordinary ($22M) = $70M -> offer_ibet -> applyAddIbet ($70M)
-//    Round 2: add System ($24M) -> $94M <= $100M -> moved_to_ibet conserves $94M
-//    Round 3: add System ($24M) -> $118M > $100M -> exceeds_cap, grid untouched ($118M conserved)
+//    (R2 round-10: a tie no longer offers or moves — the existing slip stays.
+//    System + Ordinary on 1234 cover the same 24 perms as iBet-24, so the
+//    $70M odds comparison ties.)
+//    Round 1: System ($48M) + Ordinary ($22M) = $70M -> tie_ibet (no move)
+//    Round 2: Roll ($90M) + Ordinary ($4M) = $94M -> moved_to_ibet conserves $94M
+//    Round 3: add System ($24M) -> $118M > $100M -> exceeds_cap, untouched
 const ONE_M = 1_000_000;
 const gCum1 = (() => {
   let g = toggleBetType(g0, 'ordinary');
@@ -1296,17 +1333,30 @@ const gCum1 = (() => {
   return g;
 })();
 const rCum1 = rebalanceBetGrid(gCum1, 'odds', '1234');
-const gCum2 = applyAddIbet(gCum1, '1234', rCum1.total);
-check('cumulative round 1 ($70M <= $100M): offer_ibet -> applyAddIbet conserves $70M',
-  rCum1.status === 'offer_ibet' && rCum1.total === 70_000_000
-  && slipSummary({ number: '1234', legs: selectedLegsFromGrid(gCum2) }).costPerDraw === 70_000_000);
+check('cumulative round 1 ($70M tie with iBet-24): tie_ibet leaves the slip untouched (no auto-move)',
+  rCum1.status === 'tie_ibet' && rCum1.total === 70_000_000 && rCum1.grid === gCum1
+  && close(rCum1.currentP, pAnyPrize(24), 1e-12) && close(rCum1.candidateP, pAnyPrize(24), 1e-12),
+  JSON.stringify({ s: rCum1.status, t: rCum1.total }));
 
-const gCum2b = setBetStake(gCum2, 'system', 'big', ONE_M); // +$24M = $94M
-const rCum2 = rebalanceBetGrid(gCum2b, 'odds', '1234');
-check('cumulative round 2 ($94M <= $100M): moved_to_ibet conserves $94M',
+const gCum2 = (() => {
+  let g = toggleBetType(gCum1, 'roll');
+  g = setBetStake(g, 'roll', 'big', 9 * ONE_M); // $90M/draw (×10 numbers)
+  g = setBetStake(g, 'roll', 'small', 0);
+  g = toggleBetType(g, 'ibet'); // selected but empty — receives the money
+  g = setBetStake(g, 'system', 'big', 0);
+  g = setBetStake(g, 'system', 'small', 0);
+  g = setBetStake(g, 'ordinary', 'big', 4 * ONE_M);
+  g = setBetStake(g, 'ordinary', 'small', 0); // $4M — total $94M
+  return g;
+})();
+const rCum2 = rebalanceBetGrid(gCum2, 'odds', '1234');
+check('cumulative round 2 ($94M <= $100M, Roll+Ordinary 10 numbers -> iBet-24): moved_to_ibet conserves $94M',
   rCum2.status === 'moved_to_ibet' && rCum2.total === 94_000_000
   && rCum2.grid.ibet.big === 94_000_000 && rCum2.grid.system.big === 0
-  && slipSummary({ number: '1234', legs: selectedLegsFromGrid(rCum2.grid) }).costPerDraw === 94_000_000);
+  && rCum2.grid.roll.big === 0 && rCum2.grid.ordinary.big === 0
+  && close(rCum2.currentP, pAnyPrize(10), 1e-12) && close(rCum2.candidateP, pAnyPrize(24), 1e-12)
+  && slipSummary({ number: '1234', legs: selectedLegsFromGrid(rCum2.grid) }).costPerDraw === 94_000_000,
+  JSON.stringify({ s: rCum2.status, t: rCum2.total }));
 
 const gCum3 = setBetStake(rCum2.grid, 'system', 'big', ONE_M); // $94M + $24M = $118M > $100M
 const rCum3 = rebalanceBetGrid(gCum3, 'odds', '1234');
@@ -1480,6 +1530,15 @@ for (const [ece, label] of [[-2, 'negative'], [1.5, 'above 1'], [NaN, 'NaN']]) {
   check(`calibration ece ${label} rejected`, !result.ok && result.errors.some(e => e.includes('ECE')), JSON.stringify(result.errors));
 }
 check('no-edge verdict copy avoids equivalence claim', verdictCopy('no-edge') === 'No tested model demonstrated an advantage over the uniform baseline.');
+for (const [patch, label] of [
+  [{ metric: { ...goodReport.battery[0].metric, metricName: 'accuracy' } }, 'unsupported metricName'],
+  [{ metric: { ...goodReport.battery[0].metric, model: -1 } }, 'negative log-loss'],
+  [{ metric: { ...goodReport.battery[0].metric, baseline: -0.5 } }, 'negative baseline log-loss'],
+  [{ liftPct: 'oops' }, 'non-finite liftPct'],
+]) {
+  const result = validateReport({ ...goodReport, battery: [{ ...goodReport.battery[0], ...patch }] });
+  check(`battery ${label} rejected`, !result.ok, JSON.stringify(result.errors));
+}
 
 console.log('\n== drawStats v2 — validation, analyzeDraws & numberContext ==');
 const mkDraw = (drawNo, date, isSweepDay, overrides = {}) => {
@@ -2307,6 +2366,15 @@ for (const [t, m, label] of [[3, 3.5, 'fractional m'], [2.5, 3, 'fractional t'],
     && built.reason === 'invalid' && built.lines.length === 0,
     JSON.stringify({ reason: built.reason, valid: built.valid }));
 }
+const sparsePool = [1, 2, 3, 4, 5, ,]; // eslint-disable-line no-sparse-arrays
+const sparseWheel = buildCoveringWheel(sparsePool, 3, 3);
+check('buildCoveringWheel rejects sparse pool (hole skipped by every())',
+  sparsePool.length === 6 && sparseWheel.valid === false && sparseWheel.verified === false
+  && sparseWheel.reason === 'invalid' && sparseWheel.lines.length === 0,
+  JSON.stringify({ reason: sparseWheel.reason, lines: sparseWheel.lineCount }));
+check('buildCoveringWheel verified output lines are all exactly 6 distinct numbers (12/5/6)',
+  wheelT5Build.lines.every(line => line.length === 6 && new Set(line).size === 6
+    && line.every(v => Number.isInteger(v) && v >= 1 && v <= 12)));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {
