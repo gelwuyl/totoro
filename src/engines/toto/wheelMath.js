@@ -39,7 +39,7 @@ export function buildCoveringWheel(pool, t, m, cap = 300) {
       seen.add(v);
     }
   }
-  if (!poolOk || !Number.isInteger(t) || !Number.isInteger(m)
+  if (!poolOk || !Number.isInteger(t) || !Number.isInteger(m) || n > 31
     || t > m || t > 6 || t < 1 || m < t || m > n) {
     return { valid: false, verified: false, reason: 'invalid', lines: [], lineCount: 0, uncoveredCount: 0, totalCases: 0, maxCover: 0, minLinesNeeded: null, cap: MAX_LINES };
   }

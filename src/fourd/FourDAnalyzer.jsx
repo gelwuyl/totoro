@@ -518,12 +518,10 @@ function PlannerTab({
     } else if (mode === 'smooth') {
       setNote(`All ${money(total)} moved to Big — 23 prize places, small wins land more often.`, grid);
     } else {
-      const alloc = selectedLegsFromGrid(grid)
-        .filter(l => !legNotOffered(l, n) && l.big + l.small > 0)
-        .reduce((a, l) => ({ big: a.big + l.big, small: a.small + l.small }), { big: 0, small: 0 });
-      setNote(alloc.small === 0
-        ? `Rounded 2:1 Big:Small — your stake is too small to fund both pools, so all ${money(alloc.big)} moved to Big.`
-        : `Split 2:1 Big:Small within each bet — rounded to ${money(alloc.big)} Big / ${money(alloc.small)} Small.`, grid);
+      const alloc = slipSummary({ number: n, legs: selectedLegsFromGrid(grid) });
+      setNote(alloc.smallSpend === 0
+        ? `Rounded 2:1 Big:Small — your stake is too small to fund both pools, so all ${money(alloc.bigSpend)} moved to Big.`
+        : `Split 2:1 Big:Small within each bet — rounded to ${money(alloc.bigSpend)} Big / ${money(alloc.smallSpend)} Small.`, grid);
     }
   };
 

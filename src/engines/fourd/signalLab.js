@@ -44,7 +44,15 @@ export function validateReport(report) {
     need(b.metric && Number.isFinite(b.metric.model) && b.metric.model >= 0
       && Number.isFinite(b.metric.baseline) && b.metric.baseline >= 0,
       `battery[${i}] ${label}: metric.model/baseline missing`);
-    if (b.liftPct !== undefined) need(Number.isFinite(b.liftPct), `battery[${i}] ${label}: liftPct invalid`);
+    if (b.liftPct !== undefined) {
+      const baseline = b.metric?.baseline;
+      const expectedLift = Number.isFinite(baseline) && baseline > 0 && Number.isFinite(b.metric?.model)
+        ? ((baseline - b.metric.model) / baseline) * 100
+        : null;
+      need(Number.isFinite(b.liftPct)
+        && (expectedLift === null || Math.abs(b.liftPct - expectedLift) <= 0.05),
+        `battery[${i}] ${label}: liftPct invalid`);
+    }
     need(b.calibration && Number.isFinite(b.calibration.ece) && b.calibration.ece >= 0 && b.calibration.ece <= 1,
       `battery[${i}] ${label}: calibration ECE missing`);
     need(Number.isFinite(b.fdrQ) && b.fdrQ >= 0 && b.fdrQ <= 1, `battery[${i}] ${label}: FDR q-value missing`);

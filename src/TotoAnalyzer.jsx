@@ -2429,9 +2429,18 @@ function TotoAnalyzerApp() {
                                         <text key={i} x={x(s)} y={Hc - padB + 11} fill="#94a3b8" fontSize="8" textAnchor={i === 0 ? 'start' : i === xTicks.length - 1 ? 'end' : 'middle'}>S${s}</text>
                                       ))}
                                       <text x={Wc - padR} y={Hc - padB + 24} fill="#cbd5e1" fontSize="10" fontWeight="600" textAnchor="end">stake S$</text>
-                                      {wheelMeta.curves.map(c => c.points.length > 1 && (
-                                        <polyline key={c.t} fill="none" stroke={colors[c.t] || '#94a3b8'} strokeWidth="1.5" strokeOpacity="0.9"
-                                          points={c.points.map(p => `${x(p.stake)},${y(p.exactHitProbability * 100)}`).join(' ')} />
+                                      {wheelMeta.curves.map(c => (
+                                        <g key={c.t}>
+                                          {c.points.length > 1 && (
+                                            <polyline fill="none" stroke={colors[c.t] || '#94a3b8'} strokeWidth="1.5" strokeOpacity="0.9"
+                                              points={c.points.map(p => `${x(p.stake)},${y(p.exactHitProbability * 100)}`).join(' ')} />
+                                          )}
+                                          {c.points.map(p => (
+                                            <circle key={p.m} cx={x(p.stake)} cy={y(p.exactHitProbability * 100)} r="2.5" fill={colors[c.t] || '#94a3b8'}>
+                                              <title>{`t=${c.t}, m=${p.m}: ${p.stake} lines; ${formatExactHitProbability(p.exactHitProbability)} exact-hit coverage`}</title>
+                                            </circle>
+                                          ))}
+                                        </g>
                                       ))}
                                       <circle cx={x(selectedPoint.stake)} cy={y(selectedPoint.exactHitProbability * 100)} r="3" fill="#fff" stroke={selectedColor} strokeWidth="2" />
                                     </svg>
@@ -2441,11 +2450,11 @@ function TotoAnalyzerApp() {
                             </div>
                             <div className="mt-1 flex-shrink-0 text-center">
                               <div className="flex flex-wrap justify-center gap-x-3 gap-y-0.5">
-                                {wheelMeta.curves && wheelMeta.curves.map(c => (
+                                {wheelMeta.curves && wheelMeta.curves.filter(c => c.points.length > 0).map(c => (
                                   <span key={c.t} className="text-[10px]" style={{ color: { 3: '#60a5fa', 4: '#34d399', 5: '#fbbf24', 6: '#f472b6' }[c.t] }}>t={c.t}</span>
                                 ))}
                               </div>
-                              <p className="text-[10px] text-slate-500 mt-0.5">Y auto-fit. Curves cap at 120 lines. White dot = actual verified selection.</p>
+                              <p className="text-[10px] text-slate-500 mt-0.5">Y auto-fit. Curves cap at 120 lines; over-cap points are omitted. White dot = actual verified selection.</p>
                             </div>
                           </div>
 

@@ -1072,6 +1072,20 @@ const rBothTiny = rebalanceBetGrid(gBothTiny, 'both', '8885');
 check("rebalance 'both' with $1 stake rounds to all Big ($1 Big / $0 Small) — UI must report the real allocation",
   rBothTiny.status === 'rebalanced' && rBothTiny.total === 1
   && rBothTiny.grid.ordinary.big === 1 && rBothTiny.grid.ordinary.small === 0);
+// R2 round-11: UI allocation copy must use per-draw spend, not unit stakes:
+// System Entry is ×24 perms, so unit stakes $2/$1 spend $48/$24.
+const gBothSys = (() => {
+  let g = toggleBetType(g0, 'system');
+  g = setBetStake(g, 'system', 'small', 3);
+  return g;
+})();
+const rBothSys = rebalanceBetGrid(gBothSys, 'both', '1234');
+const sBothSys = slipSummary({ number: '1234', legs: selectedLegsFromGrid(rBothSys.grid) });
+check("R2 round-11: 'both' on System Entry Small $3 conserves $72 spend and reports $48 Big / $24 Small",
+  rBothSys.status === 'rebalanced' && rBothSys.total === 72
+  && rBothSys.grid.system.big === 2 && rBothSys.grid.system.small === 1
+  && sBothSys.bigSpend === 48 && sBothSys.smallSpend === 24 && sBothSys.costPerDraw === 72,
+  JSON.stringify({ big: sBothSys.bigSpend, small: sBothSys.smallSpend, cost: sBothSys.costPerDraw }));
 check('rebalance never mutates the input grid',
   g6.ordinary.big === 1 && g6.ordinary.small === 2 && g6.system.big === 9 && g6.roll.big === 7);
 
@@ -1539,6 +1553,9 @@ for (const [patch, label] of [
   const result = validateReport({ ...goodReport, battery: [{ ...goodReport.battery[0], ...patch }] });
   check(`battery ${label} rejected`, !result.ok, JSON.stringify(result.errors));
 }
+const badLift = validateReport({ ...goodReport, battery: [{ ...goodReport.battery[0], liftPct: 99 }] });
+check('liftPct contradicting model/baseline log-loss rejected', !badLift.ok && badLift.errors.some(e => e.includes('liftPct')),
+  JSON.stringify(badLift.errors));
 
 console.log('\n== drawStats v2 — validation, analyzeDraws & numberContext ==');
 const mkDraw = (drawNo, date, isSweepDay, overrides = {}) => {
@@ -2375,6 +2392,11 @@ check('buildCoveringWheel rejects sparse pool (hole skipped by every())',
 check('buildCoveringWheel verified output lines are all exactly 6 distinct numbers (12/5/6)',
   wheelT5Build.lines.every(line => line.length === 6 && new Set(line).size === 6
     && line.every(v => Number.isInteger(v) && v >= 1 && v <= 12)));
+const overMaskWheel = buildCoveringWheel(wheelPool(32), 3, 3);
+check('buildCoveringWheel rejects pool larger than 31-bit mask limit (n=32) without hanging',
+  overMaskWheel.valid === false && overMaskWheel.verified === false
+  && overMaskWheel.reason === 'invalid' && overMaskWheel.lines.length === 0,
+  JSON.stringify({ reason: overMaskWheel.reason }));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {
