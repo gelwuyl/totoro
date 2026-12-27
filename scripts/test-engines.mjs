@@ -1552,6 +1552,23 @@ check('deriveLinkedFocusSummary links overview and all 7 selection kinds with co
   && linkDigitPos.matchingNumbersSet.has('0012') && !linkDigitPos.matchingNumbersSet.has('0102')
   && linkDigitPosZero.digitPos.hits === 0 && linkDigitPosZero.exact === null && linkDigitPosZero.matchingNumbersSet.size === 0);
 
+const fakeStructureAnalysis = {
+  drawsAnalyzed: 1,
+  observations: 10,
+  exactNumbers: [],
+  families: [],
+  rollAnchors: [],
+  structures: [
+    { id: '4-distinct', label: '4 distinct', hits: 2, share: 0.2, spaceShare: 0.504, permCount: 24, spaceCount: 5040 },
+    { id: '2-pairs', label: '2 pairs', hits: 7, share: 0.7, spaceShare: 0.27, permCount: 6, spaceCount: 270 },
+  ],
+};
+const fakeLinkOverview = deriveLinkedFocusSummary(null, fakeStructureAnalysis);
+const hostedTopStructure = hosted30.structures.reduce((b, s) => (s.hits > b.hits ? s : b), hosted30.structures[0]);
+check('deriveLinkedFocusSummary overview "Top structure" = most observed structure, not positional first',
+  fakeLinkOverview.structure.id === '2-pairs' && fakeLinkOverview.structure.hits === 7
+  && linkOverview.structure.id === hostedTopStructure.id && linkOverview.structure.hits === hostedTopStructure.hits);
+
 // ===========================================================================
 // TOTO engine (src/engines/toto/lookback.js) — ticket #9 / T1
 // ===========================================================================

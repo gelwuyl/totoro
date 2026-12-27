@@ -945,9 +945,13 @@ function PlannerTab({
                       ))}
                     </tbody>
                   </table>
-                  {leg.type === 'system' && (
+                  {leg.type !== 'ordinary' && (
                     <p className="text-[12px] text-slate-400 leading-relaxed mt-1">
-                      Shown per arrangement-placing-1st: any one arrangement taking a tier pays the amount above.
+                      {leg.type === 'system'
+                        ? 'Amounts shown per arrangement per tier (Ordinary table). Several of your arrangements can place in Starter or Consolation in the same draw; 1st, 2nd and 3rd can each be won by at most one arrangement.'
+                        : leg.type === 'ibet'
+                          ? 'Amounts shown per winning arrangement per tier (iBet group table). Several of your arrangements can place in Starter or Consolation in the same draw; 1st, 2nd and 3rd can each be won by at most one arrangement.'
+                          : 'Amounts shown per rolled number per tier (Ordinary table). Several of your 10 rolled numbers can place in Starter or Consolation in the same draw; 1st, 2nd and 3rd can each be won by at most one rolled number.'}
                     </p>
                   )}
                 </div>

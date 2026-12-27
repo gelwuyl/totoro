@@ -952,7 +952,12 @@ export function deriveLinkedFocusSummary(selection, analysis) {
   const topExact = analysis.exactNumbers[0] || null;
   const topFamily = analysis.families[0] || null;
   const topRoll = analysis.rollAnchors[0] || null;
-  const topStructure = analysis.structures[0] || null;
+  // "Top structure" is the most observed structure in the window (ties keep
+  // STRUCTURE_META order), not the positional first entry.
+  const topStructure = analysis.structures.reduce(
+    (best, s) => (best == null || s.hits > best.hits ? s : best),
+    null,
+  );
 
   const makeFocus = (overrides) => ({
     isFocused: true,

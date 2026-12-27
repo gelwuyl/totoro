@@ -1877,7 +1877,7 @@ export default function InsightsExplorer({
             {heroStructure
               ? (() => {
                   const deltaPp = (heroStructure.share - heroStructure.spaceShare) * 100;
-                  return `${pct(heroStructure.share, 1)} vs ${pct(heroStructure.spaceShare, 1)} exp (${deltaPp >= 0 ? '+' : ''}${deltaPp.toFixed(1)}%)`;
+                  return `${pct(heroStructure.share, 1)} vs ${pct(heroStructure.spaceShare, 1)} exp (${deltaPp >= 0 ? '+' : ''}${deltaPp.toFixed(1)}pp)`;
                 })()
               : 'No eligible draws'}
           </div>
@@ -2573,7 +2573,7 @@ export default function InsightsExplorer({
                               <span className="text-sm font-bold text-white">{pct(s.share, 1)}</span>
                               <span className="text-slate-300"> vs {pct(s.spaceShare, 1)} exp</span>
                               <span className={`ml-1.5 font-semibold ${deltaPp >= 0 ? 'text-emerald-300' : 'text-amber-300'}`}>
-                                ({deltaPp >= 0 ? '+' : ''}{deltaPp.toFixed(1)}%)
+                                ({deltaPp >= 0 ? '+' : ''}{deltaPp.toFixed(1)}pp)
                               </span>
                             </div>
                           </div>
@@ -2714,7 +2714,7 @@ export default function InsightsExplorer({
                           aria-pressed={isSelected}
                           aria-expanded={isSelected}
                           onClick={() => (isSelected ? resetFocus() : selectItem({ kind: 'digit', key: d.digit }, 'digits'))}
-                          title={`Digit ${d.digit}: ${d.occurrences} (${pct(d.share, 1)}, ${devPp >= 0 ? '+' : ''}${devPp.toFixed(1)}%)`}
+                          title={`Digit ${d.digit}: ${d.occurrences} (${pct(d.share, 1)}, ${devPp >= 0 ? '+' : ''}${devPp.toFixed(1)}pp)`}
                           className={`flex flex-col items-center rounded-lg border p-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                             isSelected
                               ? 'border-emerald-500 bg-emerald-500/15'
@@ -2726,7 +2726,7 @@ export default function InsightsExplorer({
                           }`}
                         >
                           <span className="text-xs font-mono font-semibold text-slate-200 tabular-nums">
-                            {devPp >= 0 ? '+' : ''}{devPp.toFixed(1)}%
+                            {devPp >= 0 ? '+' : ''}{devPp.toFixed(1)}pp
                           </span>
                           <div className={`w-full h-14 flex flex-col justify-center items-center my-1 transition-opacity ${isDimmed ? 'opacity-35' : 'opacity-100'}`}>
                             <div className="h-7 w-full flex items-end justify-center">
