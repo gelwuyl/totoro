@@ -58,41 +58,52 @@ export function permutationsOf(number) {
 
 // ---------- draw outcome (per draw, 23 distinct numbers) ----------
 
-// Which prize tier (if any) a single number won in a draw. `draw` uses the
-// app schema: { '1st', '2nd', '3rd', starter[10], consolation[10] } with
-// zero-padded strings. Returns 'first'|'second'|'third'|'starter'|
-// 'consolation'|null.
-export function prizeTier(number, draw) {
+// Every winning slot a single number occupies in a draw, in priority order.
+// `draw` uses the app schema: { '1st', '2nd', '3rd', starter[10],
+// consolation[10] } with zero-padded strings. Real official draws can list the
+// same number in several slots (e.g. draw 5558 has 4418 twice in starter), and
+// a ticket pays once per slot it matches — so this returns one entry per
+// occurrence (duplicates kept), [] when the number did not place. Priority
+// order remains first, second, third, starter, consolation.
+export function tiersWon(number, draw) {
   const n = String(number).padStart(4, '0');
-  if (n === String(draw['1st']).padStart(4, '0')) return 'first';
-  if (n === String(draw['2nd']).padStart(4, '0')) return 'second';
-  if (n === String(draw['3rd']).padStart(4, '0')) return 'third';
-  if ((draw.starter || []).some(s => String(s).padStart(4, '0') === n)) return 'starter';
-  if ((draw.consolation || []).some(c => String(c).padStart(4, '0') === n)) return 'consolation';
-  return null;
+  const norm = (v) => String(v).padStart(4, '0');
+  const tiers = [];
+  if (n === norm(draw['1st'])) tiers.push('first');
+  if (n === norm(draw['2nd'])) tiers.push('second');
+  if (n === norm(draw['3rd'])) tiers.push('third');
+  for (const s of draw.starter || []) if (norm(s) === n) tiers.push('starter');
+  for (const c of draw.consolation || []) if (norm(c) === n) tiers.push('consolation');
+  return tiers;
 }
 
-// All tiers a number's permutations won in a draw (for iBet/System payouts).
-// Returns an array of tiers, one per distinct permutation that placed; a
-// number cannot place twice in the same tier but its permutations can place
-// across tiers.
+// Highest-priority prize tier (if any) a single number won in a draw:
+// 'first'|'second'|'third'|'starter'|'consolation'|null.
+export function prizeTier(number, draw) {
+  const tiers = tiersWon(number, draw);
+  return tiers.length ? tiers[0] : null;
+}
+
+// All prize occurrences a number's permutations won in a draw (for iBet/System
+// payouts): one entry per winning slot placement, so a repeated starter number
+// counts twice.
 export function tiersForNumber(number, draw) {
-  return permutationsOf(number)
-    .map(p => prizeTier(p, draw))
-    .filter(t => t !== null);
+  return permutationsOf(number).flatMap(p => tiersWon(p, draw));
 }
 
-// Total winnings of one number in one draw.
+// Total winnings of one number in one draw (one payment per winning slot).
 // - ordinary: the number itself, at the Ordinary table
 // - system: every permutation, each at the Ordinary table
 // - ibet: published iBet table for the number's perm group
 export function payoutFor(number, draw, betType, stake, pool) {
   const s = Number(stake);
-  if (betType === 'ordinary') return tierPayout(prizeTier(number, draw), pool, s);
+  if (betType === 'ordinary') {
+    return tiersWon(number, draw).reduce((sum, t) => sum + tierPayout(t, pool, s), 0);
+  }
   if (betType === 'system') {
     if (ibetGroup(number) === null) return 0; // clause 2.5: System not offered on one-perm numbers
     return permutationsOf(number)
-      .reduce((sum, p) => sum + tierPayout(prizeTier(p, draw), pool, s), 0);
+      .reduce((sum, p) => sum + tiersWon(p, draw).reduce((acc, t) => acc + tierPayout(t, pool, s), 0), 0);
   }
   if (betType === 'ibet') {
     const group = ibetGroup(number);

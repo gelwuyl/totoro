@@ -430,6 +430,8 @@ function EmpiricalProofStrip({ chi, drawsCounted, edgeState, open, analysis, sou
                   </table>
                 </div>
                 )}
+                <p className="text-[11px] text-slate-400 leading-snug pt-1 border-t border-slate-800/60">
+                  {"Lift compares log-loss with the uniform baseline. FDR q tests top-1 hit counts per digit position against the 10% chance level (one-sided binomial, Benjamini–Hochberg across all 12 model×position tests; each model shows its smallest q), which is a different statistic — a model with negative lift can still show q near 1. Verdicts follow the lift: no-edge when lift ≤ 0, inconclusive when lift > 0 and q ≥ 0.05, suspicious when lift > 0 and q < 0.05."}</p>
               </>
             ) : (
               <div className="text-xs text-slate-300">{edgeSummary}</div>

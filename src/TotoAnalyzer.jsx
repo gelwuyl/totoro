@@ -2025,7 +2025,7 @@ function TotoAnalyzerApp() {
                   </div>
                 )}
 
-                <p className="text-xs text-slate-400 mb-2 leading-relaxed">Hypothetical fixed-ticket replay: if you had played this exact System {betNumbers.length} combination consistently over the last <strong>{roiSimulation.draws}</strong> recorded draws. Past draws are independent; this replay is not a prediction or guarantee of future results.</p>
+                <p className="text-xs text-slate-400 mb-2 leading-relaxed">Hypothetical fixed-ticket replay: if you had played {betNumbers.length === 6 ? 'this exact 6-number Ordinary combination' : `this exact System ${betNumbers.length} combination`} consistently over the last <strong>{roiSimulation.draws}</strong> recorded draws. Past draws are independent; this replay is not a prediction or guarantee of future results.</p>
 
                 <p className="text-xs text-slate-400 mb-6 leading-relaxed">Simulator assumes fixed payouts per winning line: Group 1 $1,000,000; Group 2 $100,000; Group 3 $3,000; Group 4 $300; Group 5 $50; Group 6 $25; Group 7 $10. Actual payouts vary by draw.</p>
 

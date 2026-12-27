@@ -26,7 +26,7 @@ Method (mandatory for every model)
   exact binomial tests of top-1 hits vs chance (p0 = 1/10).
 - Sweep-day draws excluded.
 
-Verdicts: 'no-edge' (not distinguishable from chance), 'inconclusive'
+Verdicts: 'no-edge' (did not beat chance: lift <= 0, including models worse than chance), 'inconclusive'
 (underpowered), 'suspicious' (beats chance after FDR — treat with heavy
 skepticism; a genuine edge in a fixed-odds lottery is essentially impossible).
 
@@ -124,6 +124,7 @@ class MLP:
         self.b1 = np.zeros(HIDDEN)
         self.w2 = self.rng.normal(0, 0.05, (HIDDEN, 40))  # 4 positions x 10
         self.b2 = np.zeros(40)
+        self._init = (self.w1.copy(), self.b1.copy(), self.w2.copy(), self.b2.copy())
 
     def _forward(self, x):
         h = np.tanh(x @ self.w1 + self.b1)
@@ -134,6 +135,9 @@ class MLP:
         return e / e.sum(axis=1, keepdims=True), h
 
     def fit(self, history):
+        # Refit from the deterministic seed on only this step's trailing window
+        # (weights from earlier walk-forward steps are discarded).
+        self.w1, self.b1, self.w2, self.b2 = (arr.copy() for arr in self._init)
         # a few quiet epochs over the trailing window: input = draw t-1
         # one-hot, target = draw t positional digits
         window = history[-(WINDOW + 1):]

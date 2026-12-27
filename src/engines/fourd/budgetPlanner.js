@@ -17,7 +17,7 @@ export const MODES = {
   max_hit: {
     id: 'max_hit',
     label: 'Max chance of any prize',
-    blurb: 'Maximises P(≥1 prize) for the budget: cover as many DISTINCT numbers as possible — iBet entries cover their permutations cheaply; never buy two same-pool entries on the same number (a Big entry can still be added to a Small one). Budget that cannot be spent without repeating coverage stays unspent.',
+    blurb: 'Maximises P(≥1 prize) for the budget: cover as many DISTINCT numbers as possible — iBet entries cover their permutations cheaply; never repeat Big coverage, and only add a Small ticket for numbers Big does not already cover. Budget that cannot be spent without repeating coverage stays unspent.',
   },
   min_variance: {
     id: 'min_variance',
@@ -35,7 +35,8 @@ export const MODES = {
 // invents numbers — it allocates the given pool (user picks, or UI passes its
 // generated set). `budget` is per draw, whole dollars.
 export function plan({ budget, candidates, mode = 'max_hit' }) {
-  const b = Math.max(0, Math.round(Number(budget)));
+  const rawBudget = Number(budget);
+  const b = Number.isFinite(rawBudget) ? Math.max(0, Math.round(rawBudget)) : 0;
   const scored = candidates
     .map(c => ({ ...c, stake: 1, cost: slipCost({ ...c, stake: 1, drawDays: 1 }) }))
     .filter(c => c.cost !== null) // drops iBet on one-perm numbers (clause 2.5)
@@ -47,18 +48,20 @@ export function plan({ budget, candidates, mode = 'max_hit' }) {
 
   const allocation = [];
   let left = b;
-  // Coverage is tracked per pool: Big and Small share the covered numbers but
-  // Big also pays the 20 starter/consolation slots, so a cross-pool pair adds
-  // real prize chance and must not be deduplicated away.
-  const seenByPool = { big: new Set(), small: new Set() };
+  // Big covers all 23 prize slots for its numbers; Small covers only the top 3.
+  // So a Small ticket on a number Big already covers adds no any-prize chance,
+  // while a Big ticket after Small still adds the 20 starter/consolation slots.
+  // Buy an entry only when some covered number lacks at least that coverage.
+  const seenBig = new Set();
+  const seenSmall = new Set();
   for (const c of scored) {
     if (left < c.cost) continue;
-    // Never buy same-pool coverage you already have: within a pool P(any prize)
-    // is linear in DISTINCT numbers, so a zero-fresh entry adds cost and nothing else.
-    const seen = seenByPool[c.pool === 'small' ? 'small' : 'big'];
     const covered = coveredNumbers(c);
-    if (covered.every(n => seen.has(n))) continue;
-    covered.forEach(n => seen.add(n));
+    const isSmall = c.pool === 'small';
+    const addsCoverage = covered.some(n => (isSmall ? !seenBig.has(n) && !seenSmall.has(n) : !seenBig.has(n)));
+    if (!addsCoverage) continue;
+    if (isSmall) covered.forEach(n => seenSmall.add(n));
+    else covered.forEach(n => seenBig.add(n));
     // Carry `position` through: downstream consumers (portfolioStats coverage,
     // the UI label, testBench replay) all key off it — dropping it would replay
     // a position-3 roll as a position-0 roll and score the wrong 10 numbers.

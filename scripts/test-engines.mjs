@@ -7,7 +7,7 @@ import {
 } from '../src/engines/fourd/constants.js';
 import {
   permCount, permutationsOf, ibetGroup, slipCost, rollNumbers, payoutFor,
-  prizeTier, expectedValue, variance, standardDeviation, pAnyPrize, pAnyPrizeMixed,
+  prizeTier, tiersWon, expectedValue, variance, standardDeviation, pAnyPrize, pAnyPrizeMixed,
   nextDrawProbabilities, portfolioStats,
 } from '../src/engines/fourd/betMath.js';
 import {
@@ -244,6 +244,22 @@ check('iBet Big 0715 $1 pays $83 (24-perm group, 1st)', payoutFor('0715', d5518,
 check('Ordinary Big 8903 $1 pays $250 (starter)', payoutFor('8903', d5518, 'ordinary', 1, 'big') === 250);
 check('iBet Small 8903 $1 pays $0 (Small has no starter tier)', payoutFor('8903', d5518, 'ibet', 1, 'small') === 0);
 check("iBet '0000' pays $0 (not offered)", payoutFor('0000', d5518, 'ibet', 1, 'big') === 0);
+// Round-16: a number listed in two winning slots (real archive draws 5558/5543)
+// pays once per slot — Ordinary, System and iBet all keep the multiplicity.
+const dDup = {
+  '1st': '1111', '2nd': '2222', '3rd': '3333',
+  starter: ['4418', '4418', '0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008'],
+  consolation: ['0009', '0010', '0011', '0012', '0013', '0014', '0015', '0016', '0017', '0018'],
+};
+check("tiersWon('4418', duplicate-starter draw) = [starter, starter]",
+  JSON.stringify(tiersWon('4418', dDup)) === JSON.stringify(['starter', 'starter']));
+check("prizeTier still returns the single highest-priority tier", prizeTier('4418', dDup) === 'starter');
+check('Ordinary Big 4418 pays 2 × $250 = $500 on twice-listed starter',
+  payoutFor('4418', dDup, 'ordinary', 1, 'big') === 500);
+check('Ordinary Small 4418 pays $0 for starter slots', payoutFor('4418', dDup, 'ordinary', 1, 'small') === 0);
+check('System 4418 pays both starter occurrences ($500)', payoutFor('4418', dDup, 'system', 1, 'big') === 500);
+check('iBet Big 4418 (12-perm group) pays 2 × $21 = $42', payoutFor('4418', dDup, 'ibet', 1, 'big') === 42);
+
 
 console.log('\n== testBench replay over the 6 seed draws ==');
 const rep = replay({
@@ -397,6 +413,27 @@ const pEvLeft = plan({ budget: 5, candidates: [{ number: '1234', betType: 'ordin
 check('max_ev spends leftover budget as extra stake on the top entry ($5 on one $1 Ordinary)',
   pEvLeft.unspent === 0 && pEvLeft.cost === 5 && pEvLeft.allocation[0].stake === 5,
   JSON.stringify({ unspent: pEvLeft.unspent, cost: pEvLeft.cost, stake: pEvLeft.allocation[0].stake }));
+// Round-16: budget validation and max_hit marginal-coverage objective.
+const pBadBudget = plan({ budget: 'abc', candidates: [{ number: '1234', betType: 'ordinary', pool: 'big' }], mode: 'max_hit' });
+check('non-numeric budget coerces to $0 with no allocation and finite unspent',
+  pBadBudget.budget === 0 && pBadBudget.allocation.length === 0 && pBadBudget.unspent === 0);
+const pInfBudget = plan({ budget: Infinity, candidates: [{ number: '1234', betType: 'ordinary', pool: 'big' }], mode: 'max_hit' });
+check('Infinity budget coerces to $0 with no allocation',
+  pInfBudget.budget === 0 && pInfBudget.allocation.length === 0 && pInfBudget.unspent === 0);
+const pBigFirst = plan({
+  budget: 2,
+  candidates: [
+    { number: '1234', betType: 'ordinary', pool: 'big' },
+    { number: '1234', betType: 'ordinary', pool: 'small' },
+  ],
+  mode: 'max_hit',
+});
+check('max_hit Big-first skips the zero-gain Small repeat: 1 allocation, $1 unspent, P = Big-only',
+  pBigFirst.allocation.length === 1 && pBigFirst.allocation[0].pool === 'big'
+  && pBigFirst.unspent === 1 && close(pBigFirst.pAnyPrize, pAnyPrize(1, 'big'), 1e-12),
+  JSON.stringify({ n: pBigFirst.allocation.length, pools: pBigFirst.allocation.map(a => a.pool), unspent: pBigFirst.unspent, p: pBigFirst.pAnyPrize }));
+check('max_hit Small-first then Big still allocates both and raises P(any prize)',
+  pCrossPool.pAnyPrize > pAnyPrize(1, 'small'), JSON.stringify({ p: pCrossPool.pAnyPrize }));
 // Regression (critic finding 2): min_variance ranks by SD PER DOLLAR — a $24
 // System entry (exact SD ≈ 118.83 → 4.95/$) must outscore a $1 Ordinary (SD 24.28/$).
 const pMinVar = plan({
