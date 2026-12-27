@@ -20,7 +20,10 @@ export function maxSubsetsCoveredByLine(n, t, m) {
 // the n pool numbers are drawn, at least one line contains >= t of them.
 // Preserves the generator's exact line/subset order, strict > tie-breaking,
 // cap and lower-bound fast-fail behaviour.
-// reason: 'invalid' | 'no-cover' | 'lower-bound' | 'incomplete' | 'ok'.
+// reason: 'invalid' | 'no-cover' | 'lower-bound' | 'too-large' | 'incomplete' | 'ok'.
+// 'too-large' means the candidate-line x case incidence table would exceed the
+// solver's workload budget, so nothing is searched instead of hanging the UI.
+export const MAX_INCIDENCE_PAIRS = 10000000;
 // `lines` are actual pool numbers mapped from the chosen masks (pool order
 // preserved); on 'incomplete' they are the partial selection, and callers must
 // only use them when `verified` is true.
@@ -51,6 +54,11 @@ export function buildCoveringWheel(pool, t, m, cap = 300) {
   const minLinesNeeded = Math.ceil(totalCases / maxCover);
   if (minLinesNeeded > MAX_LINES) {
     return { valid: true, verified: false, reason: 'lower-bound', lines: [], lineCount: 0, uncoveredCount: totalCases, totalCases, maxCover, minLinesNeeded, cap: MAX_LINES };
+  }
+  const candidateLines = countCombinations(n, 6);
+  const incidencePairs = candidateLines * totalCases;
+  if (!(incidencePairs <= MAX_INCIDENCE_PAIRS)) {
+    return { valid: true, verified: false, reason: 'too-large', lines: [], lineCount: 0, uncoveredCount: totalCases, totalCases, maxCover, minLinesNeeded, cap: MAX_LINES, candidateLines, incidencePairs };
   }
   const popcount = (x) => { let c = 0; while (x) { c += x & 1; x >>= 1; } return c; };
   const lineMasks = [];

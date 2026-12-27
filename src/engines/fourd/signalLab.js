@@ -30,9 +30,13 @@ export function validateReport(report) {
     need(Number.isSafeInteger(report.testSteps) && report.testSteps >= 0, 'testSteps invalid');
   }
   need(Array.isArray(report.battery) && report.battery.length > 0, 'battery missing/empty');
-  for (const [i, b] of (Array.isArray(report.battery) ? report.battery : []).entries()) {
+  const VERDICTS = ['no-edge', 'inconclusive', 'suspicious'];
+  const battery = Array.isArray(report.battery) ? report.battery : [];
+  let verdictsAllValid = battery.length > 0;
+  for (const [i, b] of battery.entries()) {
     if (!b || typeof b !== 'object' || Array.isArray(b)) {
       errors.push(`battery[${i}] is not an object`);
+      verdictsAllValid = false;
       continue;
     }
     const nameOk = typeof b.name === 'string' && b.name.trim().length > 0;
@@ -42,24 +46,44 @@ export function validateReport(report) {
     need(b.baseline === 'uniform', `battery[${i}] ${label}: uniform baseline is mandatory`);
     need(b.metric && b.metric.metricName === 'log-loss', `battery[${i}] ${label}: metric.metricName must be log-loss`);
     need(b.metric && Number.isFinite(b.metric.model) && b.metric.model >= 0
-      && Number.isFinite(b.metric.baseline) && b.metric.baseline >= 0,
-      `battery[${i}] ${label}: metric.model/baseline missing`);
+      && Number.isFinite(b.metric.baseline) && b.metric.baseline > 0,
+      `battery[${i}] ${label}: metric.model/baseline missing/invalid (baseline log-loss must be > 0)`);
+    const liftExpected = Number.isFinite(b.metric?.baseline) && b.metric.baseline > 0 && Number.isFinite(b.metric?.model)
+      ? ((b.metric.baseline - b.metric.model) / b.metric.baseline) * 100
+      : null;
     if (b.liftPct !== undefined) {
-      const baseline = b.metric?.baseline;
-      const expectedLift = Number.isFinite(baseline) && baseline > 0 && Number.isFinite(b.metric?.model)
-        ? ((baseline - b.metric.model) / baseline) * 100
-        : null;
+      // Publisher rounds log-loss to 5 decimals and liftPct to 3, so allow 0.001.
       need(Number.isFinite(b.liftPct)
-        && (expectedLift === null || Math.abs(b.liftPct - expectedLift) <= 0.05),
+        && (liftExpected === null || Math.abs(b.liftPct - liftExpected) <= 0.001),
         `battery[${i}] ${label}: liftPct invalid`);
     }
     need(b.calibration && Number.isFinite(b.calibration.ece) && b.calibration.ece >= 0 && b.calibration.ece <= 1,
       `battery[${i}] ${label}: calibration ECE missing`);
-    need(Number.isFinite(b.fdrQ) && b.fdrQ >= 0 && b.fdrQ <= 1, `battery[${i}] ${label}: FDR q-value missing`);
-    need(['no-edge', 'inconclusive', 'suspicious'].includes(b.verdict), `battery[${i}] ${label}: invalid verdict`);
+    const qOk = Number.isFinite(b.fdrQ) && b.fdrQ >= 0 && b.fdrQ <= 1;
+    need(qOk, `battery[${i}] ${label}: FDR q-value missing`);
+    const verdictOk = VERDICTS.includes(b.verdict);
+    need(verdictOk, `battery[${i}] ${label}: invalid verdict`);
+    if (!verdictOk) { verdictsAllValid = false; continue; }
+    if (Number.isFinite(b.liftPct) && qOk) {
+      // Publisher rule: no-edge when liftPct <= 0; suspicious when liftPct > 0
+      // and q < 0.05; otherwise inconclusive. fdrQ is rounded to 5 decimals, so
+      // exactly 0.05 may legitimately sit on either side of the threshold.
+      const allowed = b.liftPct > 0
+        ? (b.fdrQ < 0.05 ? ['suspicious'] : b.fdrQ > 0.05 ? ['inconclusive'] : ['suspicious', 'inconclusive'])
+        : ['no-edge'];
+      need(allowed.includes(b.verdict),
+        `battery[${i}] ${label}: verdict ${b.verdict} contradicts liftPct/fdrQ (expected ${allowed.join(' or ')})`);
+    }
   }
-  need(report.overall && ['no-edge', 'inconclusive', 'suspicious'].includes(report.overall.verdict),
-    'overall.verdict missing/invalid');
+  const overallVerdict = report.overall?.verdict;
+  need(report.overall && VERDICTS.includes(overallVerdict), 'overall.verdict missing/invalid');
+  if (verdictsAllValid && VERDICTS.includes(overallVerdict)) {
+    let expectedOverall = 'no-edge';
+    if (battery.some(b => b.verdict === 'suspicious')) expectedOverall = 'suspicious';
+    else if (battery.every(b => b.verdict === 'inconclusive')) expectedOverall = 'inconclusive';
+    need(overallVerdict === expectedOverall,
+      `overall.verdict ${overallVerdict} contradicts battery verdicts (expected ${expectedOverall})`);
+  }
   return { ok: errors.length === 0, errors };
 }
 

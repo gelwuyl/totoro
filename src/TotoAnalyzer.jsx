@@ -1356,6 +1356,32 @@ function TotoAnalyzerApp() {
 
     }
 
+    if (wheel.reason === 'too-large') {
+
+      setGeneratedWheel([]);
+
+      setWheelMeta({
+
+        mode: 'abbrev',
+
+        lines: 0,
+
+        cost: 0,
+
+        guarantee: null,
+
+        verified: false,
+
+        fullSystemLines: fullLines,
+
+        error: `Coverage search too large: ${wheel.candidateLines} candidate lines × ${wheel.totalCases} cases exceeds the solver's workload limit. No lines were generated. Choose a smaller pool or a more demanding guarantee.`,
+
+      });
+
+      return;
+
+    }
+
     if (!wheel.verified) {
 
       setGeneratedWheel([]);
@@ -1952,21 +1978,21 @@ function TotoAnalyzerApp() {
 
             <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl space-y-6">
 
-              <div className="flex flex-col md:flex-row justify-between md:items-start gap-4">
+              <div className="flex flex-col md:flex-row md:flex-wrap justify-between md:items-start gap-4">
 
-                <div>
+                <div className="min-w-0 md:flex-1">
 
                   <h2 className="text-xl font-bold text-white">Next Bet Planner & Simulator</h2>
 
                   <p className="text-sm text-slate-400 mt-1">
 
-                    Select between 6 to 15 numbers to simulate a bet. We will calculate historical ROI against all draws loaded in the database.
+                    Select between 6 to 12 numbers to simulate a bet. We will calculate historical ROI against all draws loaded in the database.
 
                   </p>
 
                 </div>
 
-                <div className="flex flex-col items-end shrink-0">
+                <div className="flex flex-col items-end shrink-0 min-w-0 max-w-full md:flex-1 xl:flex-none">
 
                   <div className={`px-4 py-2 rounded-xl border font-bold shadow-lg transition-colors ${betNumbers.length >= 6 ? 'bg-blue-500/20 text-blue-300 border-blue-500/50' : 'bg-slate-800/80 text-slate-400 border-slate-700'}`}>
 
@@ -2435,14 +2461,26 @@ function TotoAnalyzerApp() {
                                             <polyline fill="none" stroke={colors[c.t] || '#94a3b8'} strokeWidth="1.5" strokeOpacity="0.9"
                                               points={c.points.map(p => `${x(p.stake)},${y(p.exactHitProbability * 100)}`).join(' ')} />
                                           )}
-                                          {c.points.map(p => (
-                                            <circle key={p.m} cx={x(p.stake)} cy={y(p.exactHitProbability * 100)} r="2.5" fill={colors[c.t] || '#94a3b8'}>
-                                              <title>{`t=${c.t}, m=${p.m}: ${p.stake} lines; ${formatExactHitProbability(p.exactHitProbability)} exact-hit coverage`}</title>
-                                            </circle>
-                                          ))}
                                         </g>
                                       ))}
-                                      <circle cx={x(selectedPoint.stake)} cy={y(selectedPoint.exactHitProbability * 100)} r="3" fill="#fff" stroke={selectedColor} strokeWidth="2" />
+                                      {(() => {
+                                        // Coincident points (same stake and probability, e.g. one 28-line wheel for every t) share one marker so each guarantee stays reachable in its tooltip.
+                                        const markers = new Map();
+                                        for (const c of wheelMeta.curves) {
+                                          for (const p of c.points) {
+                                            const cx = x(p.stake), cy = y(p.exactHitProbability * 100);
+                                            const key = `${cx}|${cy}`;
+                                            if (!markers.has(key)) markers.set(key, { cx, cy, t: c.t, tips: [] });
+                                            markers.get(key).tips.push(`t=${c.t}, m=${p.m}: ${p.stake} lines; ${formatExactHitProbability(p.exactHitProbability)} exact-hit coverage`);
+                                          }
+                                        }
+                                        return [...markers.values()].map(m => (
+                                          <circle key={`${m.cx}|${m.cy}`} cx={m.cx} cy={m.cy} r="2.5" fill={colors[m.t] || '#94a3b8'}>
+                                            <title>{m.tips.join('\n')}</title>
+                                          </circle>
+                                        ));
+                                      })()}
+                                      <circle cx={x(selectedPoint.stake)} cy={y(selectedPoint.exactHitProbability * 100)} r="3" fill="#fff" stroke={selectedColor} strokeWidth="2" pointerEvents="none" />
                                     </svg>
                                   );
                                 })()}
@@ -2486,17 +2524,17 @@ function TotoAnalyzerApp() {
 
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 max-h-96 overflow-y-auto pr-2 scrollbar-thin scrollbar-thumb-slate-700">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 max-h-96 overflow-y-auto pr-2 scrollbar-thin scrollbar-thumb-slate-700">
 
                         {generatedWheel.map((line, idx) => (
 
-                          <div key={idx} className="bg-slate-950 border border-slate-800/80 p-2.5 rounded-lg flex justify-between items-center shadow-sm">
+                          <div key={idx} className="bg-slate-950 border border-slate-800/80 p-2.5 rounded-lg flex justify-between items-center gap-2 min-w-0 shadow-sm">
 
-                            <span className="text-slate-500 text-sm font-mono mr-2">#{idx+1}</span>
+                            <span className="text-slate-500 text-sm font-mono mr-2 shrink-0">#{idx+1}</span>
 
-                            <div className="flex gap-1.5">
+                            <div className="flex flex-wrap justify-end gap-1 min-w-0">
 
-                              {line.map(n => <span key={n} className="w-8 h-8 rounded-full bg-slate-800 flex items-center justify-center text-sm font-bold text-slate-300">{n}</span>)}
+                              {line.map(n => <span key={n} className="w-7 h-7 sm:w-8 sm:h-8 shrink-0 rounded-full bg-slate-800 flex items-center justify-center text-sm font-bold text-slate-300">{n}</span>)}
 
                             </div>
 
