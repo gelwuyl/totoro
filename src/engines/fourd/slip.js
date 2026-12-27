@@ -430,7 +430,12 @@ function withOthersZeroed(grid, keep) {
 // Budget check chip actions. Never touches DESELECTED rows (remembered stakes
 // survive untouched) or clause-2.5-not-offered rows. Prices active rows via
 // legCostPerDraw so System Entry (×perms) and 4D Roll (×10) conserve actual
-// per-draw spend when moving into iBet. Returns { grid, status, total }.
+// per-draw spend when moving into iBet. For mode 'odds', compares exact
+// any-prize chance (portfolioStats over legEntries) of the current slip vs an
+// all-in iBet Big at the same total: it never offers or moves when iBet would
+// lower that chance ('worse_ibet'). Returns { grid, status, total } plus the
+// comparison { currentP, candidateP, currentDistinct, candidateDistinct } on
+// 'odds' outcomes (except not_offered/empty/exceeds_cap).
 export function rebalanceBetGrid(grid, mode, number) {
   const activeTypes = LEG_TYPES.filter(t => grid?.[t]?.selected === true
     && !legNotOffered({ type: t }, number)
@@ -450,8 +455,26 @@ export function rebalanceBetGrid(grid, mode, number) {
     if (total > MAX_LEG_STAKE) {
       return { grid, status: 'exceeds_cap', total };
     }
+    // Quick "Best odds of a win" must never LOWER any-prize chance: compare
+    // the exact engine figure for the active rows against one all-in iBet Big
+    // leg at the same priced total. If iBet shrinks coverage (e.g. Roll's 10
+    // numbers or System's 24 perms + Roll extras on a 4-perm number), refuse
+    // and leave the grid untouched — never offer, never move.
+    const currentStats = portfolioStats(activeTypes.flatMap(
+      t => legEntries({ type: t, ...legStakes(grid[t]) }, number),
+    ));
+    const candidateStats = portfolioStats(legEntries({ type: 'ibet', big: total, small: 0 }, number));
+    const comparison = {
+      currentP: currentStats.pAnyPrize,
+      candidateP: candidateStats.pAnyPrize,
+      currentDistinct: currentStats.distinctNumbers,
+      candidateDistinct: candidateStats.distinctNumbers,
+    };
+    if (comparison.candidateP < comparison.currentP - 1e-12) {
+      return { grid, status: 'worse_ibet', total, ...comparison };
+    }
     if (grid?.ibet?.selected !== true) {
-      return { grid, status: 'offer_ibet', total };
+      return { grid, status: 'offer_ibet', total, ...comparison };
     }
     // Move ALL active per-draw spend into iBet Big; other SELECTED rows zero
     // out (they stay selected); deselected rows keep their remembered stakes.
@@ -459,6 +482,7 @@ export function rebalanceBetGrid(grid, mode, number) {
       grid: withOthersZeroed({ ...grid, ibet: { ...grid.ibet, big: total, small: 0 } }, 'ibet'),
       status: 'moved_to_ibet',
       total,
+      ...comparison,
     };
   }
 

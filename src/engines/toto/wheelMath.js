@@ -16,19 +16,33 @@ export function maxSubsetsCoveredByLine(n, t, m) {
   return maxCover;
 }
 
-// Greedy covering-wheel line count: minimum lines so that if m of the n pool
-// numbers are drawn, at least one line contains >= t of them. Returns line count
-// or null if it cannot cover within MAX_LINES. Mirrors the generator's algorithm.
-export function coveringLineCount(pool, t, m, cap = 300) {
+// Single shared covering-wheel solver: greedy minimum line set so that if m of
+// the n pool numbers are drawn, at least one line contains >= t of them.
+// Preserves the generator's exact line/subset order, strict > tie-breaking,
+// cap and lower-bound fast-fail behaviour.
+// reason: 'invalid' | 'no-cover' | 'lower-bound' | 'incomplete' | 'ok'.
+// `lines` are actual pool numbers mapped from the chosen masks (pool order
+// preserved); on 'incomplete' they are the partial selection, and callers must
+// only use them when `verified` is true.
+export function buildCoveringWheel(pool, t, m, cap = 300) {
   const n = pool.length;
-  if (t > m || t > 6 || t < 1 || m < t || m > n) return null;
   const MAX_LINES = cap;
+  if (t > m || t > 6 || t < 1 || m < t || m > n) {
+    return { valid: false, verified: false, reason: 'invalid', lines: [], lineCount: 0, uncoveredCount: 0, totalCases: 0, maxCover: 0, minLinesNeeded: null, cap: MAX_LINES };
+  }
+  const totalCases = countCombinations(n, m);
   const maxCover = maxSubsetsCoveredByLine(n, t, m);
-  if (maxCover <= 0 || Math.ceil(countCombinations(n, m) / maxCover) > MAX_LINES) return null;
+  if (maxCover <= 0) {
+    return { valid: true, verified: false, reason: 'no-cover', lines: [], lineCount: 0, uncoveredCount: totalCases, totalCases, maxCover, minLinesNeeded: Infinity, cap: MAX_LINES };
+  }
+  const minLinesNeeded = Math.ceil(totalCases / maxCover);
+  if (minLinesNeeded > MAX_LINES) {
+    return { valid: true, verified: false, reason: 'lower-bound', lines: [], lineCount: 0, uncoveredCount: totalCases, totalCases, maxCover, minLinesNeeded, cap: MAX_LINES };
+  }
   const popcount = (x) => { let c = 0; while (x) { c += x & 1; x >>= 1; } return c; };
-  const lines = [];
+  const lineMasks = [];
   const pick = (start, k, mask) => {
-    if (k === 0) { lines.push(mask); return; }
+    if (k === 0) { lineMasks.push(mask); return; }
     for (let i = start; i < n; i++) pick(i + 1, k - 1, mask | (1 << i));
   };
   pick(0, 6, 0);
@@ -41,11 +55,11 @@ export function coveringLineCount(pool, t, m, cap = 300) {
 
   // Compatibility constraint: preserve line/subset order and strict > tie-breaking.
   // Incidence and reverse incidence let each line/subset pair be counted once.
-  const lineSubsets = lines.map(() => []);
+  const lineSubsets = lineMasks.map(() => []);
   const subsetLines = subs.map(() => []);
-  for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+  for (let lineIndex = 0; lineIndex < lineMasks.length; lineIndex++) {
     for (let subsetIndex = 0; subsetIndex < subs.length; subsetIndex++) {
-      if (popcount(subs[subsetIndex] & lines[lineIndex]) >= t) {
+      if (popcount(subs[subsetIndex] & lineMasks[lineIndex]) >= t) {
         lineSubsets[lineIndex].push(subsetIndex);
         subsetLines[subsetIndex].push(lineIndex);
       }
@@ -53,24 +67,46 @@ export function coveringLineCount(pool, t, m, cap = 300) {
   }
   const uncovered = new Set(subs.map((_, index) => index));
   const remainingCounts = lineSubsets.map((covered) => covered.length);
-  const chosen = [];
-  while (uncovered.size > 0 && chosen.length < MAX_LINES) {
-    if (chosen.length + Math.ceil(uncovered.size / maxCover) > MAX_LINES) break;
+  const chosenIndexes = [];
+  while (uncovered.size > 0 && chosenIndexes.length < MAX_LINES) {
+    if (chosenIndexes.length + Math.ceil(uncovered.size / maxCover) > MAX_LINES) break;
     let bestIndex = -1, bestCov = -1;
-    for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+    for (let lineIndex = 0; lineIndex < lineMasks.length; lineIndex++) {
       const cov = remainingCounts[lineIndex];
       if (cov > bestCov) { bestCov = cov; bestIndex = lineIndex; }
     }
     if (bestIndex < 0 || bestCov === 0) break;
-    chosen.push(lines[bestIndex]);
+    chosenIndexes.push(bestIndex);
     for (const subsetIndex of lineSubsets[bestIndex]) {
       if (!uncovered.has(subsetIndex)) continue;
       uncovered.delete(subsetIndex);
       for (const lineIndex of subsetLines[subsetIndex]) remainingCounts[lineIndex]--;
     }
   }
-  if (uncovered.size > 0) return null;
-  return chosen.length;
+  const chosenMasks = chosenIndexes.map((lineIndex) => lineMasks[lineIndex]);
+  const verified = subs.every((s) => chosenMasks.some((l) => popcount(s & l) >= t));
+  const lines = chosenMasks.map((mask) => pool.filter((_, i) => (mask >> i) & 1));
+  const result = {
+    valid: true,
+    verified,
+    reason: verified ? 'ok' : 'incomplete',
+    lines,
+    lineCount: lines.length,
+    uncoveredCount: uncovered.size,
+    totalCases,
+    maxCover,
+    minLinesNeeded,
+    cap: MAX_LINES,
+  };
+  return result;
+}
+
+// Greedy covering-wheel line count: minimum lines so that if m of the n pool
+// numbers are drawn, at least one line contains >= t of them. Returns line count
+// or null if it cannot cover within MAX_LINES. Delegates to buildCoveringWheel.
+export function coveringLineCount(pool, t, m, cap = 300) {
+  const wheel = buildCoveringWheel(pool, t, m, cap);
+  return wheel.verified ? wheel.lineCount : null;
 }
 
 // Coverage curves for the chart: for each t in 3..6, sweep m from t..min(6, n)

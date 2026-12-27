@@ -34,6 +34,7 @@ import {
 } from '../src/engines/toto/lookback.js';
 import {
   countCombinations, maxSubsetsCoveredByLine, coveringLineCount, wheelCoverageCurves,
+  buildCoveringWheel,
 } from '../src/engines/toto/wheelMath.js';
 
 // Preview-only K=6 module is gitignored. Resolve it dynamically so a clean
@@ -187,6 +188,15 @@ check('P Small @1 = 3/10000', close(pAnyPrize(1, 'small'), 0.0003, 1e-9),
   `got ${pAnyPrize(1, 'small')}`);
 check('nextDraw P(top3) = 3/10000', nextDrawProbabilities().top3 === 0.0003);
 check('nextDraw P(any Big) = 23/10000', close(nextDrawProbabilities().anyBig, 0.0023, 1e-12));
+check('pAnyPrize(9998) = 1 finite (only 2 uncovered numbers cannot absorb 23 winners)',
+  pAnyPrize(9998) === 1 && Number.isFinite(pAnyPrize(9998)),
+  `got ${pAnyPrize(9998)}`);
+check('pAnyPrize(10000) = 1 finite (full coverage, impossible miss guard)',
+  pAnyPrize(10000) === 1 && Number.isFinite(pAnyPrize(10000)),
+  `got ${pAnyPrize(10000)}`);
+check('pAnyPrizeMixed(9990, 9991) = 1 finite (impossible miss guard, not NaN)',
+  pAnyPrizeMixed(9990, 9991) === 1 && Number.isFinite(pAnyPrizeMixed(9990, 9991)),
+  `got ${pAnyPrizeMixed(9990, 9991)}`);
 
 console.log('\n== Permutation counts (24/12/12/6/4/1) ==');
 check('1234 -> 24 perms', permCount('1234') === 24);
@@ -1068,6 +1078,35 @@ check("rebalance 'odds' on 8885 with iBet unselected: 'offer_ibet' with total �
   r7.status === 'offer_ibet' && r7.total === 3 && r7.grid === g7
   && r7.grid.ordinary.big === 2 && r7.grid.ordinary.small === 1,
   JSON.stringify({ s: r7.status, t: r7.total }));
+check("offer_ibet comparison on 8885 ordinary $3: 1 number -> iBet-4 4 perms (pAnyPrize(1) -> pAnyPrize(4))",
+  r7.currentDistinct === 1 && r7.candidateDistinct === 4
+  && close(r7.currentP, pAnyPrize(1), 1e-12) && close(r7.candidateP, pAnyPrize(4), 1e-12)
+  && r7.candidateP > r7.currentP,
+  JSON.stringify({ cp: r7.currentP, np: r7.candidateP, cd: r7.currentDistinct, nd: r7.candidateDistinct }));
+
+// -- R2 regression: Quick "Best odds of a win" must NEVER lower any-prize
+//    chance. 1112 Roll Big $1 = $10/draw covers 10 numbers (pAnyPrize(10) ≈
+//    2.28%); an all-in iBet Big $10 covers only its 4 perms (≈ 0.92%).
+const gRoll1112 = (() => {
+  let g = toggleBetType(g0, 'roll');
+  g = setBetStake(g, 'roll', 'big', 1);
+  return g;
+})();
+const rRoll1112 = rebalanceBetGrid(gRoll1112, 'odds', '1112');
+check("R2: rebalance 'odds' on 1112 Roll Big $1 ($10, 10 numbers): 'worse_ibet', grid unchanged",
+  rRoll1112.status === 'worse_ibet' && rRoll1112.total === 10 && rRoll1112.grid === gRoll1112
+  && rRoll1112.grid.roll.big === 1
+  && rRoll1112.currentDistinct === 10 && rRoll1112.candidateDistinct === 4
+  && close(rRoll1112.currentP, pAnyPrize(10), 1e-12)
+  && close(rRoll1112.candidateP, pAnyPrize(4), 1e-12)
+  && rRoll1112.currentP > rRoll1112.candidateP,
+  JSON.stringify({ s: rRoll1112.status, t: rRoll1112.total, cp: rRoll1112.currentP, np: rRoll1112.candidateP }));
+const gRoll1112IbetSel = toggleBetType(gRoll1112, 'ibet');
+const rRoll1112IbetSel = rebalanceBetGrid(gRoll1112IbetSel, 'odds', '1112');
+check("R2: rebalance 'odds' on 1112 with iBet selected: still 'worse_ibet', never moves spend",
+  rRoll1112IbetSel.status === 'worse_ibet' && rRoll1112IbetSel.total === 10
+  && rRoll1112IbetSel.grid === gRoll1112IbetSel
+  && rRoll1112IbetSel.grid.roll.big === 1 && rRoll1112IbetSel.grid.ibet.big === 0);
 
 const g8 = (() => {
   let g = toggleBetType(g0, 'ordinary');
@@ -1081,21 +1120,27 @@ const g8 = (() => {
   g = toggleBetType(g, 'ibet'); // selected but EMPTY — receives the money
   return g;
 })();
-const g8BeforeCost = slipSummary({ number: '8885', legs: selectedLegsFromGrid(g8) }).costPerDraw;
-const r8 = rebalanceBetGrid(g8, 'odds', '8885');
-check("rebalance 'odds' on 8885 with iBet selected: priced total $43 ($3 + $40 Roll) moves into ibet.big",
+const g8BeforeCost = slipSummary({ number: '1234', legs: selectedLegsFromGrid(g8) }).costPerDraw;
+const r8 = rebalanceBetGrid(g8, 'odds', '1234');
+check("rebalance 'odds' on 1234 with iBet selected: priced total $43 ($3 + $40 Roll) moves into ibet.big",
   g8BeforeCost === 43 && r8.status === 'moved_to_ibet' && r8.total === 43
   && r8.grid.ibet.selected === true && r8.grid.ibet.big === 43 && r8.grid.ibet.small === 0);
+check('moved_to_ibet comparison on 1234: current union 10 numbers -> iBet-24 24 perms (keeps/improves chance)',
+  r8.currentDistinct === 10 && r8.candidateDistinct === 24
+  && close(r8.currentP, pAnyPrize(10), 1e-12) && close(r8.candidateP, pAnyPrize(24), 1e-12)
+  && r8.candidateP > r8.currentP,
+  JSON.stringify({ cp: r8.currentP, np: r8.candidateP, cd: r8.currentDistinct, nd: r8.candidateDistinct }));
 check('moved_to_ibet: other SELECTED rows zero out but stay selected; deselected system keeps remembered $9',
   r8.grid.ordinary.selected === true && r8.grid.ordinary.big === 0 && r8.grid.ordinary.small === 0
   && r8.grid.roll.selected === true && r8.grid.roll.big === 0 && r8.grid.roll.small === 0
   && r8.grid.system.selected === false && r8.grid.system.big === 9);
 check('moved_to_ibet conserves priced spend: before === after ($43/draw)',
-  slipSummary({ number: '8885', legs: selectedLegsFromGrid(r8.grid) }).costPerDraw === g8BeforeCost);
+  slipSummary({ number: '1234', legs: selectedLegsFromGrid(r8.grid) }).costPerDraw === g8BeforeCost);
 check('rebalance leaves the input grid unmutated',
   g8.ordinary.big === 2 && g8.ordinary.small === 1 && g8.ibet.big === 0 && g8.system.big === 9);
 
-// -- System Entry + 4D Roll spend conservation across offer_ibet -> applyAddIbet
+// -- System Entry + 4D Roll on 1234: System already covers 24 perms and Roll
+//    adds 9 more numbers (union 33), so all-in iBet-24 would LOWER the chance.
 const gSysRoll = (() => {
   let g = toggleBetType(g0, 'system');
   g = setBetStake(g, 'system', 'big', 1); // 24 perms on 1234 = $24/draw
@@ -1105,15 +1150,37 @@ const gSysRoll = (() => {
 })();
 const gSysRollBefore = slipSummary({ number: '1234', legs: selectedLegsFromGrid(gSysRoll), days: 3 });
 const rSysRoll = rebalanceBetGrid(gSysRoll, 'odds', '1234');
-const gSysRollAfter = applyAddIbet(gSysRoll, '1234', rSysRoll.total);
-const gSysRollAfterSummary = slipSummary({ number: '1234', legs: selectedLegsFromGrid(gSysRollAfter), days: 3 });
-check('offer_ibet + applyAddIbet on System Entry ($24) + 4D Roll ($50): total $74/draw, 3-day $222 conserved',
-  gSysRollBefore.costPerDraw === 74 && rSysRoll.status === 'offer_ibet' && rSysRoll.total === 74
-  && gSysRollAfterSummary.costPerDraw === gSysRollBefore.costPerDraw
-  && gSysRollAfterSummary.cost === gSysRollBefore.cost
-  && gSysRollAfter.ibet.selected === true && gSysRollAfter.ibet.big === 74
-  && gSysRollAfter.system.big === 0 && gSysRollAfter.roll.big === 0,
-  JSON.stringify({ before: gSysRollBefore.cost, after: gSysRollAfterSummary.cost, total: rSysRoll.total }));
+check('System Entry ($24) + 4D Roll ($50) on 1234: worse_ibet keeps $74/draw grid untouched (33 vs 24 numbers)',
+  gSysRollBefore.costPerDraw === 74 && rSysRoll.status === 'worse_ibet' && rSysRoll.total === 74
+  && rSysRoll.grid === gSysRoll
+  && rSysRoll.currentDistinct === 33 && rSysRoll.candidateDistinct === 24
+  && close(rSysRoll.currentP, pAnyPrize(33), 1e-12)
+  && close(rSysRoll.candidateP, pAnyPrize(24), 1e-12)
+  && rSysRoll.currentP > rSysRoll.candidateP,
+  JSON.stringify({ before: gSysRollBefore.costPerDraw, s: rSysRoll.status, t: rSysRoll.total, d: rSysRoll.currentDistinct }));
+
+// -- Compatible System-only slip on 1234: current = iBet-24 coverage (same 24
+//    perms), so offer_ibet -> applyAddIbet conserves spend.
+const gSysOnly = (() => {
+  let g = toggleBetType(g0, 'system');
+  g = setBetStake(g, 'system', 'big', 1); // 24 perms on 1234 = $24/draw
+  return g;
+})();
+const gSysOnlyBefore = slipSummary({ number: '1234', legs: selectedLegsFromGrid(gSysOnly), days: 3 });
+const rSysOnly = rebalanceBetGrid(gSysOnly, 'odds', '1234');
+const gSysOnlyAfter = applyAddIbet(gSysOnly, '1234', rSysOnly.total);
+const gSysOnlyAfterSummary = slipSummary({ number: '1234', legs: selectedLegsFromGrid(gSysOnlyAfter), days: 3 });
+check('offer_ibet on System-only 1234 ($24, 24 perms): equals iBet-24 coverage (24 numbers, pAnyPrize(24))',
+  gSysOnlyBefore.costPerDraw === 24 && rSysOnly.status === 'offer_ibet' && rSysOnly.total === 24
+  && rSysOnly.grid === gSysOnly
+  && rSysOnly.currentDistinct === 24 && rSysOnly.candidateDistinct === 24
+  && close(rSysOnly.currentP, pAnyPrize(24), 1e-12) && close(rSysOnly.candidateP, pAnyPrize(24), 1e-12));
+check('offer_ibet -> applyAddIbet on System-only 1234 conserves $24/draw, $72 over 3 days',
+  gSysOnlyAfter.ibet.selected === true && gSysOnlyAfter.ibet.big === 24
+  && gSysOnlyAfter.system.selected === true && gSysOnlyAfter.system.big === 0
+  && gSysOnlyAfterSummary.costPerDraw === gSysOnlyBefore.costPerDraw
+  && gSysOnlyAfterSummary.cost === gSysOnlyBefore.cost,
+  JSON.stringify({ before: gSysOnlyBefore.cost, after: gSysOnlyAfterSummary.cost }));
 
 // -- Finite bounded stake normalization (prevents $Infinity / $NaN displays)
 check('normalizeStake rejects non-finite and bounds large finite values',
@@ -1134,20 +1201,19 @@ check('slipSummary ignores rejected Infinity Big stake when computing pAnyPrize 
   JSON.stringify({ cost: ssInfBig.costPerDraw, p: ssInfBig.pAnyPrize, small: pAnyPrize(1, 'small') }));
 
 // -- Cumulative multi-round rebalance at the $100M MAX_LEG_STAKE boundary
-//    Round 1: System ($48M) + Roll ($20M) + Ordinary ($2M) = $70M -> offer_ibet -> applyAddIbet ($70M)
+//    (compatible slip: System + Ordinary on 1234 both cover the same 24 perms
+//    as iBet-24, so iBet never lowers any-prize chance)
+//    Round 1: System ($48M) + Ordinary ($22M) = $70M -> offer_ibet -> applyAddIbet ($70M)
 //    Round 2: add System ($24M) -> $94M <= $100M -> moved_to_ibet conserves $94M
 //    Round 3: add System ($24M) -> $118M > $100M -> exceeds_cap, grid untouched ($118M conserved)
 const ONE_M = 1_000_000;
 const gCum1 = (() => {
   let g = toggleBetType(g0, 'ordinary');
-  g = setBetStake(g, 'ordinary', 'big', ONE_M);
-  g = setBetStake(g, 'ordinary', 'small', ONE_M); // $2M
+  g = setBetStake(g, 'ordinary', 'big', 11 * ONE_M);
+  g = setBetStake(g, 'ordinary', 'small', 11 * ONE_M); // $22M
   g = toggleBetType(g, 'system');
   g = setBetStake(g, 'system', 'big', ONE_M);
   g = setBetStake(g, 'system', 'small', ONE_M); // $48M on 1234
-  g = toggleBetType(g, 'roll');
-  g = setBetStake(g, 'roll', 'big', ONE_M);
-  g = setBetStake(g, 'roll', 'small', ONE_M); // $20M
   return g;
 })();
 const rCum1 = rebalanceBetGrid(gCum1, 'odds', '1234');
@@ -1207,7 +1273,7 @@ check('offerForSlip hides pending offer immediately when number or gridKey chang
 // offer_ibet path also refuses > MAX_LEG_STAKE without offering or mutating
 const gCumOfferOver = {
   ...gCum1,
-  ordinary: { selected: true, big: 40_000_000, small: 0 }, // $40M + $48M + $20M = $108M
+  ordinary: { selected: true, big: 60_000_000, small: 0 }, // $60M + $48M System = $108M
 };
 const rCumOfferOver = rebalanceBetGrid(gCumOfferOver, 'odds', '1234');
 check('odds with iBet unselected and total $108M > $100M returns exceeds_cap (never offer_ibet)',
@@ -1295,6 +1361,21 @@ check('non-walk-forward battery rejected', !validateReport(badReport).ok
   && validateReport(badReport).errors.some(e => e.includes('walk-forward')));
 const noBaseline = { ...goodReport, battery: [{ ...goodReport.battery[0], baseline: 'magic' }] };
 check('non-uniform baseline rejected', !validateReport(noBaseline).ok);
+for (const [name, label] of [
+  [{ label: 'frequency' }, 'object'],
+  [['frequency'], 'array'],
+  [42, 'number'],
+  [null, 'null'],
+  ['', 'empty string'],
+  ['   ', 'whitespace-only string'],
+  [undefined, 'missing'],
+]) {
+  const result = validateReport({ ...goodReport, battery: [{ ...goodReport.battery[0], name }] });
+  check(`battery entry with ${label} name rejected with error mentioning name`,
+    !result.ok && result.errors.some(e => e.toLowerCase().includes('name')),
+    JSON.stringify(result.errors));
+}
+check('valid goodReport still passes (string name accepted)', validateReport(goodReport).ok);
 
 console.log('\n== drawStats v2 — validation, analyzeDraws & numberContext ==');
 const mkDraw = (drawNo, date, isSweepDay, overrides = {}) => {
@@ -2031,6 +2112,59 @@ check('wheelCoverageCurves exact-hit probabilities match hypergeometric; known m
 check('wheelCoverageCurves every point stake comes from coveringLineCount (shared helper)',
   wheelCurves.every(curve => curve.points.every(point =>
     point.stake === coveringLineCount(wheel12, curve.t, point.m, 120))));
+
+// -- buildCoveringWheel: the single shared solver behind coveringLineCount
+const wheelT5Build = buildCoveringWheel(wheel12, 5, 6, 300);
+check('buildCoveringWheel(pool 12, 5, 6, 300): valid/verified ok, 46 lines, 924 cases all covered',
+  wheelT5Build.valid === true && wheelT5Build.verified === true && wheelT5Build.reason === 'ok'
+  && wheelT5Build.lineCount === 46 && wheelT5Build.lines.length === 46
+  && wheelT5Build.cap === 300 && wheelT5Build.totalCases === 924
+  && wheelT5Build.uncoveredCount === 0,
+  JSON.stringify({ ...wheelT5Build, lines: undefined }));
+check('buildCoveringWheel(pool 12, 5, 6) every line: 6 distinct numbers all in pool 1..12',
+  wheelT5Build.lines.every(line =>
+    line.length === 6 && new Set(line).size === 6
+    && line.every(x => Number.isInteger(x) && x >= 1 && x <= 12)));
+// Independent coverage check: enumerate all 924 6-subsets of 1..12 and
+// require >=5 overlap with at least one returned line.
+const wheelSubsets6 = [];
+(function pickSubset(start, k, acc) {
+  if (k === 0) { wheelSubsets6.push(acc.slice()); return; }
+  for (let i = start; i <= 12 - k + 1; i++) {
+    acc.push(i);
+    pickSubset(i + 1, k - 1, acc);
+    acc.pop();
+  }
+})(1, 6, []);
+const wheelCoveredOk = wheelSubsets6.length === 924 && wheelSubsets6.every(subset =>
+  wheelT5Build.lines.some(line => {
+    const lineSet = new Set(line);
+    return subset.filter(x => lineSet.has(x)).length >= 5;
+  }));
+check('buildCoveringWheel(pool 12, 5, 6) independently covers all 924 6-subsets with >=5 overlap',
+  wheelCoveredOk, `subsets ${wheelSubsets6.length}`);
+
+const wheelT6Build = buildCoveringWheel(wheel12, 6, 6, 300);
+check('buildCoveringWheel(pool 12, 6, 6, 300): valid lower-bound refusal (verified false, 924 lines needed)',
+  wheelT6Build.valid === true && wheelT6Build.verified === false
+  && wheelT6Build.reason === 'lower-bound' && wheelT6Build.lines.length === 0
+  && wheelT6Build.lineCount === 0 && wheelT6Build.maxCover === 1
+  && wheelT6Build.totalCases === 924 && wheelT6Build.minLinesNeeded === 924
+  && wheelT6Build.uncoveredCount === 924 && wheelT6Build.cap === 300,
+  JSON.stringify(wheelT6Build));
+
+check('wheelCoverageCurves(pool12) every point stake === buildCoveringWheel(pool, t, m, 120).lineCount',
+  wheelCurves.every(curve => curve.points.every(point =>
+    point.stake === buildCoveringWheel(wheel12, curve.t, point.m, 120).lineCount)));
+
+check('buildCoveringWheel feasible counts match coveringLineCount (4 / 12 / 8)',
+  [[7, 3, 3, 4], [9, 4, 4, 12], [12, 3, 4, 8]].every(([n, t, m, expected]) => {
+    const pool = wheelPool(n);
+    const built = buildCoveringWheel(pool, t, m);
+    return built.valid === true && built.verified === true && built.reason === 'ok'
+      && built.lineCount === expected && built.lines.length === expected
+      && coveringLineCount(pool, t, m) === expected;
+  }));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {

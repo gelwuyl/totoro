@@ -8,7 +8,7 @@ import { validateReport, verdictCopy } from '../engines/fourd/signalLab.js';
 // fetch, graceful fallback) — deliberately NO imports from TotoAnalyzer.jsx.
 
 function useLatestDraws() {
-  const [state, setState] = useState({ toto: null, fourd: null, report: null, loading: true, reportLoading: true });
+  const [state, setState] = useState({ toto: null, fourd: null, report: null, totoLoading: true, fourdLoading: true, reportLoading: true });
   useEffect(() => {
     let cancelled = false;
     const get = (url) =>
@@ -21,15 +21,19 @@ function useLatestDraws() {
       return valid.length ? valid.sort((a, b) => b.drawNo - a.drawNo) : null;
     };
     const common = d => d && typeof d === 'object' && Number.isFinite(d.drawNo) && typeof d.date === 'string';
+    const validTotoDraw = d => common(d) && Array.isArray(d.numbers) && d.numbers.length === 6
+      && d.numbers.every(Number.isFinite) && Number.isFinite(d.additional);
+    const validFourdDraw = d => common(d) && ['1st', '2nd', '3rd'].every(k => typeof d[k] === 'string' && /^\d{4}$/.test(d[k]));
 
-    // Archive draws and the signal report settle independently: a slow or hung
-    // report must never keep the draw cards on their loading skeleton.
-    Promise.all([get('toto_official.json'), get('4d_official.json')]).then(([t, f]) => {
+    // Each archive and the signal report settle independently: a slow or hung
+    // source must never keep the other cards on their loading skeleton.
+    get('toto_official.json').then((t) => {
       if (cancelled) return;
-      const toto = newest(t, d => common(d) && Array.isArray(d.numbers) && d.numbers.length === 6
-        && d.numbers.every(Number.isFinite) && Number.isFinite(d.additional));
-      const fourd = newest(f, d => common(d) && ['1st', '2nd', '3rd'].every(k => typeof d[k] === 'string' && /^\d{4}$/.test(d[k])));
-      setState(prev => ({ ...prev, toto, fourd, loading: false }));
+      setState(prev => ({ ...prev, toto: newest(t, validTotoDraw), totoLoading: false }));
+    });
+    get('4d_official.json').then((f) => {
+      if (cancelled) return;
+      setState(prev => ({ ...prev, fourd: newest(f, validFourdDraw), fourdLoading: false }));
     });
     get('4d_signal_report.json').then((report) => {
       if (cancelled) return;
@@ -128,11 +132,11 @@ function GameCard({ game }) {
 }
 
 export default function HomePage({ onNavigate }) {
-  const { toto, fourd, report, loading, reportLoading } = useLatestDraws();
+  const { toto, fourd, report, totoLoading, fourdLoading, reportLoading } = useLatestDraws();
 
   const totoLatest = toto ? toto[0] : null;
   const fourdLatest = fourd ? fourd[0] : null;
-  const offline = !loading && !totoLatest && !fourdLatest;
+  const offline = !totoLoading && !fourdLoading && !totoLatest && !fourdLatest;
 
   return (
     <div className="space-y-3 sm:space-y-6 animate-in fade-in duration-300">
@@ -154,16 +158,14 @@ export default function HomePage({ onNavigate }) {
         </p>
       </div>
 
-      {loading ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <SkeletonCard /><SkeletonCard />
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <GameCard game={{ id: 'toto', latest: totoLatest, count: toto ? toto.length : 0, onOpen: () => onNavigate('toto') }} />
-          <GameCard game={{ id: '4d', latest: fourdLatest, count: fourd ? fourd.length : 0, onOpen: () => onNavigate('4d') }} />
-        </div>
-      )}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {totoLoading
+          ? <SkeletonCard />
+          : <GameCard game={{ id: 'toto', latest: totoLatest, count: toto ? toto.length : 0, onOpen: () => onNavigate('toto') }} />}
+        {fourdLoading
+          ? <SkeletonCard />
+          : <GameCard game={{ id: '4d', latest: fourdLatest, count: fourd ? fourd.length : 0, onOpen: () => onNavigate('4d') }} />}
+      </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
         <div className="bg-slate-900/90 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-4 shadow-lg">
@@ -183,8 +185,8 @@ export default function HomePage({ onNavigate }) {
         <div className="bg-slate-900/90 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-4 shadow-lg">
           <h2 className="text-xs text-slate-400 uppercase tracking-wider font-semibold">Real records</h2>
           <p className="text-xs text-slate-500 mt-2">Hosted archive</p>
-          <p className="text-sm text-slate-200 mt-1">{loading ? 'TOTO: loading…' : totoLatest ? `TOTO #${totoLatest.drawNo} · ${toto.length} draws` : 'TOTO archive unavailable'}</p>
-          <p className="text-sm text-slate-200 mt-1">{loading ? '4D: loading…' : fourdLatest ? `4D #${fourdLatest.drawNo} · ${fourd.length} draws` : '4D archive unavailable'}</p>
+          <p className="text-sm text-slate-200 mt-1">{totoLoading ? 'TOTO: loading…' : totoLatest ? `TOTO #${totoLatest.drawNo} · ${toto.length} draws` : 'TOTO archive unavailable'}</p>
+          <p className="text-sm text-slate-200 mt-1">{fourdLoading ? '4D: loading…' : fourdLatest ? `4D #${fourdLatest.drawNo} · ${fourd.length} draws` : '4D archive unavailable'}</p>
           <div className="flex flex-wrap gap-x-4 gap-y-1 mt-3">
             <button onClick={() => onNavigate('toto')} className="text-sm font-semibold text-blue-300 hover:text-blue-200">Open TOTO →</button>
             <button onClick={() => onNavigate('4d')} className="text-sm font-semibold text-emerald-300 hover:text-emerald-200">Open 4D →</button>

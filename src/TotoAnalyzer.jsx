@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 
 import { isValidDraw, parseTotoCSV } from './engines/toto/lookback.js';
-import { countCombinations, maxSubsetsCoveredByLine, coveringLineCount, wheelCoverageCurves } from './engines/toto/wheelMath.js';
+import { countCombinations, buildCoveringWheel, wheelCoverageCurves } from './engines/toto/wheelMath.js';
 import PanelErrorBoundary from './toto/PanelErrorBoundary.jsx';
 import SnakesLaddersTimeline from './toto/SnakesLaddersTimeline.jsx';
 import RollingBasketHeatmap from './toto/RollingBasketHeatmap.jsx';
@@ -1300,13 +1300,11 @@ function TotoAnalyzerApp() {
 
     const MAX_LINES = 300;
 
-    const maxCover = maxSubsetsCoveredByLine(n, t, m);
+    const wheel = buildCoveringWheel(pool, t, m, MAX_LINES);
 
-    const subsetCount = countCombinations(n, m);
+    const fullLines = getCombinations(pool, 6).length;
 
-    const minLinesNeeded = maxCover > 0 ? Math.ceil(subsetCount / maxCover) : Infinity;
-
-    if (minLinesNeeded > MAX_LINES) {
+    if (wheel.reason === 'no-cover') {
 
       setGeneratedWheel([]);
 
@@ -1324,9 +1322,7 @@ function TotoAnalyzerApp() {
 
         fullSystemLines: countCombinations(n, 6),
 
-        error: maxCover > 0
-          ? `Coverage incomplete: each 6-number line can cover at most ${maxCover} of ${subsetCount} cases, so at least ${minLinesNeeded} lines would be needed (maximum ${MAX_LINES}). No lines were generated. Choose Full System or a less demanding guarantee.`
-          : `Coverage incomplete: no 6-number line can cover any case (maximum ${MAX_LINES}). No lines were generated. Choose Full System or a less demanding guarantee.`,
+        error: `Coverage incomplete: no 6-number line can cover any case (maximum ${wheel.cap}). No lines were generated. Choose Full System or a less demanding guarantee.`,
 
       });
 
@@ -1334,122 +1330,80 @@ function TotoAnalyzerApp() {
 
     }
 
-    const popcount = (x) => { let c = 0; while (x) { c += x & 1; x >>= 1; } return c; };
+    if (wheel.reason === 'lower-bound') {
 
-    const idx = {}; pool.forEach((v, i) => { idx[v] = i; });
-
-    const poolMask = (1 << n) - 1;
-
-    // all 6-lines as bitmasks
-
-    const lines = [];
-
-    const pick = (start, k, mask) => {
-
-      if (k === 0) { lines.push(mask); return; }
-
-      for (let i = start; i < n; i++) pick(i + 1, k - 1, mask | (1 << i));
-
-    };
-
-    pick(0, 6, 0);
-
-    // all m-subsets as bitmasks
-
-    const subs = [];
-
-    const pickS = (start, k, mask) => {
-
-      if (k === 0) { subs.push(mask); return; }
-
-      for (let i = start; i < n; i++) pickS(i + 1, k - 1, mask | (1 << i));
-
-    };
-
-    pickS(0, m, 0);
-
-    // greedy: cover every m-subset with >=t overlap to some chosen line
-
-    const uncovered = new Set(subs);
-
-    const chosen = [];
-
-    while (uncovered.size > 0 && chosen.length < MAX_LINES) {
-
-      if (chosen.length + Math.ceil(uncovered.size / maxCover) > MAX_LINES) break;
-
-      let best = -1, bestCov = -1;
-
-      for (const lineMask of lines) {
-
-        if (chosen.includes(lineMask)) continue;
-
-        let cov = 0;
-
-        for (const s of uncovered) {
-
-          if (popcount(s & lineMask) >= t) cov++;
-
-        }
-
-        if (cov > bestCov) { bestCov = cov; best = lineMask; }
-
-      }
-
-      if (best < 0 || bestCov === 0) break;
-
-      chosen.push(best);
-
-      for (const s of uncovered) { if (popcount(s & best) >= t) uncovered.delete(s); }
-
-    }
-
-    // verify
-
-    const verified = subs.every(s => chosen.some(l => popcount(s & l) >= t));
-
-    const toNums = (mask) => pool.filter((_, i) => (mask >> i) & 1);
-
-    const wheelLines = chosen.map(toNums);
-
-    const fullLines = getCombinations(pool, 6).length;
-
-    if (!verified) {
       setGeneratedWheel([]);
+
       setWheelMeta({
+
         mode: 'abbrev',
+
         lines: 0,
+
         cost: 0,
+
         guarantee: null,
+
         verified: false,
-        fullSystemLines: fullLines,
-        error: `Coverage incomplete: ${uncovered.size} of ${subs.length} cases remain uncovered after ${chosen.length} lines (maximum ${MAX_LINES}); each line can cover at most ${maxCover} cases, so at least ${minLinesNeeded} lines are needed. No lines were generated. Choose Full System or a less demanding guarantee.`,
+
+        fullSystemLines: countCombinations(n, 6),
+
+        error: `Coverage incomplete: each 6-number line can cover at most ${wheel.maxCover} of ${wheel.totalCases} cases, so at least ${wheel.minLinesNeeded} lines would be needed (maximum ${wheel.cap}). No lines were generated. Choose Full System or a less demanding guarantee.`,
+
       });
+
       return;
+
+    }
+
+    if (!wheel.verified) {
+
+      setGeneratedWheel([]);
+
+      setWheelMeta({
+
+        mode: 'abbrev',
+
+        lines: 0,
+
+        cost: 0,
+
+        guarantee: null,
+
+        verified: false,
+
+        fullSystemLines: fullLines,
+
+        error: `Coverage incomplete: ${wheel.uncoveredCount} of ${wheel.totalCases} cases remain uncovered after ${wheel.lineCount} lines (maximum ${wheel.cap}); each line can cover at most ${wheel.maxCover} cases, so at least ${wheel.minLinesNeeded} lines are needed. No lines were generated. Choose Full System or a less demanding guarantee.`,
+
+      });
+
+      return;
+
     }
 
     // Exact-hit coverage probability: hypergeometric P(exactly m of your n numbers are among the 6 drawn).
     const C = (a, b) => { if (b < 0 || b > a) return 0; let r = 1; for (let i = 0; i < b; i++) r = r * (a - i) / (i + 1); return r; };
     const total49c6 = C(49, 6);
     const selectedExactHitProbability = C(n, m) * C(49 - n, 6 - m) / total49c6;
-    const coverage = { exactHitProbability: selectedExactHitProbability, stake: wheelLines.length };
+    const coverage = { exactHitProbability: selectedExactHitProbability, stake: wheel.lineCount };
 
     // Coverage curves for the chart: for each t, sweep m and compute (stake, exact-hit probability).
     const curves = wheelCoverageCurves(pool, 120);
 
-    setGeneratedWheel(wheelLines);
+    setGeneratedWheel(wheel.lines);
 
     setWheelMeta({
 
       mode: 'abbrev',
 
-      lines: wheelLines.length,
+      lines: wheel.lineCount,
 
-      cost: wheelLines.length,
+      cost: wheel.lineCount,
 
       guarantee: { t, m },
 
-      verified,
+      verified: wheel.verified,
 
       fullSystemLines: fullLines,
 

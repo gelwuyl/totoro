@@ -32,13 +32,16 @@ export function validateReport(report) {
       errors.push(`battery[${i}] is not an object`);
       continue;
     }
-    need(b.walkForward === true, `battery[${i}] ${b.name}: walk-forward is mandatory`);
-    need(b.baseline === 'uniform', `battery[${i}] ${b.name}: uniform baseline is mandatory`);
+    const nameOk = typeof b.name === 'string' && b.name.trim().length > 0;
+    need(nameOk, `battery[${i}] name missing/invalid`);
+    const label = nameOk ? b.name : '?';
+    need(b.walkForward === true, `battery[${i}] ${label}: walk-forward is mandatory`);
+    need(b.baseline === 'uniform', `battery[${i}] ${label}: uniform baseline is mandatory`);
     need(b.metric && Number.isFinite(b.metric.model) && Number.isFinite(b.metric.baseline),
-      `battery[${i}] ${b.name}: metric.model/baseline missing`);
-    need(b.calibration && Number.isFinite(b.calibration.ece), `battery[${i}] ${b.name}: calibration ECE missing`);
-    need(Number.isFinite(b.fdrQ), `battery[${i}] ${b.name}: FDR q-value missing`);
-    need(['no-edge', 'inconclusive', 'suspicious'].includes(b.verdict), `battery[${i}] ${b.name}: invalid verdict`);
+      `battery[${i}] ${label}: metric.model/baseline missing`);
+    need(b.calibration && Number.isFinite(b.calibration.ece), `battery[${i}] ${label}: calibration ECE missing`);
+    need(Number.isFinite(b.fdrQ), `battery[${i}] ${label}: FDR q-value missing`);
+    need(['no-edge', 'inconclusive', 'suspicious'].includes(b.verdict), `battery[${i}] ${label}: invalid verdict`);
   }
   need(report.overall && ['no-edge', 'inconclusive', 'suspicious'].includes(report.overall.verdict),
     'overall.verdict missing/invalid');

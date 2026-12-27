@@ -40,6 +40,7 @@ const BET_TYPE_LABELS = {
 // ---------- formatting helpers (display only — values come from engines) ----
 
 const money = (n) => '$' + (Number.isInteger(n) ? String(n) : n.toFixed(2));
+const chancePct = (p) => `${(p * 100).toFixed(2).replace(/\.?0+$/, '')}%`;
 
 function Stat({ label, value, sub, accent = 'text-white' }) {
   return (
@@ -371,7 +372,7 @@ function PlannerTab({
   betGrid,
   setBetGrid,
 }) {
-  const [budgetNote, setBudgetNote] = useState('');
+  const [budgetNote, setBudgetNote] = useState(null); // { text, number, gridKey } | null
   const [addIbetOffer, setAddIbetOffer] = useState(null); // { amt, number, gridKey } | null
   const [payoutView, setPayoutView] = useState('combined'); // 'combined' | 'byBet'
   const [replayView, setReplayView] = useState('curve'); // 'curve' | 'hits'
@@ -418,6 +419,15 @@ function PlannerTab({
   // stale-action window) and clean up after commit.
   const activeOffer = offerForSlip(addIbetOffer, n, gridKey);
   useEffect(() => { setAddIbetOffer(null); }, [n, gridKey]);
+  // Budget messages describe the exact slip state they were computed for;
+  // hide them synchronously once the number or grid changes so an edited slip
+  // never sits under a stale percentage or spend figure.
+  const activeNote = budgetNote && budgetNote.number === n && budgetNote.gridKey === gridKey ? budgetNote.text : '';
+  const setNote = (text, grid = betGrid) => setBudgetNote(text ? {
+    text,
+    number: n,
+    gridKey: grid === betGrid ? gridKey : serializeBetGrid(grid),
+  } : null);
 
   const plannerTopRef = useRef(null);
   const slipSummaryRef = useRef(null);
@@ -459,36 +469,46 @@ function PlannerTab({
   // reshaped/zeroed in place; bet types are never switched for you and
   // deselected rows keep their remembered stakes (ratified points 4 + 7).
   const rebalance = (mode) => {
-    const { grid, status, total } = rebalanceBetGrid(betGrid, mode, n);
+    const {
+      grid, status, total, currentP, candidateP, currentDistinct, candidateDistinct,
+    } = rebalanceBetGrid(betGrid, mode, n);
     if (status === 'offer_ibet') {
-      setAddIbetOffer({ amt: total, number: n, gridKey });
-      setBudgetNote('');
+      setAddIbetOffer({
+        amt: total, number: n, gridKey,
+        currentP, candidateP, currentDistinct, candidateDistinct,
+      });
+      setBudgetNote(null);
+      return;
+    }
+    if (status === 'worse_ibet') {
+      setAddIbetOffer(null);
+      setNote(`Keeping your current bets — moving ${money(total)} to iBet Big would lower any-prize chance from ${chancePct(currentP)} (${currentDistinct} numbers) to ${chancePct(candidateP)} (${candidateDistinct} numbers).`);
       return;
     }
     setAddIbetOffer(null);
     if (status === 'empty') {
-      setBudgetNote('No money to rebalance — set an amount on a bet first.');
+      setNote('No money to rebalance — set an amount on a bet first.');
       return;
     }
     if (status === 'not_offered') {
-      setBudgetNote(`iBet isn't offered on ${n} (rule 2.5 — one arrangement). Your bets stay as they are.`);
+      setNote(`iBet isn't offered on ${n} (rule 2.5 — one arrangement). Your bets stay as they are.`);
       return;
     }
     if (status === 'exceeds_cap') {
-      setBudgetNote(mode === 'odds'
+      setNote(mode === 'odds'
         ? `Moving ${money(total)} into iBet exceeds the ${money(MAX_STAKE)} per-input cap. Your bets stay as they are.`
         : `Combining a bet's pools exceeds the ${money(MAX_STAKE)} per-input cap. Your bets stay as they are.`);
       return;
     }
     setBetGrid(grid);
     if (status === 'moved_to_ibet') {
-      setBudgetNote(`Moved all ${money(total)} into the iBet bet — most prize places per dollar. Other bets zeroed (still selected).`);
+      setNote(`Moved all ${money(total)} into the iBet bet — it keeps or improves your any-prize chance (${chancePct(currentP)} → ${chancePct(candidateP)}, ${currentDistinct} → ${candidateDistinct} numbers). Other bets zeroed (still selected).`, grid);
     } else if (mode === 'swing') {
-      setBudgetNote(`All ${money(total)} moved to Small — top-3 only, biggest prizes, highest swing.`);
+      setNote(`All ${money(total)} moved to Small — top-3 only, biggest prizes, highest swing.`, grid);
     } else if (mode === 'smooth') {
-      setBudgetNote(`All ${money(total)} moved to Big — 23 prize places, small wins land more often.`);
+      setNote(`All ${money(total)} moved to Big — 23 prize places, small wins land more often.`, grid);
     } else {
-      setBudgetNote('Split 2:1 Big:Small within each bet — frequent places plus a bigger top-3.');
+      setNote('Split 2:1 Big:Small within each bet — frequent places plus a bigger top-3.', grid);
     }
   };
 
@@ -635,22 +655,27 @@ function PlannerTab({
           {activeOffer != null ? (
             <div className="space-y-2 pt-1">
               <p className="text-xs text-slate-300 leading-relaxed">
-                Your {money(activeOffer.amt)} covers the most prize places as iBet — it sweeps every arrangement of {n} in one bet. Select it below, or keep your current bets.
+                Your {money(activeOffer.amt)} covers the most prize places as iBet — it sweeps every arrangement of {n} in one bet and keeps or improves your any-prize chance
+                {Number.isFinite(activeOffer.currentP) && Number.isFinite(activeOffer.candidateP)
+                  ? ` (${chancePct(activeOffer.currentP)} → ${chancePct(activeOffer.candidateP)}${activeOffer.currentDistinct != null && activeOffer.candidateDistinct != null ? `, ${activeOffer.currentDistinct} → ${activeOffer.candidateDistinct} numbers` : ''})`
+                  : ''}
+                . Select it below, or keep your current bets.
               </p>
               <button
                 type="button"
                 onClick={() => {
                   if (!addIbetOffer || addIbetOffer.number !== n || addIbetOffer.gridKey !== gridKey) return;
-                  setBetGrid(g => applyAddIbet(g, n, activeOffer.amt));
+                  const movedGrid = applyAddIbet(betGrid, n, activeOffer.amt);
+                  setBetGrid(movedGrid);
                   setAddIbetOffer(null);
-                  setBudgetNote(`iBet selected at ${money(activeOffer.amt)} — other bets zeroed (still selected), total spend unchanged.`);
+                  setNote(`iBet selected at ${money(activeOffer.amt)} — other bets zeroed (still selected), total spend unchanged.`, movedGrid);
                 }}
                 className="text-xs font-bold text-emerald-300 border border-dashed border-emerald-800 bg-slate-950/60 hover:bg-emerald-900/30 px-3 py-1.5 rounded-full transition">
                 Select iBet at ${activeOffer.amt}
               </button>
             </div>
           ) : (
-            budgetNote && <p className="text-xs text-slate-300 leading-relaxed">{budgetNote}</p>
+            activeNote && <p className="text-xs text-slate-300 leading-relaxed">{activeNote}</p>
           )}
         </div>
       </div>

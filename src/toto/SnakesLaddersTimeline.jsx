@@ -192,7 +192,7 @@ function SnakeRow({ row, selected, inWindowLag, focusedBall, lookbackK, includeB
           {pillText}
         </span>
         <span className="text-[12px] text-slate-500 break-words min-w-0">
-          {echoParts.length ? echoParts.join(' · ') : (nPriors > 0 ? 'No repeats' : '—')}
+          {echoParts.length ? echoParts.join(' · ') : (nPriors > 0 ? (focusedBall !== null ? `No repeats for ball ${focusedBall}` : 'No repeats') : '—')}
         </span>
         {row.pairEchoes.length > 0 && (
           <span className="text-[12px] text-amber-300/90 break-words min-w-0">

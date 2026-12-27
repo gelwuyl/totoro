@@ -170,7 +170,14 @@ export function pAnyPrize(distinctCount, pool = 'big') {
 }
 
 // ln( C(N-k, w) / C(N, w) ) = sum_{i=0}^{w-1} ln((N-k-i)/(N-i))
+// Impossible-miss guard: when fewer than w numbers remain uncovered, a miss
+// has probability 0 -> -Infinity (Math.exp(-Infinity) = 0, so P = 1) instead
+// of a NaN from log(negative). Zero uncovered numbers (or zero winners) means
+// the miss is certain -> 0.
 function logChooseMiss(k, w, total = NUMBER_SPACE) {
+  if (w <= 0) return 0;
+  if (k <= 0) return 0;
+  if (k >= total || total - k < w) return -Infinity;
   let logP = 0;
   for (let i = 0; i < w; i++) logP += Math.log((total - k - i) / (total - i));
   return logP;
