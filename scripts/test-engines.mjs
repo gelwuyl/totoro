@@ -1108,6 +1108,34 @@ check("R2: rebalance 'odds' on 1112 with iBet selected: still 'worse_ibet', neve
   && rRoll1112IbetSel.grid === gRoll1112IbetSel
   && rRoll1112IbetSel.grid.roll.big === 1 && rRoll1112IbetSel.grid.ibet.big === 0);
 
+// -- R2 round-8: "Best odds of a win" compares the same-price all-Big
+//    reshape too. 1112 Roll Small $1 ($10) is the judge's case: iBet Big covers
+//    only 4 perms (0.92%) while moving the same $10 to Roll Big covers 10 Big
+//    numbers (2.28%) — the window must move to Big, not offer iBet.
+const gRollSmall1112 = (() => {
+  let g = toggleBetType(g0, 'roll');
+  g = setBetStake(g, 'roll', 'small', 1);
+  return g;
+})();
+const rRollSmall1112 = rebalanceBetGrid(gRollSmall1112, 'odds', '1112');
+const rRollSmall1112CostAfter = slipSummary({ number: '1112', legs: selectedLegsFromGrid(rRollSmall1112.grid) }).costPerDraw;
+check("R2 round-8: odds on 1112 Roll Small $1 ($10): all-Big beats iBet — 'moved_to_big', spend conserved",
+  rRollSmall1112.status === 'moved_to_big' && rRollSmall1112.total === 10
+  && rRollSmall1112.grid !== gRollSmall1112
+  && rRollSmall1112.grid.roll.selected === true && rRollSmall1112.grid.roll.big === 1 && rRollSmall1112.grid.roll.small === 0
+  && rRollSmall1112CostAfter === 10
+  && close(rRollSmall1112.currentP, pAnyPrize(10, 'small'), 1e-12)
+  && close(rRollSmall1112.candidateP, pAnyPrize(4), 1e-12)
+  && close(rRollSmall1112.bigP, pAnyPrize(10), 1e-12)
+  && rRollSmall1112.bigP > rRollSmall1112.candidateP && rRollSmall1112.bigP > rRollSmall1112.currentP
+  && rRollSmall1112.bigDistinct === 10,
+  JSON.stringify({ s: rRollSmall1112.status, cp: rRollSmall1112.currentP, np: rRollSmall1112.candidateP, bp: rRollSmall1112.bigP }));
+check('R2 round-8: remainder of rRollSmall1112 (unused stake elsewhere) untouched',
+  rRollSmall1112.grid.ordinary.selected === gRollSmall1112.ordinary.selected
+  && rRollSmall1112.grid.ordinary.big === gRollSmall1112.ordinary.big
+  && rRollSmall1112.grid.ordinary.small === gRollSmall1112.ordinary.small
+  && gRollSmall1112.roll.small === 1 && gRollSmall1112.roll.big === 0);
+
 const g8 = (() => {
   let g = toggleBetType(g0, 'ordinary');
   g = setBetStake(g, 'ordinary', 'big', 2);
@@ -1138,6 +1166,12 @@ check('moved_to_ibet conserves priced spend: before === after ($43/draw)',
   slipSummary({ number: '1234', legs: selectedLegsFromGrid(r8.grid) }).costPerDraw === g8BeforeCost);
 check('rebalance leaves the input grid unmutated',
   g8.ordinary.big === 2 && g8.ordinary.small === 1 && g8.ibet.big === 0 && g8.system.big === 9);
+check('R2 round-8: odds iBet offer/move is never weaker than the same-price all-Big option',
+  r7.bigP != null && r7.bigDistinct === 1 && close(r7.bigP, pAnyPrize(1), 1e-12)
+  && r7.candidateP >= r7.bigP - 1e-12 && r7.candidateP >= r7.currentP - 1e-12
+  && r8.bigP != null && r8.bigDistinct === 10 && close(r8.bigP, pAnyPrize(10), 1e-12)
+  && r8.candidateP >= r8.bigP - 1e-12,
+  JSON.stringify({ r7big: r7.bigP, r8big: r8.bigP }));
 
 // -- System Entry + 4D Roll on 1234: System already covers 24 perms and Roll
 //    adds 9 more numbers (union 33), so all-in iBet-24 would LOWER the chance.
@@ -1376,6 +1410,18 @@ for (const [name, label] of [
     JSON.stringify(result.errors));
 }
 check('valid goodReport still passes (string name accepted)', validateReport(goodReport).ok);
+for (const [ts, label] of [
+  [{ toString: null }, 'object with throwing toString'],
+  ['414', 'string'],
+  [-1, 'negative'],
+  [1.5, 'fractional'],
+  [NaN, 'NaN'],
+]) {
+  const result = validateReport({ ...goodReport, testSteps: ts });
+  check(`testSteps ${label} rejected`, !result.ok && result.errors.some(e => e.includes('testSteps')), JSON.stringify(result.errors));
+}
+check('valid safe-integer testSteps and missing testSteps both accepted',
+  validateReport({ ...goodReport, testSteps: 414 }).ok && validateReport(goodReport).ok);
 
 console.log('\n== drawStats v2 — validation, analyzeDraws & numberContext ==');
 const mkDraw = (drawNo, date, isSweepDay, overrides = {}) => {
@@ -2182,6 +2228,21 @@ check('buildCoveringWheel feasible counts match coveringLineCount (4 / 12 / 8)',
       && built.lineCount === expected && built.lines.length === expected
       && coveringLineCount(pool, t, m) === expected;
   }));
+
+// R2 round-8: the shared solver boundary must reject a malformed pool so it
+// can never certify a ticket containing duplicate or out-of-range numbers.
+for (const [pool, label] of [
+  [[1, 1, 1, 1, 1, 1], 'duplicate numbers'],
+  [[0, 2, 3, 4, 5, 6], 'number below 1'],
+  [[1, 2, 3, 4, 5, 50], 'number above 49'],
+  [[1, 2, 3, 4, 5, 6.5], 'non-integer number'],
+  [null, 'non-array pool'],
+]) {
+  const built = buildCoveringWheel(pool, 3, 3);
+  check(`buildCoveringWheel rejects ${label}`, built.valid === false && built.verified === false
+    && built.reason === 'invalid' && built.lines.length === 0 && built.lineCount === 0,
+    JSON.stringify({ reason: built.reason, valid: built.valid, lines: built.lineCount }));
+}
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {

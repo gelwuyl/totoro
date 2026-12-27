@@ -26,6 +26,9 @@ export function validateReport(report) {
   const need = (cond, msg) => { if (!cond) errors.push(msg); };
   need(typeof report.generatedAt === 'string', 'missing generatedAt');
   need(Number.isFinite(report.drawsAnalyzed), 'missing drawsAnalyzed');
+  if (report.testSteps !== undefined) {
+    need(Number.isSafeInteger(report.testSteps) && report.testSteps >= 0, 'testSteps invalid');
+  }
   need(Array.isArray(report.battery) && report.battery.length > 0, 'battery missing/empty');
   for (const [i, b] of (Array.isArray(report.battery) ? report.battery : []).entries()) {
     if (!b || typeof b !== 'object' || Array.isArray(b)) {

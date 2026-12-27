@@ -398,7 +398,7 @@ function EmpiricalProofStrip({ chi, drawsCounted, edgeState, open, analysis, sou
             {validReport ? (
               <>
                 <div className="text-xs text-slate-300">
-                  {validReport.drawsAnalyzed} draws · {Number.isFinite(Number(validReport.testSteps)) ? `${validReport.testSteps} walk-forward steps` : 'walk-forward'} · generated {validReport.generatedAt || 'n/a'}
+                  {validReport.drawsAnalyzed} draws · {Number.isSafeInteger(validReport.testSteps) && validReport.testSteps >= 0 ? `${validReport.testSteps} walk-forward steps` : 'walk-forward'} · generated {validReport.generatedAt || 'n/a'}
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs tabular-nums">
@@ -2698,7 +2698,7 @@ export default function InsightsExplorer({
                   <div className="text-xs font-semibold text-slate-300 mb-2">
                     Deviation from 10.0% uniform baseline ({analysis.digitObservations.toLocaleString('en-SG')} digit slots)
                   </div>
-                  <div className="grid grid-cols-5 sm:grid-cols-10 gap-1.5">
+                  <div className="grid grid-cols-5 gap-1.5">
                     {digitItems.map(d => {
                       const isSelected = activeSelection?.kind === 'digit' && activeSelection?.key === d.digit;
                       const isHighlighted = highlightDigits.length > 0 && highlightDigitSet.has(d.digit);

@@ -426,16 +426,42 @@ function withOthersZeroed(grid, keep) {
   return nextGrid;
 }
 
+// Reshape every SELECTED, OFFERED row's money to all-Small ('swing'),
+// all-Big ('smooth') or a 2:1 Big:Small split ('both'). Never touches
+// DESELECTED rows (remembered stakes survive). Returns { ok: false } when a
+// resulting destination stake would exceed MAX_LEG_STAKE.
+function reshapeSelected(grid, mode, number) {
+  const nextGrid = { ...grid };
+  for (const t of LEG_TYPES) {
+    if (nextGrid[t]?.selected !== true || legNotOffered({ type: t }, number)) continue;
+    const s = legStakes(nextGrid[t]);
+    const tStake = s.big + s.small;
+    let big, small;
+    if (mode === 'swing') { big = 0; small = tStake; }
+    else if (mode === 'smooth') { big = tStake; small = 0; }
+    else {
+      big = Math.round(tStake * 2 / 3); // Big two-thirds, Small the rest
+      small = tStake - big;
+    }
+    if (big > MAX_LEG_STAKE || small > MAX_LEG_STAKE) return { ok: false, grid };
+    nextGrid[t] = { ...nextGrid[t], big, small };
+  }
+  return { ok: true, grid: nextGrid };
+}
+
 // Rebalance money across the SELECTED, OFFERED, NON-EMPTY rows only — the
 // Budget check chip actions. Never touches DESELECTED rows (remembered stakes
 // survive untouched) or clause-2.5-not-offered rows. Prices active rows via
 // legCostPerDraw so System Entry (×perms) and 4D Roll (×10) conserve actual
-// per-draw spend when moving into iBet. For mode 'odds', compares exact
-// any-prize chance (portfolioStats over legEntries) of the current slip vs an
-// all-in iBet Big at the same total: it never offers or moves when iBet would
-// lower that chance ('worse_ibet'). Returns { grid, status, total } plus the
-// comparison { currentP, candidateP, currentDistinct, candidateDistinct } on
-// 'odds' outcomes (except not_offered/empty/exceeds_cap).
+// per-draw spend when moving into iBet. For mode 'odds' ("Best odds of a win"),
+// compares exact any-prize chance (portfolioStats over legEntries) of the
+// current slip, an all-in iBet Big at the same total and the same-price
+// all-Big reshape: iBet is offered/moved only when it is at least as good as
+// both; if all-Big is strictly best it returns that reshaped grid
+// ('moved_to_big'); otherwise the grid is untouched ('worse_ibet'). Returns
+// { grid, status, total } plus comparison figures { currentP, candidateP,
+// currentDistinct, candidateDistinct, bigP, bigDistinct } on 'odds' outcomes
+// (except not_offered/empty/exceeds_cap).
 export function rebalanceBetGrid(grid, mode, number) {
   const activeTypes = LEG_TYPES.filter(t => grid?.[t]?.selected === true
     && !legNotOffered({ type: t }, number)
@@ -457,33 +483,48 @@ export function rebalanceBetGrid(grid, mode, number) {
     }
     // Quick "Best odds of a win" must never LOWER any-prize chance: compare
     // the exact engine figure for the active rows against one all-in iBet Big
-    // leg at the same priced total. If iBet shrinks coverage (e.g. Roll's 10
-    // numbers or System's 24 perms + Roll extras on a 4-perm number), refuse
-    // and leave the grid untouched — never offer, never move.
+    // leg and against the same-price all-Big reshape. iBet is offered/moved
+    // only when it is at least as good as both; when all-Big is strictly best
+    // (e.g. a Roll Small slip: 10 Big numbers vs iBet's 4 perms) move there.
     const currentStats = portfolioStats(activeTypes.flatMap(
       t => legEntries({ type: t, ...legStakes(grid[t]) }, number),
     ));
     const candidateStats = portfolioStats(legEntries({ type: 'ibet', big: total, small: 0 }, number));
+    const bigRes = reshapeSelected(grid, 'smooth', number);
+    const bigStats = bigRes.ok
+      ? portfolioStats(LEG_TYPES.filter(t => bigRes.grid?.[t]?.selected === true
+          && !legNotOffered({ type: t }, number) && !legEmpty(bigRes.grid[t]))
+        .flatMap(t => legEntries({ type: t, ...legStakes(bigRes.grid[t]) }, number)))
+      : null;
     const comparison = {
       currentP: currentStats.pAnyPrize,
       candidateP: candidateStats.pAnyPrize,
       currentDistinct: currentStats.distinctNumbers,
       candidateDistinct: candidateStats.distinctNumbers,
+      bigP: bigStats ? bigStats.pAnyPrize : null,
+      bigDistinct: bigStats ? bigStats.distinctNumbers : null,
     };
-    if (comparison.candidateP < comparison.currentP - 1e-12) {
-      return { grid, status: 'worse_ibet', total, ...comparison };
+    const TOL = 1e-12;
+    const ibetIsBest = comparison.candidateP >= comparison.currentP - TOL
+      && (bigStats == null || comparison.candidateP >= bigStats.pAnyPrize - TOL);
+    if (ibetIsBest) {
+      if (grid?.ibet?.selected !== true) {
+        return { grid, status: 'offer_ibet', total, ...comparison };
+      }
+      // Move ALL active per-draw spend into iBet Big; other SELECTED rows zero
+      // out (they stay selected); deselected rows keep their remembered stakes.
+      return {
+        grid: withOthersZeroed({ ...grid, ibet: { ...grid.ibet, big: total, small: 0 } }, 'ibet'),
+        status: 'moved_to_ibet',
+        total,
+        ...comparison,
+      };
     }
-    if (grid?.ibet?.selected !== true) {
-      return { grid, status: 'offer_ibet', total, ...comparison };
+    if (bigStats && comparison.bigP > comparison.candidateP + TOL
+      && comparison.bigP > comparison.currentP + TOL) {
+      return { grid: bigRes.grid, status: 'moved_to_big', total, ...comparison };
     }
-    // Move ALL active per-draw spend into iBet Big; other SELECTED rows zero
-    // out (they stay selected); deselected rows keep their remembered stakes.
-    return {
-      grid: withOthersZeroed({ ...grid, ibet: { ...grid.ibet, big: total, small: 0 } }, 'ibet'),
-      status: 'moved_to_ibet',
-      total,
-      ...comparison,
-    };
+    return { grid, status: 'worse_ibet', total, ...comparison };
   }
 
   if (total === 0) return { grid, status: 'empty', total: 0 };
@@ -491,24 +532,9 @@ export function rebalanceBetGrid(grid, mode, number) {
   // swing / smooth / both: reshape every SELECTED, OFFERED row in place.
   // Pre-check destination pool limits so a cumulative stake > MAX_LEG_STAKE
   // never silently clamps and discards spend.
-  const nextGrid = { ...grid };
-  for (const t of LEG_TYPES) {
-    if (nextGrid[t]?.selected !== true || legNotOffered({ type: t }, number)) continue;
-    const s = legStakes(nextGrid[t]);
-    const tStake = s.big + s.small;
-    let big, small;
-    if (mode === 'swing') { big = 0; small = tStake; }
-    else if (mode === 'smooth') { big = tStake; small = 0; }
-    else {
-      big = Math.round(tStake * 2 / 3); // Big two-thirds, Small the rest
-      small = tStake - big;
-    }
-    if (big > MAX_LEG_STAKE || small > MAX_LEG_STAKE) {
-      return { grid, status: 'exceeds_cap', total };
-    }
-    nextGrid[t] = { ...nextGrid[t], big, small };
-  }
-  return { grid: nextGrid, status: 'rebalanced', total };
+  const reshaped = reshapeSelected(grid, mode, number);
+  if (!reshaped.ok) return { grid, status: 'exceeds_cap', total };
+  return { grid: reshaped.grid, status: 'rebalanced', total };
 }
 
 // The Budget check's explicit "Select iBet at $X" action: select iBet at $X

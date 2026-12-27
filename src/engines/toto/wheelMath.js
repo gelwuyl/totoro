@@ -25,9 +25,12 @@ export function maxSubsetsCoveredByLine(n, t, m) {
 // preserved); on 'incomplete' they are the partial selection, and callers must
 // only use them when `verified` is true.
 export function buildCoveringWheel(pool, t, m, cap = 300) {
-  const n = pool.length;
+  const n = Array.isArray(pool) ? pool.length : 0;
   const MAX_LINES = cap;
-  if (t > m || t > 6 || t < 1 || m < t || m > n) {
+  const poolOk = Array.isArray(pool)
+    && pool.every(v => Number.isInteger(v) && v >= 1 && v <= 49)
+    && new Set(pool).size === pool.length;
+  if (!poolOk || t > m || t > 6 || t < 1 || m < t || m > n) {
     return { valid: false, verified: false, reason: 'invalid', lines: [], lineCount: 0, uncoveredCount: 0, totalCases: 0, maxCover: 0, minLinesNeeded: null, cap: MAX_LINES };
   }
   const totalCases = countCombinations(n, m);

@@ -471,6 +471,7 @@ function PlannerTab({
   const rebalance = (mode) => {
     const {
       grid, status, total, currentP, candidateP, currentDistinct, candidateDistinct,
+      bigP, bigDistinct,
     } = rebalanceBetGrid(betGrid, mode, n);
     if (status === 'offer_ibet') {
       setAddIbetOffer({
@@ -501,7 +502,9 @@ function PlannerTab({
       return;
     }
     setBetGrid(grid);
-    if (status === 'moved_to_ibet') {
+    if (status === 'moved_to_big') {
+      setNote(`Moved all ${money(total)} to Big at the same cost — higher any-prize chance than iBet Big (${chancePct(bigP)} from ${bigDistinct} numbers vs ${chancePct(candidateP)} from ${candidateDistinct} numbers).`, grid);
+    } else if (status === 'moved_to_ibet') {
       setNote(`Moved all ${money(total)} into the iBet bet — it keeps or improves your any-prize chance (${chancePct(currentP)} → ${chancePct(candidateP)}, ${currentDistinct} → ${candidateDistinct} numbers). Other bets zeroed (still selected).`, grid);
     } else if (mode === 'swing') {
       setNote(`All ${money(total)} moved to Small — top-3 only, biggest prizes, highest swing.`, grid);
@@ -655,7 +658,7 @@ function PlannerTab({
           {activeOffer != null ? (
             <div className="space-y-2 pt-1">
               <p className="text-xs text-slate-300 leading-relaxed">
-                Your {money(activeOffer.amt)} covers the most prize places as iBet — it sweeps every arrangement of {n} in one bet and keeps or improves your any-prize chance
+                Your {money(activeOffer.amt)} in iBet Big keeps or improves your any-prize chance — it sweeps every arrangement of {n} in one bet
                 {Number.isFinite(activeOffer.currentP) && Number.isFinite(activeOffer.candidateP)
                   ? ` (${chancePct(activeOffer.currentP)} → ${chancePct(activeOffer.candidateP)}${activeOffer.currentDistinct != null && activeOffer.candidateDistinct != null ? `, ${activeOffer.currentDistinct} → ${activeOffer.candidateDistinct} numbers` : ''})`
                   : ''}
@@ -1100,7 +1103,7 @@ function PlannerTab({
             <div className="flex items-baseline gap-2 flex-wrap tabular-nums">
               <span className="text-base font-extrabold text-emerald-300 font-mono truncate max-w-full">{dockCostLabel}</span>
               <span className="text-[12px] font-bold text-emerald-200 font-mono truncate max-w-full">
-                {summary.costPerDraw === 0 ? 'No active bet' : `up to ${money(summary.upTo)}`}
+                {summary.costPerDraw === 0 ? 'No active bet' : `up to ${money(summary.upTo)} (1st prize)`}
               </span>
             </div>
             <div className="text-[12px] text-slate-300 tabular-nums truncate">
