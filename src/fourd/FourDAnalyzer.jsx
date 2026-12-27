@@ -912,7 +912,7 @@ function PlannerTab({
                   </tbody>
                 </table>
                 <p className="text-[12px] text-slate-400 leading-relaxed">
-                  Exact-number single-tier sum across active bets (never ×perms or ×10).
+                  Per winning slot across active bets: each row is what one slot in that tier pays. Starter and Consolation pay for every slot your bets fill — a draw has 10 slots of each, can list your number more than once, and several System/iBet/Roll arrangements can each take a slot — so a draw's payout (and the replay below) can exceed one row amount.
                 </p>
               </div>
             );
@@ -958,15 +958,15 @@ function PlannerTab({
                       ))}
                     </tbody>
                   </table>
-                  {leg.type !== 'ordinary' && (
-                    <p className="text-[12px] text-slate-400 leading-relaxed mt-1">
-                      {leg.type === 'system'
-                        ? 'Amounts shown per arrangement per tier (Ordinary table). Several of your arrangements can place in Starter or Consolation in the same draw; 1st, 2nd and 3rd can each be won by at most one arrangement.'
+                  <p className="text-[12px] text-slate-400 leading-relaxed mt-1">
+                    {leg.type === 'ordinary'
+                      ? 'Amounts shown per winning slot. Starter and Consolation pay for every slot your number fills, and an official draw can list the same number more than once.'
+                      : leg.type === 'system'
+                        ? 'Amounts shown per arrangement per winning slot (Ordinary table). Several of your arrangements can place in Starter or Consolation in the same draw; 1st, 2nd and 3rd can each be won by at most one arrangement.'
                         : leg.type === 'ibet'
-                          ? 'Amounts shown per winning arrangement per tier (iBet group table). Several of your arrangements can place in Starter or Consolation in the same draw; 1st, 2nd and 3rd can each be won by at most one arrangement.'
-                          : 'Amounts shown per rolled number per tier (Ordinary table). Several of your 10 rolled numbers can place in Starter or Consolation in the same draw; 1st, 2nd and 3rd can each be won by at most one rolled number.'}
-                    </p>
-                  )}
+                          ? 'Amounts shown per winning arrangement per winning slot (iBet group table). Several of your arrangements can place in Starter or Consolation in the same draw; 1st, 2nd and 3rd can each be won by at most one arrangement.'
+                          : 'Amounts shown per rolled number per winning slot (Ordinary table). Several of your 10 rolled numbers can place in Starter or Consolation in the same draw; 1st, 2nd and 3rd can each be won by at most one rolled number.'}
+                  </p>
                 </div>
               );
             })}

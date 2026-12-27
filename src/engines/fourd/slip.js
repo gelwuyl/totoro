@@ -111,8 +111,8 @@ export function legPayoutTable(leg, number) {
     { label: '1st prize', big: table.big.first ?? null, small: table.small.first ?? null },
     { label: '2nd prize', big: table.big.second ?? null, small: table.small.second ?? null },
     { label: '3rd prize', big: table.big.third ?? null, small: table.small.third ?? null },
-    { label: 'Starter (×10)', big: table.big.starter ?? null, small: table.small.starter ?? null },
-    { label: 'Consolation (×10)', big: table.big.consolation ?? null, small: table.small.consolation ?? null },
+    { label: 'Starter (per slot)', big: table.big.starter ?? null, small: table.small.starter ?? null },
+    { label: 'Consolation (per slot)', big: table.big.consolation ?? null, small: table.small.consolation ?? null },
   ];
 }
 
@@ -234,10 +234,13 @@ export function slipFrontier({ number, legs }) {
   return { number: n, referencePool, isMixed, isEmpty, rows };
 }
 
-// Combined exact-number payout projection across all ACTIVE legs. Sums the
-// published per-$1 table amounts weighted by each leg's pool stake — never
-// multiplying by perms, Roll 10 slots, days, or Starter's ×10 winners, since
-// only ONE covered number can take a given tier in a given draw.
+// Combined per-winning-slot payout projection across all ACTIVE legs. Sums
+// the published per-$1 table amounts weighted by each leg's pool stake — one
+// amount per tier for a SINGLE winning slot (never ×perms, ×Roll numbers or
+// ×days). Starter and Consolation pay for EVERY slot the slip fills: an
+// official draw can list one number in several slots, and System/iBet/Roll
+// arrangements can each take a slot, so actual wins (and the replay) can
+// exceed these single-slot amounts.
 // `tiers` rows carry numeric sums (0 when no leg plays that tier/pool) so
 // the UI can hide $0 pool columns; per-leg `rows` cells stay null for
 // $0/absent cells.
@@ -249,8 +252,8 @@ export function slipCombinedPayouts({ number, legs }) {
     { label: '1st prize', key: 'first' },
     { label: '2nd prize', key: 'second' },
     { label: '3rd prize', key: 'third' },
-    { label: 'Starter (×10)', key: 'starter' },
-    { label: 'Consolation (×10)', key: 'consolation' },
+    { label: 'Starter (per slot)', key: 'starter' },
+    { label: 'Consolation (per slot)', key: 'consolation' },
   ];
 
   const bigSums = Object.fromEntries(tierDefs.map(t => [t.key, 0]));

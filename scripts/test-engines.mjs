@@ -856,13 +856,22 @@ check('slipFrontier 1111: System and iBet flagged offered=false with Rule 2.5 nu
   && fRule25.rows.find(r => r.type === 'ibet').maxFirstPrize === null
   && fRule25.rows.find(r => r.type === 'ordinary').offered === true);
 
-// -- slipCombinedPayouts: exact-number single-tier sums across active legs.
+// -- slipCombinedPayouts: per-winning-slot single-tier sums across active legs.
+const cpMix0 = slipCombinedPayouts({ number: '4418', legs: [{ type: 'ordinary', big: 1, small: 0 }] });
+check('slipCombinedPayouts: Starter/Consolation rows are labelled per slot and hold single-slot amounts ($250 / $60 Big Ordinary)',
+  cpMix0.tiers[3].label === 'Starter (per slot)' && cpMix0.tiers[3].big === 250
+  && cpMix0.tiers[4].label === 'Consolation (per slot)' && cpMix0.tiers[4].big === 60
+  && legPayoutTable({ type: 'ordinary' }, '1234').map(r => r.label).slice(3).join('|') === 'Starter (per slot)|Consolation (per slot)',
+  JSON.stringify(cpMix0.tiers.slice(3)));
+check('slipCombinedPayouts: 4418 Ordinary Big $1 Starter row stays single-slot $250 while payoutFor pays $500 on a twice-listed starter draw',
+  cpMix0.tiers[3].big === 250 && payoutFor('4418', dDup, 'ordinary', 1, 'big') === 500,
+  JSON.stringify({ row: cpMix0.tiers[3], paid: payoutFor('4418', dDup, 'ordinary', 1, 'big') }));
 const cpMix = slipCombinedPayouts({ number: '1234', legs: [{ type: 'ordinary', big: 1, small: 0 }, { type: 'ibet', big: 0, small: 1 }] });
 check('slipCombinedPayouts 1234 Ord Big $1 + iBet Small $1: 1st prize big 2000, small 125, total 2125',
   cpMix.tiers[0].label === '1st prize' && cpMix.tiers[0].big === 2000
   && cpMix.tiers[0].small === 125 && cpMix.tiers[0].total === 2125,
   JSON.stringify(cpMix.tiers[0]));
-check('slipCombinedPayouts: maxCombined = 1st-prize total (once, not ×perms/×10/×Starter slots)',
+check('slipCombinedPayouts: maxCombined = 1st-prize total (one 1st-prize slot, not ×perms/×Roll numbers)',
   cpMix.maxCombined === 2125 && cpMix.tiers.map(t => t.total).join(',') === '2125,1083,523,250,60',
   JSON.stringify(cpMix.tiers));
 check('slipCombinedPayouts: never multiplies a System Big $1 by its 24 perms (1st prize = 2000)',
