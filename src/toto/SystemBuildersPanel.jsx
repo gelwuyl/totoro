@@ -129,7 +129,7 @@ export default function SystemBuildersPanel({
           </button>
           <button
             type="button"
-            onClick={() => onLoadIntoPlanner && onLoadIntoPlanner(s.nums.slice())}
+            onClick={() => onLoadIntoPlanner && onLoadIntoPlanner(s.nums.slice(), { id: s.id, label: s.label, sourceDrawNos: win.map((d) => d.drawNo) })}
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${loaded ? 'bg-emerald-600/30 border-emerald-400 text-emerald-100' : 'bg-blue-600 hover:bg-blue-500 border-blue-500 text-white'}`}
           >
             {loaded ? 'Loaded ✓' : 'Load into Planner'}

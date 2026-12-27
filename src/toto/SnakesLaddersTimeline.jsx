@@ -7,7 +7,7 @@
 // All filtering state (lookbackK / matchFilter / searchQuery / includeBonus)
 // is owned by TotoAnalyzerApp and passed down via props.
 
-import React, { useMemo, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useLayoutEffect, useRef, useState } from 'react';
 import { computeLookbackRows, drawPool, MAX_K } from '../engines/toto/lookback.js';
 
 const PAGE_STEP = 25;
@@ -386,6 +386,12 @@ export default function SnakesLaddersTimeline({
     if (selectedMatchFilter === null) return countBasis;
     return countBasis.filter((r) => (selectedMatchFilter === 5 ? r.matchCount >= 5 : r.matchCount === selectedMatchFilter));
   }, [countBasis, selectedMatchFilter]);
+
+  useEffect(() => {
+    if (focusedBall !== null && !filteredRows.some((r) => drawPool(r.draw, includeBonus).includes(focusedBall))) {
+      setFocusedBall(null);
+    }
+  }, [filteredRows, focusedBall, includeBonus]);
 
   // --- Pagination (clamps cleanly if the dataset shrinks) -----------------
   // In reversed mode only rows that actually have priors render as cards,

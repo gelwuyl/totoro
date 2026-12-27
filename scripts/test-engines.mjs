@@ -157,10 +157,21 @@ check('SD Big = 24.28', close(standardDeviation('ordinary', 'big'), 24.2841, 0.0
   `got ${standardDeviation('ordinary', 'big').toFixed(4)}`);
 check('SD Small = 36.93', close(standardDeviation('ordinary', 'small'), 36.9279, 0.005),
   `got ${standardDeviation('ordinary', 'small').toFixed(4)}`);
-check('SD iBet-24 Big = 4.87', close(standardDeviation('ibet', 'big', 24), 4.8695, 0.005),
-  `got ${standardDeviation('ibet', 'big', 24).toFixed(4)}`);
+check('SD iBet-24 Big = 4.906168', close(standardDeviation('ibet', 'big', 24), 4.906168, 0.005),
+  `got ${standardDeviation('ibet', 'big', 24).toFixed(6)}`);
 check('Var Big = 589.6757', close(variance('ordinary', 'big'), 589.675719, 0.001),
   `got ${variance('ordinary', 'big').toFixed(6)}`);
+check('Var iBet-24 Big = 24.070486', close(variance('ibet', 'big', 24), 24.070486, 0.001),
+  `got ${variance('ibet', 'big', 24).toFixed(6)}`);
+for (const [group, pool, expectedVar] of [
+  [24, 'small', 56.502991], [12, 'big', 48.756136], [12, 'small', 113.540960],
+  [6, 'big', 99.463644], [6, 'small', 228.099428],
+  [4, 'big', 147.373529], [4, 'small', 340.813615],
+]) {
+  check(`Var iBet-${group} ${pool} = ${expectedVar.toFixed(3)}`,
+    close(variance('ibet', pool, group), expectedVar, 0.001),
+    `got ${variance('ibet', pool, group).toFixed(6)}`);
+}
 
 console.log('\n== P(any prize), exact hypergeometric (verified anchors) ==');
 check('P @10 distinct = 2.2800%', close(pAnyPrize(10), 0.0228, 0.0002),
@@ -356,7 +367,7 @@ check('spread rejects zero-fresh duplicate: 1 allocation, unspent $4',
   JSON.stringify({ n: pDupSpread.allocation.length, cost: pDupSpread.cost, unspent: pDupSpread.unspent }));
 
 // Regression (critic finding 2): min_variance ranks by SD PER DOLLAR — a $24
-// System entry (SD ≈ 119 → 4.96/$) must outscore a $1 Ordinary (SD 24.28/$).
+// System entry (exact SD ≈ 118.83 → 4.95/$) must outscore a $1 Ordinary (SD 24.28/$).
 const pMinVar = plan({
   budget: 24,
   candidates: [
@@ -365,7 +376,7 @@ const pMinVar = plan({
   ],
   mode: 'min_variance',
 });
-check('min_variance: system entry ranks first (SD/$ 4.96 vs 24.28), spends exactly $24',
+check('min_variance: system entry ranks first (SD/$ 4.95 vs 24.28), spends exactly $24',
   pMinVar.allocation.length === 1 && pMinVar.allocation[0].betType === 'system'
   && pMinVar.cost === 24 && pMinVar.unspent === 0,
   JSON.stringify(pMinVar.allocation.map(a => a.betType)));
@@ -428,13 +439,29 @@ check('duplicate Ordinary Big stakes match one $2 entry (SD $48.57)',
   close(psDuplicates.sd, 48.57, 0.005) && close(psDuplicates.sd, psDouble.sd, 1e-12)
   && psDuplicates.cost === psDouble.cost && psDuplicates.ev === psDouble.ev,
   `duplicate SD ${psDuplicates.sd}, single SD ${psDouble.sd}`);
+// One number in both pools shares its winning tier: top-3 payouts add to
+// 5000/3000/1290, while Big alone pays 250/60 on the remaining tiers.
+const psBigSmall = portfolioStats([duplicateBig, { ...duplicateBig, pool: 'small' }]);
+check('same-number Ordinary Big + Small: exact SD 60.2576 ($60.26)',
+  close(psBigSmall.sd, 60.257571, 0.000005) && psBigSmall.cost === 2
+  && close(psBigSmall.ev, 1.239, 1e-12) && psBigSmall.distinctNumbers === 1
+  && psBigSmall.pAnyPrize === ps.pAnyPrize,
+  `got SD ${psBigSmall.sd.toFixed(6)}, EV ${psBigSmall.ev}`);
 const psRoll = portfolioStats([{ number: '5730', betType: 'roll', pool: 'big', stake: 1, position: 3 }]);
-check('roll entry: EV = 10 × 0.659, cost $10, 10 distinct numbers',
-  close(psRoll.ev, 6.59, 1e-9) && psRoll.cost === 10 && psRoll.distinctNumbers === 10);
+check('roll entry: EV = 10 × 0.659, exact SD 76.755779, cost $10, 10 distinct numbers',
+  close(psRoll.ev, 6.59, 1e-9) && close(psRoll.sd, 76.755779, 0.001)
+  && psRoll.cost === 10 && psRoll.distinctNumbers === 10,
+  `got SD ${psRoll.sd.toFixed(6)}`);
+const psSystem = portfolioStats([{ number: '1234', betType: 'system', pool: 'big', stake: 1 }]);
+check('system 1234 Big $1: exact SD 118.826192 for 24 overlapping perms, cost $24',
+  close(psSystem.sd, 118.826192, 0.001) && close(psSystem.ev, 24 * 0.659, 1e-9)
+  && psSystem.cost === 24 && psSystem.distinctNumbers === 24,
+  `got SD ${psSystem.sd.toFixed(6)}`);
 const psIbet = portfolioStats([{ number: '1234', betType: 'ibet', pool: 'big', stake: 1 }]);
-check('ibet-24 entry: EV 0.6576, SD 4.8695, 24 distinct, cost $1',
-  close(psIbet.ev, 0.6576, 1e-9) && close(psIbet.sd, 4.8695, 0.005)
-  && psIbet.distinctNumbers === 24 && psIbet.cost === 1);
+check('ibet-24 entry: EV 0.6576, SD 4.906168, 24 distinct, cost $1',
+  close(psIbet.ev, 0.6576, 1e-9) && close(psIbet.sd, 4.906168, 0.005)
+  && psIbet.distinctNumbers === 24 && psIbet.cost === 1,
+  `got SD ${psIbet.sd.toFixed(6)}`);
 // Regression (critic finding 3): iBet on a one-perm number cannot be placed
 // (clause 2.5) — it must contribute zero cost, zero EV and no coverage, never
 // a free iBet-24 bet.
@@ -703,8 +730,8 @@ check('slipFrontier per-$1 stats agree with verified anchors (Ordinary Big p 0.2
   fBig.rows[0].offered === true
   && close(fBig.rows[0].pAnyPrize, 0.0023, 1e-9) && close(fBig.rows[0].rtpPerDollar, 0.659, 1e-12)
   && close(fBig.rows[0].sdPerDollar, 24.2832, 0.001) && fBig.rows[0].maxFirstPrize === 2000
-  && close(fBig.rows[1].sdPerDollar, 4.9568, 0.001) && fBig.rows[1].maxFirstPrize === 2000
-  && close(fBig.rows[2].sdPerDollar, 4.8695, 0.001) && fBig.rows[2].maxFirstPrize === 83
+  && close(fBig.rows[1].sdPerDollar, 4.951091, 0.001) && fBig.rows[1].maxFirstPrize === 2000
+  && close(fBig.rows[2].sdPerDollar, 4.906168, 0.001) && fBig.rows[2].maxFirstPrize === 83
   && fBig.rows[3].maxFirstPrize === 2000, JSON.stringify(fBig.rows.map(r => [
     r.sdPerDollar, r.rtpPerDollar, r.pAnyPrize, r.maxFirstPrize])));
 

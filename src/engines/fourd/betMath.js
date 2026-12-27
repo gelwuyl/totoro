@@ -213,27 +213,60 @@ export function expectedValue(betType, pool = 'big', permGroup = null) {
     : (table.first + table.second + table.third) / NUMBER_SPACE;
 }
 
-// Variance and SD of a single $1 entry's payout (per draw). Same ×10 rule
-// for Starter/Consolation.
-// Verified anchors: SD Big 24.28, Small 36.93, iBet-24 Big 4.87.
+// Payout vectors follow the five prize categories, with 23 distinct winning
+// numbers sampled without replacement from NUMBER_SPACE.
+const PRIZE_SLOTS = [['first', 1], ['second', 1], ['third', 1], ['starter', 10], ['consolation', 10]];
+
+function payoutVector(table, stake = 1) {
+  return PRIZE_SLOTS.map(([tier]) => (table[tier] || 0) * stake);
+}
+
+// Exact payout variance from one combined payout vector per covered number.
+// S_c = sum_n g_c(n), Q_cd = sum_n g_c(n)*g_d(n). For two distinct slots,
+// E[g_c(n)*g_d(n')] = (S_c*S_d - Q_cd) / (N*(N-1)); this accounts for both
+// shared-number payouts and multiple covered numbers winning in one draw.
+function drawVariance(payouts) {
+  const sums = PRIZE_SLOTS.map(() => 0);
+  const products = PRIZE_SLOTS.map(() => PRIZE_SLOTS.map(() => 0));
+  for (const payout of payouts) {
+    for (let c = 0; c < PRIZE_SLOTS.length; c++) {
+      sums[c] += payout[c];
+      for (let d = c; d < PRIZE_SLOTS.length; d++) {
+        products[c][d] += payout[c] * payout[d];
+      }
+    }
+  }
+  const slotPairs = NUMBER_SPACE * (NUMBER_SPACE - 1);
+  let mean = 0;
+  let secondMoment = 0;
+  for (let c = 0; c < PRIZE_SLOTS.length; c++) {
+    const slots = PRIZE_SLOTS[c][1];
+    mean += slots * sums[c] / NUMBER_SPACE;
+    secondMoment += slots * products[c][c] / NUMBER_SPACE
+      + slots * (slots - 1) * (sums[c] ** 2 - products[c][c]) / slotPairs;
+    for (let d = c + 1; d < PRIZE_SLOTS.length; d++) {
+      secondMoment += 2 * slots * PRIZE_SLOTS[d][1]
+        * (sums[c] * sums[d] - products[c][d]) / slotPairs;
+    }
+  }
+  // A deterministic payout can round slightly below zero when subtracting.
+  return Math.max(0, secondMoment - mean * mean);
+}
+
+// Variance and SD of a single $1 entry's payout (per draw). Ordinary is one
+// number; iBet covers every permutation of its number, and its group variance
+// comes from the exact slot-sampling model (not group × single-number
+// variance). System/Roll callers with no permutation group keep the per-unit
+// Ordinary variance; portfolioStats computes their whole-entry covariance.
+// Verified anchors: Big 589.675719 (SD 24.2841), Small 1363.6636 (SD 36.9279),
+// iBet-24 Big 24.070486 (SD 4.906168).
 export function variance(betType, pool = 'big', permGroup = null) {
   if (betType === 'ibet') {
     const perms = permGroup || 24;
-    const table = IBET_PRIZES[perms][pool];
-    const ex2 = pool === 'big'
-      ? perms * (table.first ** 2 + table.second ** 2 + table.third ** 2
-        + 10 * table.starter ** 2 + 10 * table.consolation ** 2) / NUMBER_SPACE
-      : perms * (table.first ** 2 + table.second ** 2 + table.third ** 2) / NUMBER_SPACE;
-    const ev = expectedValue('ibet', pool, perms);
-    return ex2 - ev * ev;
+    const payout = payoutVector(IBET_PRIZES[perms][pool]);
+    return drawVariance(Array.from({ length: perms }, () => payout));
   }
-  const table = ORDINARY_PRIZES[pool];
-  const ex2 = pool === 'big'
-    ? (table.first ** 2 + table.second ** 2 + table.third ** 2
-       + 10 * table.starter ** 2 + 10 * table.consolation ** 2) / NUMBER_SPACE
-    : (table.first ** 2 + table.second ** 2 + table.third ** 2) / NUMBER_SPACE;
-  const ev = expectedValue('ordinary', pool);
-  return ex2 - ev * ev;
+  return drawVariance([payoutVector(ORDINARY_PRIZES[pool])]);
 }
 
 export function standardDeviation(betType, pool = 'big', permGroup = null) {
@@ -255,14 +288,14 @@ export function coveredNumbers(entry) {
 }
 
 // Aggregate stats for a list of entries: [{ betType, number, stake, pool }].
-// P(any prize) uses distinct coverage; identical entries share the same
-// outcome, so their stakes must be combined before computing variance.
+// P(any prize) uses distinct coverage. Variance combines every entry's payout
+// by number and category before applying exact without-replacement moments.
 export function portfolioStats(entries) {
   let ev = 0;
-  let varianceSum = 0;
   let cost = 0;
   const bigNumbers = new Set();
   const unionNumbers = new Set();
+  const payoutsByNumber = new Map();
   const aggregated = new Map();
   for (const e of entries) {
     if (!e || !['ordinary', 'system', 'ibet', 'roll'].includes(e.betType)
@@ -288,18 +321,26 @@ export function portfolioStats(entries) {
       : 1;
     ev += expectedValue(e.betType === 'ibet' ? 'ibet' : 'ordinary', e.pool, group)
       * stake * (e.betType === 'ibet' ? 1 : units);
-    varianceSum += variance(e.betType === 'ibet' ? 'ibet' : 'ordinary', e.pool, group)
-      * stake * stake * units;
     cost += slipCost(e) ?? 0;
+    const table = e.betType === 'ibet'
+      ? IBET_PRIZES[group][e.pool]
+      : ORDINARY_PRIZES[e.pool];
+    const contribution = payoutVector(table, stake);
     coveredNumbers(e).forEach(n => {
       unionNumbers.add(n);
       if (e.pool === 'big') bigNumbers.add(n);
+      let combined = payoutsByNumber.get(n);
+      if (!combined) {
+        combined = PRIZE_SLOTS.map(() => 0);
+        payoutsByNumber.set(n, combined);
+      }
+      for (let c = 0; c < PRIZE_SLOTS.length; c++) combined[c] += contribution[c];
     });
   }
   return {
     cost,
     ev,
-    sd: Math.sqrt(varianceSum),
+    sd: Math.sqrt(drawVariance([...payoutsByNumber.values()])),
     pAnyPrize: pAnyPrizeMixed(bigNumbers.size, unionNumbers.size),
     distinctNumbers: unionNumbers.size,
   };

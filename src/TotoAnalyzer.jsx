@@ -815,12 +815,30 @@ function formatExactHitProbability(probability) {
   return percentage > 0 && percentage < 0.1 ? '<0.1%' : `${percentage.toFixed(1)}%`;
 }
 
+function countCombinations(a, b) {
+  if (b < 0 || b > a) return 0;
+  let r = 1;
+  for (let i = 0; i < b; i++) r = r * (a - i) / (i + 1);
+  return Math.round(r);
+}
+
+// A 6-number line covers this many m-subsets with at least t matches.
+function maxSubsetsCoveredByLine(n, t, m) {
+  if (n < 6) return 0;
+  let maxCover = 0;
+  for (let j = t; j <= Math.min(6, m); j++) maxCover += countCombinations(6, j) * countCombinations(n - 6, m - j);
+  return maxCover;
+}
+
 // Greedy covering-wheel line count: minimum lines so that if m of the n pool
 // numbers are drawn, at least one line contains >= t of them. Returns line count
 // or null if it cannot cover within MAX_LINES. Mirrors the generator's algorithm.
 function coveringLineCount(pool, t, m, cap = 300) {
   const n = pool.length;
   if (t > m || t > 6 || t < 1 || m < t || m > n) return null;
+  const MAX_LINES = cap;
+  const maxCover = maxSubsetsCoveredByLine(n, t, m);
+  if (maxCover <= 0 || Math.ceil(countCombinations(n, m) / maxCover) > MAX_LINES) return null;
   const popcount = (x) => { let c = 0; while (x) { c += x & 1; x >>= 1; } return c; };
   const lines = [];
   const pick = (start, k, mask) => {
@@ -849,8 +867,8 @@ function coveringLineCount(pool, t, m, cap = 300) {
   const uncovered = new Set(subs.map((_, index) => index));
   const remainingCounts = lineSubsets.map((covered) => covered.length);
   const chosen = [];
-  const MAX_LINES = cap;
   while (uncovered.size > 0 && chosen.length < MAX_LINES) {
+    if (chosen.length + Math.ceil(uncovered.size / maxCover) > MAX_LINES) break;
     let bestIndex = -1, bestCov = -1;
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
       const cov = remainingCounts[lineIndex];
@@ -944,6 +962,8 @@ function TotoAnalyzerApp() {
   // Planner + Wheeling State (shared selector)
 
   const [betNumbers, setBetNumbers] = useState([]);
+
+  const [suggestionMeta, setSuggestionMeta] = useState(null);
 
   const [wheelMode, setWheelMode] = useState('full'); // 'full' = System entry, 'abbrev' = covering wheel
 
@@ -1098,13 +1118,21 @@ function TotoAnalyzerApp() {
     setCopyMsg('');
   };
 
-  const updateBetNumbers = (nums) => {
+  const updateBetNumbers = (nums, meta = null) => {
     setBetNumbers(nums);
+    setSuggestionMeta(meta);
     clearWheelOutput();
   };
 
-  const handleLoadIntoPlanner = (nums) => {
-    updateBetNumbers(nums.slice().sort((a, b) => a - b));
+  const handleLoadIntoPlanner = (nums, meta) => {
+    const normalizedMeta = meta && typeof meta === 'object'
+      ? {
+          id: meta.id ?? null,
+          label: meta.label ?? null,
+          sourceDrawNos: Array.isArray(meta.sourceDrawNos) ? meta.sourceDrawNos.slice() : [],
+        }
+      : null;
+    updateBetNumbers(nums.slice().sort((a, b) => a - b), normalizedMeta);
     pendingScrollToRoiRef.current = true;
   };
 
@@ -1284,6 +1312,14 @@ function TotoAnalyzerApp() {
 
 
 
+  const reusedSourceDrawNos = useMemo(() => {
+    if (!suggestionMeta || !Array.isArray(suggestionMeta.sourceDrawNos)) return [];
+    const activeDrawNos = new Set((activeDraws || []).map(draw => draw.drawNo));
+    return suggestionMeta.sourceDrawNos.filter((drawNo, index, arr) => activeDrawNos.has(drawNo) && arr.indexOf(drawNo) === index);
+  }, [suggestionMeta, activeDraws]);
+
+
+
   const generateWheel = () => {
 
     if (betNumbers.length < 6) return;
@@ -1332,6 +1368,42 @@ function TotoAnalyzerApp() {
 
     }
 
+    const MAX_LINES = 300;
+
+    const maxCover = maxSubsetsCoveredByLine(n, t, m);
+
+    const subsetCount = countCombinations(n, m);
+
+    const minLinesNeeded = maxCover > 0 ? Math.ceil(subsetCount / maxCover) : Infinity;
+
+    if (minLinesNeeded > MAX_LINES) {
+
+      setGeneratedWheel([]);
+
+      setWheelMeta({
+
+        mode: 'abbrev',
+
+        lines: 0,
+
+        cost: 0,
+
+        guarantee: null,
+
+        verified: false,
+
+        fullSystemLines: countCombinations(n, 6),
+
+        error: maxCover > 0
+          ? `Coverage incomplete: each 6-number line can cover at most ${maxCover} of ${subsetCount} cases, so at least ${minLinesNeeded} lines would be needed (maximum ${MAX_LINES}). No lines were generated. Choose Full System or a less demanding guarantee.`
+          : `Coverage incomplete: no 6-number line can cover any case (maximum ${MAX_LINES}). No lines were generated. Choose Full System or a less demanding guarantee.`,
+
+      });
+
+      return;
+
+    }
+
     const popcount = (x) => { let c = 0; while (x) { c += x & 1; x >>= 1; } return c; };
 
     const idx = {}; pool.forEach((v, i) => { idx[v] = i; });
@@ -1372,9 +1444,9 @@ function TotoAnalyzerApp() {
 
     const chosen = [];
 
-    const MAX_LINES = 300;
-
     while (uncovered.size > 0 && chosen.length < MAX_LINES) {
+
+      if (chosen.length + Math.ceil(uncovered.size / maxCover) > MAX_LINES) break;
 
       let best = -1, bestCov = -1;
 
@@ -1421,7 +1493,7 @@ function TotoAnalyzerApp() {
         guarantee: null,
         verified: false,
         fullSystemLines: fullLines,
-        error: `Coverage incomplete: ${uncovered.size} of ${subs.length} cases remain uncovered after ${chosen.length} lines (maximum ${MAX_LINES}). No lines were generated. Choose Full System or a less demanding guarantee.`,
+        error: `Coverage incomplete: ${uncovered.size} of ${subs.length} cases remain uncovered after ${chosen.length} lines (maximum ${MAX_LINES}); each line can cover at most ${maxCover} cases, so at least ${minLinesNeeded} lines are needed. No lines were generated. Choose Full System or a less demanding guarantee.`,
       });
       return;
     }
@@ -2087,7 +2159,18 @@ function TotoAnalyzerApp() {
 
                 <h3 className="text-lg font-bold text-white mb-2 border-b border-slate-800 pb-3 flex items-center gap-2">💰 ROI & Prize Simulator</h3>
 
-                <p className="text-xs text-slate-400 mb-6">If you played this exact System {betNumbers.length} combination consistently over the last <strong>{roiSimulation.draws}</strong> recorded draws.</p>
+                {suggestionMeta && reusedSourceDrawNos.length > 0 && (
+                  <div role="alert" className="mb-4 rounded-lg border border-amber-500/80 bg-amber-950/50 px-3 py-2.5 text-xs text-amber-100 leading-relaxed break-words">
+                    <div className="font-bold text-amber-300">Look-ahead / hindsight warning</div>
+                    <p className="mt-1">
+                      This loaded suggestion{suggestionMeta.label ? ` (${suggestionMeta.label})` : ''} was derived from recent draw{reusedSourceDrawNos.length === 1 ? '' : 's'} <strong className="text-amber-200">{reusedSourceDrawNos.map(no => `#${no}`).join(', ')}</strong>, which this simulation also replays. Scoring a suggestion against the draws it was built from is hindsight, not strategy performance.
+                    </p>
+                  </div>
+                )}
+
+                <p className="text-xs text-slate-400 mb-2 leading-relaxed">Hypothetical fixed-ticket replay: if you had played this exact System {betNumbers.length} combination consistently over the last <strong>{roiSimulation.draws}</strong> recorded draws. Past draws are independent; this replay is not a prediction or guarantee of future results.</p>
+
+                <p className="text-xs text-slate-400 mb-6 leading-relaxed">Simulator assumes fixed payouts per winning line: Group 1 $1,000,000; Group 2 $100,000; Group 3 $3,000; Group 4 $300; Group 5 $50; Group 6 $25; Group 7 $10. Actual payouts vary by draw.</p>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
 
@@ -2151,7 +2234,7 @@ function TotoAnalyzerApp() {
 
                 <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl">
 
-                  <h3 className="text-2xl font-bold text-white mb-4 border-b border-slate-800 pb-3 flex items-center gap-2">🕒 Most Recent 10 Draws Overlap</h3>
+                  <h3 className="text-2xl font-bold text-white mb-4 border-b border-slate-800 pb-3 flex items-center gap-2">🕒 {recentFilter > 1 ? `Most Recent 10 Draws with ≥${recentFilter} Matches` : 'Most Recent 10 Matching Draws'}</h3>
 
                   <div className="flex flex-wrap gap-1.5 mb-4">
 

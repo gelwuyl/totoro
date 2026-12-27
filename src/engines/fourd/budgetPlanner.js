@@ -6,7 +6,7 @@
 // outcome distribution — how often you win something, and how big the swings
 // are.
 
-import { slipCost, portfolioStats, expectedValue, variance, ibetGroup, permCount, coveredNumbers } from './betMath.js';
+import { slipCost, portfolioStats, expectedValue, ibetGroup, permCount, coveredNumbers } from './betMath.js';
 
 export const MODES = {
   max_ev: {
@@ -100,15 +100,12 @@ function scoreEntry(entry, mode) {
       return k / perDollarCost;
     }
     case 'min_variance': {
-      // Reward smoothness PER DOLLAR. An entry's $1 units are independent, so
-      // its total variance scales linearly with units (SD with √units); the
-      // iBet variance is already whole-entry. Normalising SD by cost means a
-      // $24 System ticket (SD ≈ 119, ≈ 4.96 per dollar) correctly outscores a
-      // $1 Ordinary entry (SD 24.28 per dollar).
-      const units = entry.betType === 'system' ? permCount(entry.number)
-        : entry.betType === 'roll' ? 10 : 1;
-      const sd = Math.sqrt(
-        variance(entry.betType === 'ibet' ? 'ibet' : 'ordinary', entry.pool, group) * units);
+      // Reward smoothness PER DOLLAR using the exact single-entry payout SD.
+      // Covered numbers share each draw, so whole-entry variance is not a
+      // simple √units scaling. Normalising SD by cost keeps the per-dollar
+      // comparison: a $24 System ticket (exact SD ≈ 118.83, ≈ 4.95/$) beats
+      // a $1 Ordinary entry (SD 24.28/$).
+      const sd = portfolioStats([{ ...entry, stake: 1 }]).sd;
       const evTotal = entry.betType === 'ibet' ? ev
         : ev * (entry.betType === 'system' ? permCount(entry.number)
           : entry.betType === 'roll' ? 10 : 1);
