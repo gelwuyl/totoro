@@ -32,12 +32,20 @@ import {
   isValidDraw as totoIsValidDraw, parseTotoCSV, drawPool, computeLookbackRows,
   computeRollingBasket, buildSystemSuggestions, computeWalkForwardBaseline,
 } from '../src/engines/toto/lookback.js';
-import {
-  MAX_K as PREVIEW_MAX_K,
-  computeLookbackRows as computePreviewLookbackRows,
-  computeWalkForwardBaseline as computePreviewWalkForwardBaseline,
-  buildSystemSuggestions as buildPreviewSystemSuggestions,
-} from '../.claude/references/toto-baseline/lookback.preview.js';
+
+// Preview-only K=6 module is gitignored. Resolve it dynamically so a clean
+// checkout still runs all base engine checks instead of failing module loading.
+const previewLookbackPath = new URL('../.claude/references/toto-baseline/lookback.preview.js', import.meta.url);
+let previewLookback = null;
+if (fs.existsSync(previewLookbackPath)) {
+  try {
+    previewLookback = await import(previewLookbackPath.href);
+  } catch (err) {
+    console.warn(`Preview lookback module could not be loaded; preview K=6 checks skipped (${err.message})`);
+  }
+} else {
+  console.log('Preview lookback module not present; preview K=6 checks skipped (clean checkout).');
+}
 
 let passed = 0;
 let failed = 0;
@@ -1443,15 +1451,20 @@ const K6_FIXTURE = [
   mkT(102, [36, 37, 38, 39, 40, 41], 42),
   mkT(101, [1, 43, 44, 45, 46, 47], 48),
 ];
-const previewK5Lookback = computePreviewLookbackRows(K6_FIXTURE, 5, true)[0];
-const previewK6Lookback = computePreviewLookbackRows(K6_FIXTURE, 6, true)[0];
-check('preview K=6 lookback includes the sixth source draw; K=5 control has no echo',
-  PREVIEW_MAX_K === 6 && previewK5Lookback.priorDraws.length === 5 && previewK5Lookback.matchCount === 0
-  && previewK6Lookback.priorDraws.length === 6 && previewK6Lookback.hasWindow === true
-  && sameArr(previewK6Lookback.matched, [1]) && previewK6Lookback.nearestLag === 6
-  && previewK6Lookback.links.length === 1 && previewK6Lookback.links[0].num === 1
-  && previewK6Lookback.links[0].lag === 6 && previewK6Lookback.links[0].drawNo === 101,
-  JSON.stringify({ k5: previewK5Lookback.matched, k6: previewK6Lookback.links }));
+if (previewLookback) {
+  const { MAX_K: PREVIEW_MAX_K, computeLookbackRows: computePreviewLookbackRows } = previewLookback;
+  const previewK5Lookback = computePreviewLookbackRows(K6_FIXTURE, 5, true)[0];
+  const previewK6Lookback = computePreviewLookbackRows(K6_FIXTURE, 6, true)[0];
+  check('preview K=6 lookback includes the sixth source draw; K=5 control has no echo',
+    PREVIEW_MAX_K === 6 && previewK5Lookback.priorDraws.length === 5 && previewK5Lookback.matchCount === 0
+    && previewK6Lookback.priorDraws.length === 6 && previewK6Lookback.hasWindow === true
+    && sameArr(previewK6Lookback.matched, [1]) && previewK6Lookback.nearestLag === 6
+    && previewK6Lookback.links.length === 1 && previewK6Lookback.links[0].num === 1
+    && previewK6Lookback.links[0].lag === 6 && previewK6Lookback.links[0].drawNo === 101,
+    JSON.stringify({ k5: previewK5Lookback.matched, k6: previewK6Lookback.links }));
+} else {
+  console.log('  skip  preview K=6 lookback check — lookback.preview.js not present');
+}
 const fxRows3 = computeLookbackRows(FX, 3, true);
 const r105 = fxRows3[0];
 const r104 = fxRows3[1];
@@ -1699,26 +1712,34 @@ const wfClose = (a, b) => Math.abs(a - b) < 1e-9;
 
 // K=6 has one target (107) and six source draws. Their union is 42 balls;
 // only ball 1 repeats in the target's 7-ball pool, so expectedAvg = 7*42/49 = 6.
-const previewK6WalkForward = computePreviewWalkForwardBaseline(K6_FIXTURE, true);
-const previewK6BacktestRow = previewK6WalkForward.byK[5];
-const previewK6Reference = referenceBaseline(K6_FIXTURE, true, 6, buildPreviewSystemSuggestions);
-check('preview K=6 backtest has one interval and hand-derived sixth-window metrics',
-  previewK6WalkForward.totalDraws === 7 && previewK6WalkForward.byK.length === 6
-  && previewK6BacktestRow && previewK6BacktestRow.k === 6 && previewK6BacktestRow.intervals === 1
-  && wfClose(previewK6BacktestRow.avgBasket, 42) && wfClose(previewK6BacktestRow.actualAvg, 1)
-  && wfClose(previewK6BacktestRow.expectedAvg, 6) && wfClose(previewK6BacktestRow.zeroPct, 0),
-  JSON.stringify(previewK6BacktestRow));
-check('preview K=6 backtest matches the independent per-prefix reference for every metric and strategy',
-  previewK6BacktestRow && previewK6BacktestRow.intervals === previewK6Reference.n
-  && wfClose(previewK6BacktestRow.avgBasket, previewK6Reference.basket / previewK6Reference.n)
-  && wfClose(previewK6BacktestRow.actualAvg, previewK6Reference.actual / previewK6Reference.n)
-  && wfClose(previewK6BacktestRow.expectedAvg, previewK6Reference.expected / previewK6Reference.n)
-  && wfClose(previewK6BacktestRow.zeroPct, (previewK6Reference.zero / previewK6Reference.n) * 100)
-  && wfClose(previewK6BacktestRow.sys7AvgHits, previewK6Reference.s7 / previewK6Reference.n)
-  && wfClose(previewK6BacktestRow.sys8AvgHits, previewK6Reference.s8 / previewK6Reference.n)
-  && ['recency', 'band', 'cluster'].every((key) => wfClose(previewK6BacktestRow.byStrategy[key].s7, previewK6Reference.st[key][0] / previewK6Reference.n)
-    && wfClose(previewK6BacktestRow.byStrategy[key].s8, previewK6Reference.st[key][1] / previewK6Reference.n)),
-  JSON.stringify({ row: previewK6BacktestRow, reference: previewK6Reference }));
+if (previewLookback) {
+  const {
+    computeWalkForwardBaseline: computePreviewWalkForwardBaseline,
+    buildSystemSuggestions: buildPreviewSystemSuggestions,
+  } = previewLookback;
+  const previewK6WalkForward = computePreviewWalkForwardBaseline(K6_FIXTURE, true);
+  const previewK6BacktestRow = previewK6WalkForward.byK[5];
+  const previewK6Reference = referenceBaseline(K6_FIXTURE, true, 6, buildPreviewSystemSuggestions);
+  check('preview K=6 backtest has one interval and hand-derived sixth-window metrics',
+    previewK6WalkForward.totalDraws === 7 && previewK6WalkForward.byK.length === 6
+    && previewK6BacktestRow && previewK6BacktestRow.k === 6 && previewK6BacktestRow.intervals === 1
+    && wfClose(previewK6BacktestRow.avgBasket, 42) && wfClose(previewK6BacktestRow.actualAvg, 1)
+    && wfClose(previewK6BacktestRow.expectedAvg, 6) && wfClose(previewK6BacktestRow.zeroPct, 0),
+    JSON.stringify(previewK6BacktestRow));
+  check('preview K=6 backtest matches the independent per-prefix reference for every metric and strategy',
+    previewK6BacktestRow && previewK6BacktestRow.intervals === previewK6Reference.n
+    && wfClose(previewK6BacktestRow.avgBasket, previewK6Reference.basket / previewK6Reference.n)
+    && wfClose(previewK6BacktestRow.actualAvg, previewK6Reference.actual / previewK6Reference.n)
+    && wfClose(previewK6BacktestRow.expectedAvg, previewK6Reference.expected / previewK6Reference.n)
+    && wfClose(previewK6BacktestRow.zeroPct, (previewK6Reference.zero / previewK6Reference.n) * 100)
+    && wfClose(previewK6BacktestRow.sys7AvgHits, previewK6Reference.s7 / previewK6Reference.n)
+    && wfClose(previewK6BacktestRow.sys8AvgHits, previewK6Reference.s8 / previewK6Reference.n)
+    && ['recency', 'band', 'cluster'].every((key) => wfClose(previewK6BacktestRow.byStrategy[key].s7, previewK6Reference.st[key][0] / previewK6Reference.n)
+      && wfClose(previewK6BacktestRow.byStrategy[key].s8, previewK6Reference.st[key][1] / previewK6Reference.n)),
+    JSON.stringify({ row: previewK6BacktestRow, reference: previewK6Reference }));
+} else {
+  console.log('  skip  preview K=6 walk-forward checks — lookback.preview.js not present');
+}
 const wfBonus = computeWalkForwardBaseline(D, true);
 const wfMain = computeWalkForwardBaseline(D, false);
 const pin = (x, v) => Math.abs(x - v) < 5.1e-4;
