@@ -30,7 +30,8 @@ export function buildCoveringWheel(pool, t, m, cap = 300) {
   const poolOk = Array.isArray(pool)
     && pool.every(v => Number.isInteger(v) && v >= 1 && v <= 49)
     && new Set(pool).size === pool.length;
-  if (!poolOk || t > m || t > 6 || t < 1 || m < t || m > n) {
+  if (!poolOk || !Number.isInteger(t) || !Number.isInteger(m)
+    || t > m || t > 6 || t < 1 || m < t || m > n) {
     return { valid: false, verified: false, reason: 'invalid', lines: [], lineCount: 0, uncoveredCount: 0, totalCases: 0, maxCover: 0, minLinesNeeded: null, cap: MAX_LINES };
   }
   const totalCases = countCombinations(n, m);
@@ -87,7 +88,7 @@ export function buildCoveringWheel(pool, t, m, cap = 300) {
     }
   }
   const chosenMasks = chosenIndexes.map((lineIndex) => lineMasks[lineIndex]);
-  const verified = subs.every((s) => chosenMasks.some((l) => popcount(s & l) >= t));
+  const verified = subs.length > 0 && subs.every((s) => chosenMasks.some((l) => popcount(s & l) >= t));
   const lines = chosenMasks.map((mask) => pool.filter((_, i) => (mask >> i) & 1));
   const result = {
     valid: true,

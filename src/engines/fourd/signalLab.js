@@ -25,7 +25,7 @@ export function validateReport(report) {
   if (!report || typeof report !== 'object') return { ok: false, errors: ['report is not an object'] };
   const need = (cond, msg) => { if (!cond) errors.push(msg); };
   need(typeof report.generatedAt === 'string', 'missing generatedAt');
-  need(Number.isFinite(report.drawsAnalyzed), 'missing drawsAnalyzed');
+  need(Number.isSafeInteger(report.drawsAnalyzed) && report.drawsAnalyzed >= 0, 'drawsAnalyzed invalid');
   if (report.testSteps !== undefined) {
     need(Number.isSafeInteger(report.testSteps) && report.testSteps >= 0, 'testSteps invalid');
   }
@@ -42,8 +42,9 @@ export function validateReport(report) {
     need(b.baseline === 'uniform', `battery[${i}] ${label}: uniform baseline is mandatory`);
     need(b.metric && Number.isFinite(b.metric.model) && Number.isFinite(b.metric.baseline),
       `battery[${i}] ${label}: metric.model/baseline missing`);
-    need(b.calibration && Number.isFinite(b.calibration.ece), `battery[${i}] ${label}: calibration ECE missing`);
-    need(Number.isFinite(b.fdrQ), `battery[${i}] ${label}: FDR q-value missing`);
+    need(b.calibration && Number.isFinite(b.calibration.ece) && b.calibration.ece >= 0 && b.calibration.ece <= 1,
+      `battery[${i}] ${label}: calibration ECE missing`);
+    need(Number.isFinite(b.fdrQ) && b.fdrQ >= 0 && b.fdrQ <= 1, `battery[${i}] ${label}: FDR q-value missing`);
     need(['no-edge', 'inconclusive', 'suspicious'].includes(b.verdict), `battery[${i}] ${label}: invalid verdict`);
   }
   need(report.overall && ['no-edge', 'inconclusive', 'suspicious'].includes(report.overall.verdict),
@@ -52,7 +53,7 @@ export function validateReport(report) {
 }
 
 const VERDICT_COPY = {
-  'no-edge': 'No predictive edge found — performance indistinguishable from chance.',
+  'no-edge': 'No tested model demonstrated an advantage over the uniform baseline.',
   'inconclusive': 'Result inconclusive — not enough evidence either way.',
   'suspicious': 'Anomaly flagged — treat with heavy scepticism; single backtests mislead.',
 };

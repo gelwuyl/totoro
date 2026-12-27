@@ -111,7 +111,7 @@ function DrawCard({ draw }) {
 // component performs no bet math of its own.
 
 const STYLE_CHIPS = [
-  { id: 'odds', label: 'Best odds of a win' },
+  { id: 'odds', label: 'iBet vs all-Big', title: 'Compares your current slip, all-in iBet Big and all-Big at the same price; offers or moves only when any-prize chance rises.' },
   { id: 'swing', label: 'Biggest swing' },
   { id: 'smooth', label: 'Smoother ride' },
   { id: 'both', label: 'Both pools 2:1' },
@@ -503,7 +503,9 @@ function PlannerTab({
     }
     setBetGrid(grid);
     if (status === 'moved_to_big') {
-      setNote(`Moved all ${money(total)} to Big at the same cost — higher any-prize chance than iBet Big (${chancePct(bigP)} from ${bigDistinct} numbers vs ${chancePct(candidateP)} from ${candidateDistinct} numbers).`, grid);
+      setNote(candidateP == null || candidateDistinct == null
+        ? `Moved all ${money(total)} to Big at the same cost — higher any-prize chance (${chancePct(bigP)} from ${bigDistinct} numbers, was ${chancePct(currentP)} from ${currentDistinct} numbers).`
+        : `Moved all ${money(total)} to Big at the same cost — higher any-prize chance than iBet Big (${chancePct(bigP)} from ${bigDistinct} numbers vs ${chancePct(candidateP)} from ${candidateDistinct} numbers).`, grid);
     } else if (status === 'moved_to_ibet') {
       setNote(`Moved all ${money(total)} into the iBet bet — it keeps or improves your any-prize chance (${chancePct(currentP)} → ${chancePct(candidateP)}, ${currentDistinct} → ${candidateDistinct} numbers). Other bets zeroed (still selected).`, grid);
     } else if (mode === 'swing') {
@@ -652,7 +654,7 @@ function PlannerTab({
           </div>
           <div className="flex flex-wrap gap-1.5">
             {STYLE_CHIPS.map(c => (
-              <Chip key={c.id} onClick={() => rebalance(c.id)}>{c.label}</Chip>
+              <Chip key={c.id} onClick={() => rebalance(c.id)} title={c.title}>{c.label}</Chip>
             ))}
           </div>
           {activeOffer != null ? (
@@ -819,10 +821,10 @@ function PlannerTab({
 
         <div className="mt-3 border-t border-emerald-800/30 pt-3 text-xs leading-relaxed text-slate-300">
           {summary.costPerDraw === 0 || summary.rtp === null
-            ? <>Fixed odds: <b className="text-slate-100">Big returns 65.9¢ per $1 · Small 58.0¢</b> — on average, whatever you bet.</>
+            ? <>Fixed odds: <b className="text-slate-100">Big returns 65.9¢ per $1 · Small 58.0¢</b> — no bet has a positive expected return.</>
             : <>Honest price: every $1 here returns about <b className="text-slate-100">{(summary.rtp * 100).toFixed(1)}¢</b> on
               average (Big 65.9¢ / Small 58.0¢). Expected loss ≈ <b className="text-slate-100">{money(summary.expectedLoss)}</b> on
-              this slip — <b className="text-slate-100">no bet changes it</b>.</>}
+              this slip — <b className="text-slate-100">no bet has a positive expected return</b>.</>}
         </div>
       </div>
 

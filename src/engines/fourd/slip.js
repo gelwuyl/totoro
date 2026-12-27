@@ -453,15 +453,16 @@ function reshapeSelected(grid, mode, number) {
 // Budget check chip actions. Never touches DESELECTED rows (remembered stakes
 // survive untouched) or clause-2.5-not-offered rows. Prices active rows via
 // legCostPerDraw so System Entry (×perms) and 4D Roll (×10) conserve actual
-// per-draw spend when moving into iBet. For mode 'odds' ("Best odds of a win"),
+// per-draw spend when moving into iBet. For mode 'odds' ("iBet vs all-Big"),
 // compares exact any-prize chance (portfolioStats over legEntries) of the
 // current slip, an all-in iBet Big at the same total and the same-price
 // all-Big reshape: iBet is offered/moved only when it is at least as good as
-// both; if all-Big is strictly best it returns that reshaped grid
-// ('moved_to_big'); otherwise the grid is untouched ('worse_ibet'). Returns
+// both (and offered on the number); if all-Big is strictly best it returns
+// that reshaped grid ('moved_to_big'); otherwise the grid is untouched
+// ('worse_ibet', or 'not_offered' on a one-perm number). Returns
 // { grid, status, total } plus comparison figures { currentP, candidateP,
 // currentDistinct, candidateDistinct, bigP, bigDistinct } on 'odds' outcomes
-// (except not_offered/empty/exceeds_cap).
+// (except empty/exceeds_cap; iBet fields are null when not offered).
 export function rebalanceBetGrid(grid, mode, number) {
   const activeTypes = LEG_TYPES.filter(t => grid?.[t]?.selected === true
     && !legNotOffered({ type: t }, number)
@@ -472,24 +473,22 @@ export function rebalanceBetGrid(grid, mode, number) {
   }, 0);
 
   if (mode === 'odds') {
-    // Guard iBet FIRST: on a one-perm number (clause 2.5) the offer must
-    // never fire and no stake may move, even when only iBet/System had stakes.
-    if (legNotOffered({ type: 'ibet' }, number)) {
-      return { grid, status: 'not_offered', total };
-    }
-    if (total === 0) return { grid, status: 'empty', total: 0 };
-    if (total > MAX_LEG_STAKE) {
+    // "iBet vs all-Big" compares the current slip, an all-in iBet Big leg at
+    // the same total and the same-price all-Big reshape. On a one-perm number
+    // (clause 2.5) iBet is not offered, but all-Big is still a valid move:
+    // evaluate it before refusing with 'not_offered'. The offer must never
+    // fire on a one-perm number.
+    const ibetOffered = !legNotOffered({ type: 'ibet' }, number);
+    if (ibetOffered && total === 0) return { grid, status: 'empty', total: 0 };
+    if (ibetOffered && total > MAX_LEG_STAKE) {
       return { grid, status: 'exceeds_cap', total };
     }
-    // Quick "Best odds of a win" must never LOWER any-prize chance: compare
-    // the exact engine figure for the active rows against one all-in iBet Big
-    // leg and against the same-price all-Big reshape. iBet is offered/moved
-    // only when it is at least as good as both; when all-Big is strictly best
-    // (e.g. a Roll Small slip: 10 Big numbers vs iBet's 4 perms) move there.
     const currentStats = portfolioStats(activeTypes.flatMap(
       t => legEntries({ type: t, ...legStakes(grid[t]) }, number),
     ));
-    const candidateStats = portfolioStats(legEntries({ type: 'ibet', big: total, small: 0 }, number));
+    const candidateStats = ibetOffered
+      ? portfolioStats(legEntries({ type: 'ibet', big: total, small: 0 }, number))
+      : null;
     const bigRes = reshapeSelected(grid, 'smooth', number);
     const bigStats = bigRes.ok
       ? portfolioStats(LEG_TYPES.filter(t => bigRes.grid?.[t]?.selected === true
@@ -498,14 +497,15 @@ export function rebalanceBetGrid(grid, mode, number) {
       : null;
     const comparison = {
       currentP: currentStats.pAnyPrize,
-      candidateP: candidateStats.pAnyPrize,
+      candidateP: candidateStats ? candidateStats.pAnyPrize : null,
       currentDistinct: currentStats.distinctNumbers,
-      candidateDistinct: candidateStats.distinctNumbers,
+      candidateDistinct: candidateStats ? candidateStats.distinctNumbers : null,
       bigP: bigStats ? bigStats.pAnyPrize : null,
       bigDistinct: bigStats ? bigStats.distinctNumbers : null,
     };
     const TOL = 1e-12;
-    const ibetIsBest = comparison.candidateP >= comparison.currentP - TOL
+    const ibetIsBest = ibetOffered
+      && comparison.candidateP >= comparison.currentP - TOL
       && (bigStats == null || comparison.candidateP >= bigStats.pAnyPrize - TOL);
     if (ibetIsBest) {
       if (grid?.ibet?.selected !== true) {
@@ -520,10 +520,11 @@ export function rebalanceBetGrid(grid, mode, number) {
         ...comparison,
       };
     }
-    if (bigStats && comparison.bigP > comparison.candidateP + TOL
-      && comparison.bigP > comparison.currentP + TOL) {
+    if (bigStats && comparison.bigP > comparison.currentP + TOL
+      && (comparison.candidateP == null || comparison.bigP > comparison.candidateP + TOL)) {
       return { grid: bigRes.grid, status: 'moved_to_big', total, ...comparison };
     }
+    if (!ibetOffered) return { grid, status: 'not_offered', total, ...comparison };
     return { grid, status: 'worse_ibet', total, ...comparison };
   }
 

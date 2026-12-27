@@ -26,7 +26,7 @@ import {
   createBetGrid, toggleBetType, setBetStake, selectedLegsFromGrid,
   rebalanceBetGrid, applyAddIbet, serializeBetGrid, draftForValue, offerForSlip,
 } from '../src/engines/fourd/slip.js';
-import { validateReport } from '../src/engines/fourd/signalLab.js';
+import { validateReport, verdictCopy } from '../src/engines/fourd/signalLab.js';
 import { FOURD_SEED_DRAWS } from '../src/fourd/seedDraws.js';
 import {
   isValidDraw as totoIsValidDraw, parseTotoCSV, drawPool, computeLookbackRows,
@@ -1136,6 +1136,51 @@ check('R2 round-8: remainder of rRollSmall1112 (unused stake elsewhere) untouche
   && rRollSmall1112.grid.ordinary.small === gRollSmall1112.ordinary.small
   && gRollSmall1112.roll.small === 1 && gRollSmall1112.roll.big === 0);
 
+// -- R2 round-9: on a one-perm number iBet is not offered (clause 2.5), but
+//    all-Big is still a valid same-price move and must be evaluated.
+const gRollSmall1111 = (() => {
+  let g = toggleBetType(g0, 'roll');
+  g = setBetStake(g, 'roll', 'small', 1);
+  return g;
+})();
+const rRollSmall1111 = rebalanceBetGrid(gRollSmall1111, 'odds', '1111');
+check("R2 round-9: odds on 1111 Roll Small $1 ($10, iBet not offered): all-Big still moves — 'moved_to_big'",
+  rRollSmall1111.status === 'moved_to_big' && rRollSmall1111.total === 10
+  && rRollSmall1111.grid.roll.big === 1 && rRollSmall1111.grid.roll.small === 0
+  && rRollSmall1111.candidateP === null && rRollSmall1111.candidateDistinct === null
+  && close(rRollSmall1111.bigP, pAnyPrize(10), 1e-12) && rRollSmall1111.bigDistinct === 10
+  && close(rRollSmall1111.currentP, pAnyPrize(10, 'small'), 1e-12)
+  && rRollSmall1111.bigP > rRollSmall1111.currentP,
+  JSON.stringify({ s: rRollSmall1111.status, bp: rRollSmall1111.bigP, cp: rRollSmall1111.currentP }));
+const gRollBig1111 = (() => {
+  let g = toggleBetType(g0, 'roll');
+  g = setBetStake(g, 'roll', 'big', 1);
+  return g;
+})();
+const rRollBig1111 = rebalanceBetGrid(gRollBig1111, 'odds', '1111');
+check("R2 round-9: odds on 1111 Roll Big $1 (already all-Big, iBet not offered): 'not_offered', untouched",
+  rRollBig1111.status === 'not_offered' && rRollBig1111.grid === gRollBig1111
+  && rRollBig1111.total === 10 && rRollBig1111.candidateP === null
+  && close(rRollBig1111.bigP, rRollBig1111.currentP, 1e-12));
+// The renamed chip ("iBet vs all-Big") compares only current, all-Big and
+// all-in iBet Big; mixed allocations are out of its stated scope. 1234 Roll
+// Big $1 + Ordinary Big $1 = $11: all-in iBet-24 = 5.38% > all-Big 10 numbers.
+const gRollPlusOrd1234 = (() => {
+  let g = toggleBetType(g0, 'ordinary');
+  g = setBetStake(g, 'ordinary', 'big', 1);
+  g = toggleBetType(g, 'roll');
+  g = setBetStake(g, 'roll', 'big', 1);
+  return g;
+})();
+const rRollPlusOrd1234 = rebalanceBetGrid(gRollPlusOrd1234, 'odds', '1234');
+check('R2 round-9: 1234 Roll Big $1 + Ordinary Big $1 ($11) compares current/all-Big vs all-in iBet; offer_ibet 24 perms',
+  rRollPlusOrd1234.status === 'offer_ibet' && rRollPlusOrd1234.total === 11
+  && close(rRollPlusOrd1234.candidateP, pAnyPrize(24), 1e-12)
+  && close(rRollPlusOrd1234.bigP, pAnyPrize(10), 1e-12)
+  && close(rRollPlusOrd1234.currentP, pAnyPrize(10), 1e-12)
+  && rRollPlusOrd1234.candidateP > rRollPlusOrd1234.bigP,
+  JSON.stringify({ s: rRollPlusOrd1234.status, c: rRollPlusOrd1234.candidateP, b: rRollPlusOrd1234.bigP }));
+
 const g8 = (() => {
   let g = toggleBetType(g0, 'ordinary');
   g = setBetStake(g, 'ordinary', 'big', 2);
@@ -1422,6 +1467,19 @@ for (const [ts, label] of [
 }
 check('valid safe-integer testSteps and missing testSteps both accepted',
   validateReport({ ...goodReport, testSteps: 414 }).ok && validateReport(goodReport).ok);
+for (const [draws, label] of [[-4, 'negative'], [1.5, 'fractional'], ['470', 'string'], [null, 'null']]) {
+  const result = validateReport({ ...goodReport, drawsAnalyzed: draws });
+  check(`drawsAnalyzed ${label} rejected`, !result.ok && result.errors.some(e => e.includes('drawsAnalyzed')), JSON.stringify(result.errors));
+}
+for (const [fdrQ, label] of [[9, 'above 1'], [-0.1, 'below 0'], [Infinity, 'Infinity']]) {
+  const result = validateReport({ ...goodReport, battery: [{ ...goodReport.battery[0], fdrQ }] });
+  check(`fdrQ ${label} rejected`, !result.ok && result.errors.some(e => e.includes('FDR')), JSON.stringify(result.errors));
+}
+for (const [ece, label] of [[-2, 'negative'], [1.5, 'above 1'], [NaN, 'NaN']]) {
+  const result = validateReport({ ...goodReport, battery: [{ ...goodReport.battery[0], calibration: { ece, bins: [] } }] });
+  check(`calibration ece ${label} rejected`, !result.ok && result.errors.some(e => e.includes('ECE')), JSON.stringify(result.errors));
+}
+check('no-edge verdict copy avoids equivalence claim', verdictCopy('no-edge') === 'No tested model demonstrated an advantage over the uniform baseline.');
 
 console.log('\n== drawStats v2 — validation, analyzeDraws & numberContext ==');
 const mkDraw = (drawNo, date, isSweepDay, overrides = {}) => {
@@ -2242,6 +2300,12 @@ for (const [pool, label] of [
   check(`buildCoveringWheel rejects ${label}`, built.valid === false && built.verified === false
     && built.reason === 'invalid' && built.lines.length === 0 && built.lineCount === 0,
     JSON.stringify({ reason: built.reason, valid: built.valid, lines: built.lineCount }));
+}
+for (const [t, m, label] of [[3, 3.5, 'fractional m'], [2.5, 3, 'fractional t'], [NaN, 3, 'NaN t'], [3, NaN, 'NaN m']]) {
+  const built = buildCoveringWheel(wheelPool(8), t, m);
+  check(`buildCoveringWheel rejects ${label}`, built.valid === false && built.verified === false
+    && built.reason === 'invalid' && built.lines.length === 0,
+    JSON.stringify({ reason: built.reason, valid: built.valid }));
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
