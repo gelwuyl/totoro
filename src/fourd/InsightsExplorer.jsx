@@ -97,15 +97,19 @@ function useEdgeReport() {
 function formatPValue(p, digits = 2) {
   if (p === null || p === undefined) return '—';
   if (p < 0.001) return p.toExponential(1);
+  const crosses = (v) => (p < 0.05 && v >= 0.05) || (p < 0.01 && v >= 0.01)
+    || (p >= 0.05 && v < 0.05) || (p >= 0.01 && v < 0.01);
   const fmt = p.toFixed(digits);
   const rounded = Number(fmt);
-  const crosses = (p < 0.05 && rounded >= 0.05) || (p < 0.01 && rounded >= 0.01)
-    || (p >= 0.05 && rounded < 0.05) || (p >= 0.01 && rounded < 0.01);
-  if (rounded === 0 || crosses) {
-    const precise = p.toFixed(digits + 2);
-    return Number(precise) === 0 ? p.toExponential(1) : precise;
+  if (rounded !== 0 && !crosses(rounded)) return fmt;
+  // First fallback keeps the 4-decimal display; if that still rounds to 0 or
+  // across a threshold, keep adding decimals until the printed value agrees.
+  for (let d = digits + 2; d <= digits + 8; d += 1) {
+    const precise = p.toFixed(d);
+    const r = Number(precise);
+    if (r !== 0 && !crosses(r)) return precise;
   }
-  return fmt;
+  return p.toExponential(1);
 }
 
 function summarizeFairness(chi, drawsCounted, scopeText) {

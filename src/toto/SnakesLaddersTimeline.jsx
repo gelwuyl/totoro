@@ -717,6 +717,9 @@ export default function SnakesLaddersTimeline({
                 const matchedList = adjMatched || selectedRow.matched;
                 const matchedCount = adjMatched ? adjMatched.length : selectedRow.matchCount;
                 const prevDraw = selectedRow.priorDraws[0] || null;
+                const pairEchoes = adjacentMode
+                  ? selectedRow.pairEchoes.filter((p) => p.lag === 1 && prevDraw && p.drawNo === prevDraw.drawNo)
+                  : selectedRow.pairEchoes;
                 return (
                 <>
                   <div className="text-sm font-extrabold text-slate-100">
@@ -752,16 +755,16 @@ export default function SnakesLaddersTimeline({
                     </div>
                   </div>
                   <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 text-xs text-slate-300 min-w-0">
-                    <div className="font-bold">Pair Echoes:</div>
+                    <div className="font-bold">{adjacentMode ? 'Pair Echoes (previous draw):' : 'Pair Echoes:'}</div>
                     <div className="mt-1.5 space-y-1">
-                      {selectedRow.pairEchoes.length
-                        ? selectedRow.pairEchoes.map((p) => (
+                      {pairEchoes.length
+                        ? pairEchoes.map((p) => (
                           <div key={`pe${p.lag}-${p.drawNo}`} className="break-words">
                             <span className="font-bold tabular-nums">{p.nums.join(' + ')}</span> in{' '}
                             <span className="font-bold tabular-nums">#{p.drawNo}</span> (L{p.lag})
                           </div>
                         ))
-                        : <span className="text-slate-500">No 2+ ball pair repeated intact in this window.</span>}
+                        : <span className="text-slate-500">{adjacentMode ? 'No 2+ ball pair repeated intact in the previous draw.' : 'No 2+ ball pair repeated intact in this window.'}</span>}
                     </div>
                   </div>
                 </>
