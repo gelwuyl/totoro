@@ -1018,9 +1018,11 @@ check("rebalance 'odds' on 8888 (iBet selected): 'not_offered' — ordinary stak
 check("rebalance 'odds' on 0000: also 'not_offered'",
   rebalanceBetGrid(g5, 'odds', '0000').status === 'not_offered');
 const g5OnlyIbet = setBetStake(toggleBetType(g0, 'ibet'), 'ibet', 'big', 5);
-check("rebalance 'odds' on 8888 with ONLY funded iBet: 'not_offered' takes precedence over 'empty'",
-  rebalanceBetGrid(g5OnlyIbet, 'odds', '8888').status === 'not_offered');
+check("rebalance 'odds' on 8888 with ONLY unpriced iBet (cost $0): 'empty' takes precedence over 'not_offered'",
+  rebalanceBetGrid(g5OnlyIbet, 'odds', '8888').status === 'empty');
 const rEmpty = rebalanceBetGrid(g0, 'odds', '8885');
+check("rebalance 'odds' with no active money on a one-perm number (1111) returns 'empty', not 'not_offered'",
+  rebalanceBetGrid(g0, 'odds', '1111').status === 'empty' && rebalanceBetGrid(g0, 'odds', '1111').total === 0);
 check("rebalance with no active money returns 'empty' / total 0, grid unchanged",
   rEmpty.status === 'empty' && rEmpty.total === 0 && rEmpty.grid === g0);
 

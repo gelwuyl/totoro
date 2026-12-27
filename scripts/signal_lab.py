@@ -72,11 +72,10 @@ class Frequency:
     name = "frequency"
 
     def fit(self, history):
-        counts = np.ones((4, 10))  # Laplace
+        counts = np.ones((4, 10))  # Laplace; digit position of the 1st-prize number
         for d in history[-WINDOW:]:
             for pos in range(4):
-                for k in range(4):
-                    counts[k, d[k][pos]] += 1
+                counts[pos, d[0][pos]] += 1
         self.p = counts / counts.sum(axis=1, keepdims=True)
 
     def predict(self, prev_draw):
@@ -90,19 +89,18 @@ class Markov:
         self.trans = None
 
     def fit(self, history):
-        t = np.ones((4, 10, 10))  # [pos][prev][next], Laplace
+        t = np.ones((4, 10, 10))  # [pos][prev][next], Laplace; 1st-prize digits only
         for a, b in zip(history[-WINDOW - 1:], history[-WINDOW:]):
             for pos in range(4):
-                for k in range(4):
-                    t[pos, a[k][pos], b[k][pos]] += 1
+                t[pos, a[0][pos], b[0][pos]] += 1
         self.trans = t / t.sum(axis=2, keepdims=True)
 
     def predict(self, prev_draw):
-        # position k of each number depends on the same position of that
-        # number in the previous draw
+        # digit position pos of the 1st prize depends on the same position
+        # of the 1st prize in the previous draw
         out = np.empty((4, 10))
-        for k in range(4):
-            out[k] = self.trans[k, prev_draw[k][k]]
+        for pos in range(4):
+            out[pos] = self.trans[pos, prev_draw[0][pos]]
         return out
 
 
@@ -140,7 +138,7 @@ class MLP:
         for _ in range(EPOCHS):
             for a, b in zip(history[-WINDOW - 1:], history[-WINDOW:]):
                 x = onehot(a)
-                target = np.array([num[k] for k in range(4) for num in [b[k % 23]]])
+                target = np.array([b[0][k] for k in range(4)])
                 p, h = self._forward(x)
                 # gradient of CE wrt logits
                 dz = p.reshape(-1).copy()
@@ -204,7 +202,7 @@ def run_battery(draws, test_model):
     base_ll = []
     for i in range(TRAIN_MIN, len(draws)):
         history = [d["digits"] for d in draws[:i]]
-        prev = draws[i]["digits"]
+        prev = draws[i - 1]["digits"]  # causal: only the previous draw
         # Walk-forward target: the 1st-prize number's digits. Using only the
         # 1st prize keeps the prediction problem well-defined per position.
         targets = [draws[i]["digits"][0][k] for k in range(4)]

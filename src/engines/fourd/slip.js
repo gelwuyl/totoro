@@ -181,7 +181,8 @@ export function slipReplay({ number, legs, draws, excludeSweep = false }) {
 // figure stays engine-derived (no invented odds, no invented prize amounts).
 // ---------------------------------------------------------------------------
 
-// Per-$1 unit comparison across all bet types for a slip's number. The
+// One unit ticket of each bet type for a slip's number (unit costs differ by
+// type; SD and return alongside are normalized per $1). The
 // reference pool is SMALL only when the slip carries no Big money at all
 // (Small-only slips can't win starter/consolation); otherwise Big, since any
 // Big exposure participates in all 23 prize slots. Mixed slips get labeled
@@ -480,7 +481,7 @@ export function rebalanceBetGrid(grid, mode, number) {
     // On a one-perm number (clause 2.5), or when the all-in iBet input would
     // exceed the cap, iBet is not a candidate but all-Big is still evaluated.
     const ibetOffered = !legNotOffered({ type: 'ibet' }, number);
-    if (ibetOffered && total === 0) return { grid, status: 'empty', total: 0 };
+    if (total === 0) return { grid, status: 'empty', total: 0 };
     const ibetCan = ibetOffered && total > 0 && total <= MAX_LEG_STAKE;
     const currentStats = portfolioStats(activeTypes.flatMap(
       t => legEntries({ type: t, ...legStakes(grid[t]) }, number),

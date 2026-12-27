@@ -512,7 +512,7 @@ function PlannerTab({
         ? `Moved all ${money(total)} to Big at the same cost — higher any-prize chance (${chancePct(bigP)} from ${bigDistinct} numbers, was ${chancePct(currentP)} from ${currentDistinct} numbers).`
         : `Moved all ${money(total)} to Big at the same cost — higher any-prize chance than iBet Big (${chancePct(bigP)} from ${bigDistinct} numbers vs ${chancePct(candidateP)} from ${candidateDistinct} numbers).`, grid);
     } else if (status === 'moved_to_ibet') {
-      setNote(`Moved all ${money(total)} into the iBet bet — it keeps or improves your any-prize chance (${chancePct(currentP)} → ${chancePct(candidateP)}, ${currentDistinct} → ${candidateDistinct} numbers). Other bets zeroed (still selected).`, grid);
+      setNote(`Moved all ${money(total)} into the iBet bet — it improves your any-prize chance (${chancePct(currentP)} → ${chancePct(candidateP)}, ${currentDistinct} → ${candidateDistinct} numbers). Other bets zeroed (still selected).`, grid);
     } else if (mode === 'swing') {
       setNote(`All ${money(total)} moved to Small — top-3 only, biggest prizes, highest swing.`, grid);
     } else if (mode === 'smooth') {
@@ -668,7 +668,7 @@ function PlannerTab({
           {activeOffer != null ? (
             <div className="space-y-2 pt-1">
               <p className="text-xs text-slate-300 leading-relaxed">
-                Your {money(activeOffer.amt)} in iBet Big keeps or improves your any-prize chance — it sweeps every arrangement of {n} in one bet
+                Your {money(activeOffer.amt)} in iBet Big improves your any-prize chance — it sweeps every arrangement of {n} in one bet
                 {Number.isFinite(activeOffer.currentP) && Number.isFinite(activeOffer.candidateP)
                   ? ` (${chancePct(activeOffer.currentP)} → ${chancePct(activeOffer.candidateP)}${activeOffer.currentDistinct != null && activeOffer.candidateDistinct != null ? `, ${activeOffer.currentDistinct} → ${activeOffer.candidateDistinct} numbers` : ''})`
                   : ''}
@@ -702,13 +702,13 @@ function PlannerTab({
               ? 'border-pink-500/40 bg-pink-500/10 text-pink-200'
               : 'border-sky-500/40 bg-sky-500/10 text-sky-200'
           }`}>
-            Per-$1 unit · {frontier.referencePool === 'small' ? 'Small pool' : 'Big pool'}
+            Unit ticket · {frontier.referencePool === 'small' ? 'Small pool' : 'Big pool'}
           </span>
         </div>
         <p className="text-xs text-slate-300 leading-snug">
           {frontier.isMixed
-            ? `Mixed slip — comparing per-$1 Big unit on ${n} (Small-only bets excluded from Big unit).`
-            : `Per-$1 unit comparison across all 4 bet types on ${n}.`}
+            ? `Mixed slip — comparing one Big unit ticket of each bet type on ${n} (Small-only bets excluded from Big unit). Hit chance is per ticket; SD and return are per $1.`
+            : `One unit ticket of each of the 4 bet types on ${n}. Hit chance is per ticket and unit costs differ (Unit $ in each row); SD and return are per $1.`}
           {days > 1 && ` Multi-day (${days}d) scaling is in This slip.`}
         </p>
         {(() => {

@@ -822,7 +822,11 @@ function TotoAnalyzerApp() {
 
   const [includeBonus, setIncludeBonus] = useState(true);
 
-  const [lookbackK, setLookbackK] = useState(3); // shared lookback window 1..5
+  const [lookbackK, setLookbackK] = useState(3); // Rolling Basket only
+
+  const [builderK, setBuilderK] = useState(4); // System Builders only
+
+  const [historyK, setHistoryK] = useState(3); // Draw history only
 
   const [selectedMatchFilter, setSelectedMatchFilter] = useState(null); 
 
@@ -984,6 +988,14 @@ function TotoAnalyzerApp() {
 
 
 
+  // Exact overlap probability for two independent draws in the current ball mode:
+
+  // 6-vs-6 or 7-vs-7 (bonus from the remaining 43) both equal hypergeometric(s, k).
+
+  const overlapPool = includeBonus ? 7 : 6;
+
+  const expectedRepeatPct = (k) => (countCombinations(overlapPool, k) * countCombinations(49 - overlapPool, overlapPool - k) / countCombinations(49, overlapPool)) * 100;
+
   const datasetStats = useMemo(() => {
 
     const counts = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 };
@@ -1018,7 +1030,7 @@ function TotoAnalyzerApp() {
 
   const handleSelectMatchFilter = (matchNum) => {
 
-    setLookbackK(1);
+    setHistoryK(1);
 
     setSelectedMatchFilter(matchNum >= 5 ? 5 : matchNum);
 
@@ -1870,35 +1882,35 @@ function TotoAnalyzerApp() {
 
               </div>
 
-              <div onClick={() => handleSelectMatchFilter(3)} className="bg-slate-900/90 border border-amber-500/30 rounded-xl p-3 shadow-lg hover:border-amber-500/60 cursor-pointer transition group">
+              <div role="button" tabIndex={0} aria-label="3 Repeated Balls — view log" onClick={() => handleSelectMatchFilter(3)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleSelectMatchFilter(3); } }} className="bg-slate-900/90 border border-amber-500/30 rounded-xl p-3 shadow-lg hover:border-amber-500/60 cursor-pointer transition group">
 
-                <div className="flex justify-between items-start">
+                <div className="flex justify-between items-start gap-2">
 
                   <span className="text-xs text-amber-400 uppercase tracking-wider font-semibold">3 Repeated Balls</span>
 
-                  <span className="text-[10px] bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded font-mono group-hover:bg-amber-500/30">View Log →</span>
+                  <span className="text-[10px] bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded font-mono group-hover:bg-amber-500/30 whitespace-nowrap shrink-0">View Log →</span>
 
                 </div>
 
                 <div className="text-3xl font-extrabold text-amber-300 mt-1">{datasetStats.counts[3] || 0} <span className="text-lg font-normal text-amber-400/80">({datasetStats.distribution[3]?.percentage.toFixed(1)}%)</span></div>
 
-                <span className="text-xs text-slate-400 mt-1 block">Expected Math: ~2.89% to 3.82%</span>
+                <span className="text-xs text-slate-400 mt-1 block">Expected Math: ~{expectedRepeatPct(3).toFixed(2)}%</span>
 
               </div>
 
-              <div onClick={() => handleSelectMatchFilter(2)} className="bg-slate-900/90 border border-slate-800 rounded-xl p-3 shadow-lg hover:border-slate-700 cursor-pointer transition">
+              <div role="button" tabIndex={0} aria-label="2 Repeated Balls — view log" onClick={() => handleSelectMatchFilter(2)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleSelectMatchFilter(2); } }} className="bg-slate-900/90 border border-slate-800 rounded-xl p-3 shadow-lg hover:border-slate-700 cursor-pointer transition">
 
                 <div className="flex justify-between items-start">
 
                   <span className="text-xs text-slate-400 uppercase tracking-wider font-semibold">2 Repeated Balls</span>
 
-                  <span className="text-[10px] bg-slate-800 text-slate-400 px-2 py-0.5 rounded font-mono">View Log →</span>
+                  <span className="text-[10px] bg-slate-800 text-slate-400 px-2 py-0.5 rounded font-mono whitespace-nowrap shrink-0">View Log →</span>
 
                 </div>
 
                 <div className="text-3xl font-extrabold text-emerald-400 mt-1">{datasetStats.counts[2] || 0} <span className="text-lg font-normal text-slate-400">({datasetStats.distribution[2]?.percentage.toFixed(1)}%)</span></div>
 
-                <span className="text-xs text-slate-500 mt-1 block">Expected Math: ~13.2% to 19.6%</span>
+                <span className="text-xs text-slate-500 mt-1 block">Expected Math: ~{expectedRepeatPct(2).toFixed(2)}%</span>
 
               </div>
 
@@ -1936,9 +1948,9 @@ function TotoAnalyzerApp() {
 
                 draws={activeDraws}
 
-                lookbackK={lookbackK}
+                lookbackK={historyK}
 
-                onChangeLookbackK={setLookbackK}
+                onChangeLookbackK={setHistoryK}
 
                 includeBonus={includeBonus}
 
@@ -2237,9 +2249,9 @@ function TotoAnalyzerApp() {
 
                 draws={activeDraws}
 
-                lookbackK={lookbackK}
+                lookbackK={builderK}
 
-                onChangeLookbackK={setLookbackK}
+                onChangeLookbackK={setBuilderK}
 
                 includeBonus={includeBonus}
 
