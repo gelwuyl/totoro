@@ -130,21 +130,24 @@ export function coveringLineCount(pool, t, m, cap = 300) {
   return wheel.verified ? wheel.lineCount : null;
 }
 
+// Exact-hit coverage probability: hypergeometric P(exactly m of your n pool
+// numbers are among the 6 drawn). Shared by the charts and the summary card.
+export function exactHitProbability(n, m) {
+  if (m < 0 || m > 6 || m > n) return 0;
+  return (countCombinations(n, m) * countCombinations(49 - n, 6 - m)) / countCombinations(49, 6);
+}
+
 // Coverage curves for the chart: for each t in 3..6, sweep m from t..min(6, n)
 // and compute (stake, exact-hit probability). Over-cap m values are skipped
 // with `continue` so feasible later points are still kept.
 export function wheelCoverageCurves(pool, cap = 120) {
   const n = pool.length;
-  // Exact-hit coverage probability: hypergeometric P(exactly m of your n numbers are among the 6 drawn).
-  const C = (a, b) => { if (b < 0 || b > a) return 0; let r = 1; for (let i = 0; i < b; i++) r = r * (a - i) / (i + 1); return r; };
-  const total49c6 = C(49, 6);
   return [3, 4, 5, 6].map((ct) => {
     const points = [];
     for (let cm = ct; cm <= Math.min(6, n); cm++) {
       const lc = coveringLineCount(pool, ct, cm, cap);
       if (lc == null) continue;
-      const exactHitProbability = C(n, cm) * C(49 - n, 6 - cm) / total49c6;
-      points.push({ m: cm, stake: lc, exactHitProbability });
+      points.push({ m: cm, stake: lc, exactHitProbability: exactHitProbability(n, cm) });
     }
     return { t: ct, points };
   });

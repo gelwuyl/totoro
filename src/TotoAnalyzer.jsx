@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 
 import { isValidDraw, parseTotoCSV } from './engines/toto/lookback.js';
-import { countCombinations, buildCoveringWheel, wheelCoverageCurves } from './engines/toto/wheelMath.js';
+import { countCombinations, buildCoveringWheel, wheelCoverageCurves, exactHitProbability } from './engines/toto/wheelMath.js';
 import PanelErrorBoundary from './toto/PanelErrorBoundary.jsx';
 import SnakesLaddersTimeline from './toto/SnakesLaddersTimeline.jsx';
 import RollingBasketHeatmap from './toto/RollingBasketHeatmap.jsx';
@@ -834,6 +834,8 @@ function TotoAnalyzerApp() {
 
   // Data State
 
+  const [officialDataset, setOfficialDataset] = useState(BASE_HISTORICAL_DRAWS);
+
   const [customDataset, setCustomDataset] = useState(null);
 
   const [csvRawText, setCsvRawText] = useState('');
@@ -875,7 +877,7 @@ function TotoAnalyzerApp() {
 
             .filter((d, i, arr) => i === 0 || arr[i - 1].drawNo !== d.drawNo);
 
-          setCustomDataset(merged);
+          setOfficialDataset(merged);
 
         }
 
@@ -918,29 +920,9 @@ function TotoAnalyzerApp() {
     }
   }, [betNumbers]);
 
-  // Measure the exact-hit coverage card width + chart box so the chart fills it.
-  const coverageCardRef = useRef(null);
-  const [coverageCardW, setCoverageCardW] = useState(0);
-  const coverageChartBoxRef = useRef(null);
-  const [coverageChartBoxH, setCoverageChartBoxH] = useState(0);
+  // Track the left-card stack height so the chart card can match it on desktop.
   const leftStackRef = useRef(null);
   const [leftStackH, setLeftStackH] = useState(0);
-  useEffect(() => {
-    if (!coverageCardRef.current) return;
-    const ro = new ResizeObserver((entries) => {
-      for (const e of entries) setCoverageCardW(e.contentRect.width);
-    });
-    ro.observe(coverageCardRef.current);
-    return () => ro.disconnect();
-  }, []);
-  useEffect(() => {
-    if (!coverageChartBoxRef.current) return;
-    const ro = new ResizeObserver((entries) => {
-      for (const e of entries) setCoverageChartBoxH(e.contentRect.height);
-    });
-    ro.observe(coverageChartBoxRef.current);
-    return () => ro.disconnect();
-  }, []);
   useEffect(() => {
     if (!leftStackRef.current) return;
     const ro = new ResizeObserver((entries) => {
@@ -952,9 +934,11 @@ function TotoAnalyzerApp() {
 
 
 
-  // Get active dataset (custom import overrides the embedded base)
+  // Get active dataset (a user import overrides the official archive; the mount
 
-  const activeDraws = customDataset || BASE_HISTORICAL_DRAWS;
+  // merge and live pulls update the official archive, never the custom flag)
+
+  const activeDraws = customDataset || officialDataset;
 
 
 
@@ -1409,9 +1393,7 @@ function TotoAnalyzerApp() {
     }
 
     // Exact-hit coverage probability: hypergeometric P(exactly m of your n numbers are among the 6 drawn).
-    const C = (a, b) => { if (b < 0 || b > a) return 0; let r = 1; for (let i = 0; i < b; i++) r = r * (a - i) / (i + 1); return r; };
-    const total49c6 = C(49, 6);
-    const selectedExactHitProbability = C(n, m) * C(49 - n, 6 - m) / total49c6;
+    const selectedExactHitProbability = exactHitProbability(n, m);
     const coverage = { exactHitProbability: selectedExactHitProbability, stake: wheel.lineCount };
 
     // Coverage curves for the chart: for each t, sweep m and compute (stake, exact-hit probability).
@@ -1692,7 +1674,15 @@ function TotoAnalyzerApp() {
 
             .filter((d, idx, arr) => idx === 0 || arr[idx - 1].drawNo !== d.drawNo);
 
-          setCustomDataset(merged);
+          if (customDataset) {
+
+            setCustomDataset(merged);
+
+          } else {
+
+            setOfficialDataset(merged);
+
+          }
 
           setSyncMessage(`Pulled ${valid.length} new draw(s).`);
 
@@ -1764,7 +1754,7 @@ function TotoAnalyzerApp() {
 
                 <span className="bg-blue-500/20 text-blue-300 border border-blue-500/30 text-xs px-2.5 py-1 rounded-full font-semibold shadow-lg shadow-blue-500/10">
 
-                  Singapore Pools Database ({BASE_HISTORICAL_DRAWS.length} draws)
+                  Singapore Pools Database ({officialDataset.length} draws)
 
                 </span>
 
@@ -2000,23 +1990,23 @@ function TotoAnalyzerApp() {
 
                   </div>
 
-                  <div className="flex items-center gap-4 mt-2">
+                  <div className="flex w-full min-w-0 max-w-full flex-wrap items-center gap-x-4 gap-y-2 mt-2 xl:w-auto xl:gap-y-4">
 
-                    <span className="text-xs text-slate-500">{betNumbers.length} / 12 max selected</span>
+                    <span className="text-xs text-slate-500 whitespace-nowrap xl:whitespace-normal">{betNumbers.length} / 12 max selected</span>
 
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex min-w-0 flex-wrap gap-1.5">
 
-                      <button onClick={() => updateBetNumbers(randomBetNumbers(6))} className="px-2 py-1 text-xs rounded border border-slate-700 text-slate-400 hover:bg-slate-700 hover:text-slate-200 transition">Ordinary</button>
+                      <button onClick={() => updateBetNumbers(randomBetNumbers(6))} className="px-2 py-1 text-xs rounded border border-slate-700 text-slate-400 hover:bg-slate-700 hover:text-slate-200 transition whitespace-nowrap xl:whitespace-normal">Ordinary</button>
 
                       {[7,8,9,10,11,12].map(sys => (
 
-                        <button key={sys} onClick={() => updateBetNumbers(randomBetNumbers(sys))} className="px-2 py-1 text-xs rounded border border-slate-700 text-slate-400 hover:bg-slate-700 hover:text-slate-200 transition">System {sys}</button>
+                        <button key={sys} onClick={() => updateBetNumbers(randomBetNumbers(sys))} className="px-2 py-1 text-xs rounded border border-slate-700 text-slate-400 hover:bg-slate-700 hover:text-slate-200 transition whitespace-nowrap xl:whitespace-normal">System {sys}</button>
 
                       ))}
 
                     </div>
 
-                    {betNumbers.length > 0 && <button onClick={clearBetNumbers} className="text-xs text-rose-400 hover:text-rose-300 transition underline">Clear All</button>}
+                    {betNumbers.length > 0 && <button onClick={clearBetNumbers} className="text-xs text-rose-400 hover:text-rose-300 transition underline whitespace-nowrap xl:whitespace-normal">Clear All</button>}
 
                   </div>
 
@@ -2395,7 +2385,7 @@ function TotoAnalyzerApp() {
 
                       </div>
 
-                      <div ref={coverageCardRef} className="bg-slate-950/60 border border-slate-800 rounded-lg p-3 lg:flex-1 flex flex-col lg:h-[var(--coverage-card-height)] lg:overflow-hidden" style={{ '--coverage-card-height': leftStackH ? `${leftStackH}px` : 'auto' }}>
+                      <div className="bg-slate-950/60 border border-slate-800 rounded-lg p-3 lg:flex-1 flex flex-col lg:h-[var(--coverage-card-height)] lg:overflow-hidden" style={{ '--coverage-card-height': leftStackH ? `${leftStackH}px` : 'auto' }}>
 
                         <div className="flex-shrink-0 text-xs text-slate-500 uppercase tracking-wider">{wheelMode === 'full' ? 'Full System' : 'Exact-hit coverage probability'}</div>
 
@@ -2420,7 +2410,7 @@ function TotoAnalyzerApp() {
                               <div className="flex items-center justify-center" style={{ width: 14 }}>
                                 <span className="text-[10px] text-slate-300 tracking-wide font-semibold" style={{ transform: 'rotate(-90deg)', whiteSpace: 'nowrap' }}>Exact-hit coverage %</span>
                               </div>
-                              <div ref={coverageChartBoxRef} className="flex-1 min-h-0 flex flex-col">
+                              <div className="flex-1 min-h-0 flex flex-col">
                                 {wheelMeta.curves && (() => {
                                   const Wc = 300, Hc = 200;
                                   const padL = 16, padB = 28, padT = 8, padR = 6;

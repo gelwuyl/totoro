@@ -20,18 +20,39 @@
 //   overall: { verdict, note }
 // }
 
+// The publisher's uniform baseline log-loss for one 4D position: log(10),
+// rounded to 5 decimals (scripts/signal_lab.py base_ll).
+export const UNIFORM_4D_LOG_LOSS = Math.log(10);
+
 export function validateReport(report) {
   const errors = [];
   if (!report || typeof report !== 'object') return { ok: false, errors: ['report is not an object'] };
   const need = (cond, msg) => { if (!cond) errors.push(msg); };
   need(typeof report.generatedAt === 'string', 'missing generatedAt');
-  need(Number.isSafeInteger(report.drawsAnalyzed) && report.drawsAnalyzed >= 0, 'drawsAnalyzed invalid');
+  const drawsOk = Number.isSafeInteger(report.drawsAnalyzed) && report.drawsAnalyzed >= 0;
+  need(drawsOk, 'drawsAnalyzed invalid');
   if (report.testSteps !== undefined) {
-    need(Number.isSafeInteger(report.testSteps) && report.testSteps >= 0, 'testSteps invalid');
+    const stepsOk = Number.isSafeInteger(report.testSteps) && report.testSteps >= 0;
+    need(stepsOk, 'testSteps invalid');
+    if (drawsOk && stepsOk) need(report.testSteps <= report.drawsAnalyzed, 'testSteps cannot exceed drawsAnalyzed');
   }
-  need(Array.isArray(report.battery) && report.battery.length > 0, 'battery missing/empty');
   const VERDICTS = ['no-edge', 'inconclusive', 'suspicious'];
-  const battery = Array.isArray(report.battery) ? report.battery : [];
+  const batteryIsArray = Array.isArray(report.battery);
+  need(batteryIsArray, 'battery missing/empty');
+  const battery = batteryIsArray ? report.battery : [];
+  const overallVerdict = report.overall?.verdict;
+  const overallOk = !!report.overall && VERDICTS.includes(overallVerdict);
+  need(overallOk, 'overall.verdict missing/invalid');
+  // The publisher emits an empty battery only for its structured low-data
+  // report (fewer than TRAIN_MIN + 30 draws): overall 'inconclusive' plus a note.
+  const lowData = battery.length === 0 && overallOk && overallVerdict === 'inconclusive';
+  if (batteryIsArray && battery.length === 0 && !lowData) {
+    errors.push('battery empty (only the low-data report with overall inconclusive may omit battery entries)');
+  }
+  if (lowData) {
+    need(typeof report.overall.note === 'string' && report.overall.note.trim().length > 0,
+      'low-data report needs an explanatory overall.note');
+  }
   let verdictsAllValid = battery.length > 0;
   for (const [i, b] of battery.entries()) {
     if (!b || typeof b !== 'object' || Array.isArray(b)) {
@@ -45,18 +66,17 @@ export function validateReport(report) {
     need(b.walkForward === true, `battery[${i}] ${label}: walk-forward is mandatory`);
     need(b.baseline === 'uniform', `battery[${i}] ${label}: uniform baseline is mandatory`);
     need(b.metric && b.metric.metricName === 'log-loss', `battery[${i}] ${label}: metric.metricName must be log-loss`);
-    need(b.metric && Number.isFinite(b.metric.model) && b.metric.model >= 0
-      && Number.isFinite(b.metric.baseline) && b.metric.baseline > 0,
-      `battery[${i}] ${label}: metric.model/baseline missing/invalid (baseline log-loss must be > 0)`);
-    const liftExpected = Number.isFinite(b.metric?.baseline) && b.metric.baseline > 0 && Number.isFinite(b.metric?.model)
-      ? ((b.metric.baseline - b.metric.model) / b.metric.baseline) * 100
-      : null;
-    if (b.liftPct !== undefined) {
-      // Publisher rounds log-loss to 5 decimals and liftPct to 3, so allow 0.001.
-      need(Number.isFinite(b.liftPct)
-        && (liftExpected === null || Math.abs(b.liftPct - liftExpected) <= 0.001),
-        `battery[${i}] ${label}: liftPct invalid`);
+    const metricOk = !!b.metric && Number.isFinite(b.metric.model) && b.metric.model >= 0
+      && Number.isFinite(b.metric.baseline) && b.metric.baseline > 0;
+    need(metricOk, `battery[${i}] ${label}: metric.model/baseline missing/invalid (baseline log-loss must be > 0)`);
+    if (metricOk) {
+      need(Math.abs(b.metric.baseline - UNIFORM_4D_LOG_LOSS) <= 0.001,
+        `battery[${i}] ${label}: uniform 4D baseline log-loss must be ln(10) ≈ 2.30259`);
     }
+    const liftExpected = metricOk ? ((b.metric.baseline - b.metric.model) / b.metric.baseline) * 100 : null;
+    // Publisher always emits liftPct (rounded to 3 decimals; log-loss to 5), so allow 0.001.
+    const liftOk = Number.isFinite(b.liftPct) && liftExpected !== null && Math.abs(b.liftPct - liftExpected) <= 0.001;
+    need(liftOk, `battery[${i}] ${label}: liftPct missing/invalid`);
     need(b.calibration && Number.isFinite(b.calibration.ece) && b.calibration.ece >= 0 && b.calibration.ece <= 1,
       `battery[${i}] ${label}: calibration ECE missing`);
     const qOk = Number.isFinite(b.fdrQ) && b.fdrQ >= 0 && b.fdrQ <= 1;
@@ -64,20 +84,19 @@ export function validateReport(report) {
     const verdictOk = VERDICTS.includes(b.verdict);
     need(verdictOk, `battery[${i}] ${label}: invalid verdict`);
     if (!verdictOk) { verdictsAllValid = false; continue; }
-    if (Number.isFinite(b.liftPct) && qOk) {
+    if (qOk) {
       // Publisher rule: no-edge when liftPct <= 0; suspicious when liftPct > 0
       // and q < 0.05; otherwise inconclusive. fdrQ is rounded to 5 decimals, so
       // exactly 0.05 may legitimately sit on either side of the threshold.
-      const allowed = b.liftPct > 0
+      const positiveLift = Number.isFinite(b.liftPct) && b.liftPct > 0;
+      const allowed = positiveLift
         ? (b.fdrQ < 0.05 ? ['suspicious'] : b.fdrQ > 0.05 ? ['inconclusive'] : ['suspicious', 'inconclusive'])
         : ['no-edge'];
       need(allowed.includes(b.verdict),
         `battery[${i}] ${label}: verdict ${b.verdict} contradicts liftPct/fdrQ (expected ${allowed.join(' or ')})`);
     }
   }
-  const overallVerdict = report.overall?.verdict;
-  need(report.overall && VERDICTS.includes(overallVerdict), 'overall.verdict missing/invalid');
-  if (verdictsAllValid && VERDICTS.includes(overallVerdict)) {
+  if (overallOk && verdictsAllValid) {
     let expectedOverall = 'no-edge';
     if (battery.some(b => b.verdict === 'suspicious')) expectedOverall = 'suspicious';
     else if (battery.every(b => b.verdict === 'inconclusive')) expectedOverall = 'inconclusive';

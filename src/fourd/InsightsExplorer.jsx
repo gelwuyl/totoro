@@ -327,7 +327,9 @@ function EmpiricalProofStrip({ chi, drawsCounted, edgeState, open, analysis, sou
       ? `Edge report unavailable (seed ${FOURD_SEED_DRAWS.length} draws)`
       : !reportCheck?.ok
         ? `Edge report withheld (${reportCheck?.errors?.join('; ')})`
-        : `Models (${validReport.battery.map(b => `${b.name} ${liftCopy(b.liftPct).replace(' vs uniform baseline', '')}`).join(', ')}): ${validReport.overall.verdict}`;
+        : validReport.battery.length === 0
+          ? `Low-data report: ${validReport.overall.note || verdictCopy(validReport.overall.verdict)}`
+          : `Models (${validReport.battery.map(b => `${b.name} ${liftCopy(b.liftPct).replace(' vs uniform baseline', '')}`).join(', ')}): ${validReport.overall.verdict}`;
 
   return (
     <div id="insights-audit-details" hidden={!open} className={open ? 'grid grid-cols-1 lg:grid-cols-2 gap-3' : 'hidden'}>
@@ -400,6 +402,9 @@ function EmpiricalProofStrip({ chi, drawsCounted, edgeState, open, analysis, sou
                 <div className="text-xs text-slate-300">
                   {validReport.drawsAnalyzed} draws · {Number.isSafeInteger(validReport.testSteps) && validReport.testSteps >= 0 ? `${validReport.testSteps} walk-forward steps` : 'walk-forward'} · generated {validReport.generatedAt || 'n/a'}
                 </div>
+                {validReport.battery.length === 0 ? (
+                  <p className="text-xs text-slate-300">{validReport.overall.note || verdictCopy(validReport.overall.verdict)}</p>
+                ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs tabular-nums">
                     <thead>
@@ -424,6 +429,7 @@ function EmpiricalProofStrip({ chi, drawsCounted, edgeState, open, analysis, sou
                     </tbody>
                   </table>
                 </div>
+                )}
               </>
             ) : (
               <div className="text-xs text-slate-300">{edgeSummary}</div>

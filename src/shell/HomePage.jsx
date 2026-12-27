@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { FourDigitNumber, isSweepDay } from './DigitBox.jsx';
 import { expectedValue } from '../engines/fourd/betMath.js';
 import { validateReport, verdictCopy } from '../engines/fourd/signalLab.js';
+import { isValidDraw as isValidTotoDraw } from '../engines/toto/lookback.js';
+import { validateDrawRecord } from '../engines/fourd/drawStats.js';
 
 // Home dashboard: latest draw from each game + entry cards.
 // Reads the hosted JSON databases (same pattern as the analyzers: relative
@@ -20,10 +22,10 @@ function useLatestDraws() {
       const valid = arr.filter(validDraw);
       return valid.length ? valid.sort((a, b) => b.drawNo - a.drawNo) : null;
     };
-    const common = d => d && typeof d === 'object' && Number.isFinite(d.drawNo) && typeof d.date === 'string';
-    const validTotoDraw = d => common(d) && Array.isArray(d.numbers) && d.numbers.length === 6
-      && d.numbers.every(Number.isFinite) && Number.isFinite(d.additional);
-    const validFourdDraw = d => common(d) && ['1st', '2nd', '3rd'].every(k => typeof d[k] === 'string' && /^\d{4}$/.test(d[k]));
+    const common = d => d && typeof d === 'object' && !Array.isArray(d) && Number.isInteger(d.drawNo) && d.drawNo > 0
+      && typeof d.date === 'string';
+    const validTotoDraw = d => common(d) && isValidTotoDraw(d);
+    const validFourdDraw = d => common(d) && validateDrawRecord(d).ok;
 
     // Each archive and the signal report settle independently: a slow or hung
     // source must never keep the other cards on their loading skeleton.
@@ -178,7 +180,7 @@ export default function HomePage({ onNavigate }) {
           <h2 className="text-xs text-slate-400 uppercase tracking-wider font-semibold">Honest statistics</h2>
           <p className="text-xs text-slate-500 mt-2">Hosted archive · Edge report</p>
           <p className="text-sm text-slate-200 mt-1">
-            {reportLoading ? 'Loading report…' : report ? `${verdictCopy(report.overall.verdict)} (${report.drawsAnalyzed} draws analyzed)` : 'Report unavailable or invalid; verdict withheld.'}
+            {reportLoading ? 'Loading report…' : report ? (report.battery.length === 0 && report.overall.note ? report.overall.note : `${verdictCopy(report.overall.verdict)} (${report.drawsAnalyzed} draws analyzed)`) : 'Report unavailable or invalid; verdict withheld.'}
           </p>
           <button onClick={() => onNavigate('4d')} className="mt-3 text-sm font-semibold text-emerald-300 hover:text-emerald-200">Open 4D →</button>
         </div>

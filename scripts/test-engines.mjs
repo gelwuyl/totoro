@@ -34,7 +34,7 @@ import {
 } from '../src/engines/toto/lookback.js';
 import {
   countCombinations, maxSubsetsCoveredByLine, coveringLineCount, wheelCoverageCurves,
-  buildCoveringWheel,
+  buildCoveringWheel, exactHitProbability,
 } from '../src/engines/toto/wheelMath.js';
 
 // Preview-only K=6 module is gitignored. Resolve it dynamically so a clean
@@ -1485,7 +1485,7 @@ const goodReport = {
   generatedAt: '2026-08-28T00:00:00Z', drawsAnalyzed: 470, sweepDaysExcluded: 12,
   battery: [{
     name: 'frequency', walkForward: true, baseline: 'uniform',
-    metric: { model: 4.6052, baseline: 4.6052, metricName: 'log-loss' },
+    metric: { model: 2.30259, baseline: 2.30259, metricName: 'log-loss' },
     liftPct: 0, calibration: { ece: 0.001, bins: [] }, fdrQ: 1, verdict: 'no-edge',
   }],
   overall: { verdict: 'no-edge', note: '' },
@@ -1563,17 +1563,47 @@ const zeroBaseline = validateReport({
 check('zero uniform baseline log-loss rejected (lift undefined against baseline 0)',
   !zeroBaseline.ok && zeroBaseline.errors.some(e => e.includes('metric.model/baseline')),
   JSON.stringify(zeroBaseline.errors));
+const baselineLogLoss = 2.30259;
+const modelForLift = (liftPct, baseline = baselineLogLoss) => baseline * (1 - liftPct / 100);
 const skewLift = validateReport({
   ...goodReport,
   battery: [{
     ...goodReport.battery[0],
-    metric: { metricName: 'log-loss', model: 10.002, baseline: 10 },
-    liftPct: 0.02, fdrQ: 1, verdict: 'inconclusive',
+    metric: { metricName: 'log-loss', model: modelForLift(-0.02), baseline: baselineLogLoss },
+    liftPct: 0.02, fdrQ: 1, verdict: 'no-edge',
+  }],
+});
+check('liftPct +0.02 contradicting model/baseline log-loss (true -0.02) rejected under 0.001 tolerance',
+  !skewLift.ok && skewLift.errors.some(e => e.includes('liftPct')) && !skewLift.errors.some(e => e.toLowerCase().includes('baseline')),
+  JSON.stringify(skewLift.errors));
+const nonUniformBaseline = validateReport({
+  ...goodReport,
+  battery: [{
+    ...goodReport.battery[0],
+    metric: { metricName: 'log-loss', model: 2.3, baseline: 4.6052 },
+    liftPct: ((4.6052 - 2.3) / 4.6052) * 100, fdrQ: 1, verdict: 'inconclusive',
   }],
   overall: { verdict: 'inconclusive', note: '' },
 });
-check('liftPct +0.02 against 10.002 vs 10 log-loss rejected under 0.001 tolerance',
-  !skewLift.ok && skewLift.errors.some(e => e.includes('liftPct')), JSON.stringify(skewLift.errors));
+check('uniform baseline log-loss other than ln(10) rejected',
+  !nonUniformBaseline.ok && nonUniformBaseline.errors.some(e => e.includes('ln(10)')),
+  JSON.stringify(nonUniformBaseline.errors));
+const missingLift = validateReport({
+  ...goodReport,
+  battery: [{
+    ...goodReport.battery[0],
+    metric: { metricName: 'log-loss', model: 3, baseline: baselineLogLoss },
+    fdrQ: 0.99, verdict: 'suspicious',
+  }],
+  overall: { verdict: 'suspicious', note: '' },
+});
+check('report with liftPct omitted rejected (worse-than-chance suspicious no longer passes)',
+  !missingLift.ok && missingLift.errors.some(e => e.includes('liftPct'))
+  && missingLift.errors.some(e => e.includes('contradicts')),
+  JSON.stringify(missingLift.errors));
+const stepsBeyondDraws = validateReport({ ...goodReport, drawsAnalyzed: 0, testSteps: 400 });
+check('testSteps greater than drawsAnalyzed rejected',
+  !stepsBeyondDraws.ok && stepsBeyondDraws.errors.some(e => e.includes('testSteps')), JSON.stringify(stepsBeyondDraws.errors));
 const roundedReport = validateReport({
   ...goodReport,
   battery: [{
@@ -1588,35 +1618,35 @@ const entryVerdictPatch = (liftPct, fdrQ, verdict, model, overallVerdict) => val
   ...goodReport,
   battery: [{
     ...goodReport.battery[0],
-    metric: { metricName: 'log-loss', model, baseline: 10 },
+    metric: { metricName: 'log-loss', model, baseline: baselineLogLoss },
     liftPct, fdrQ, verdict,
   }],
   overall: { verdict: overallVerdict, note: '' },
 });
 check('battery verdict suspicious with positive lift and q>0.05 rejected',
-  !entryVerdictPatch(0.1, 0.5, 'suspicious', 9.99, 'suspicious').ok);
+  !entryVerdictPatch(0.1, 0.5, 'suspicious', modelForLift(0.1), 'suspicious').ok);
 check('battery verdict inconclusive with positive lift and q<0.05 rejected',
-  !entryVerdictPatch(0.1, 0.04, 'inconclusive', 9.99, 'inconclusive').ok);
+  !entryVerdictPatch(0.1, 0.04, 'inconclusive', modelForLift(0.1), 'inconclusive').ok);
 check('battery verdict suspicious with negative lift rejected',
-  !entryVerdictPatch(-0.1, 0.01, 'suspicious', 10.01, 'suspicious').ok);
+  !entryVerdictPatch(-0.1, 0.01, 'suspicious', modelForLift(-0.1), 'suspicious').ok);
 check('battery verdict inconsistent with liftPct=0 rejected',
-  !entryVerdictPatch(0, 0.01, 'inconclusive', 10, 'inconclusive').ok);
+  !entryVerdictPatch(0, 0.01, 'inconclusive', modelForLift(0), 'inconclusive').ok);
 check('consistent battery verdicts (suspicious / inconclusive / no-edge) pass',
-  entryVerdictPatch(0.1, 0.04, 'suspicious', 9.99, 'suspicious').ok
-  && entryVerdictPatch(0.1, 0.5, 'inconclusive', 9.99, 'inconclusive').ok
-  && entryVerdictPatch(-0.1, 0.01, 'no-edge', 10.01, 'no-edge').ok);
+  entryVerdictPatch(0.1, 0.04, 'suspicious', modelForLift(0.1), 'suspicious').ok
+  && entryVerdictPatch(0.1, 0.5, 'inconclusive', modelForLift(0.1), 'inconclusive').ok
+  && entryVerdictPatch(-0.1, 0.01, 'no-edge', modelForLift(-0.1), 'no-edge').ok);
 const allNoEdge = [
   { ...goodReport.battery[0] },
   { ...goodReport.battery[0], name: 'markov' },
 ];
 check('overall suspicious with all no-edge battery rejected',
   !validateReport({ ...goodReport, battery: allNoEdge, overall: { verdict: 'suspicious', note: '' } }).ok);
-const allInconclusive = entryVerdictPatch(0.1, 0.5, 'inconclusive', 9.99, 'no-edge');
+const allInconclusive = entryVerdictPatch(0.1, 0.5, 'inconclusive', modelForLift(0.1), 'no-edge');
 check('overall no-edge with all inconclusive battery rejected', !allInconclusive.ok);
 const mixedVerdicts = validateReport({
   ...goodReport,
   battery: [
-    { ...goodReport.battery[0], metric: { metricName: 'log-loss', model: 9.99, baseline: 10 }, liftPct: 0.1, fdrQ: 0.5, verdict: 'inconclusive' },
+    { ...goodReport.battery[0], metric: { metricName: 'log-loss', model: modelForLift(0.1), baseline: baselineLogLoss }, liftPct: 0.1, fdrQ: 0.5, verdict: 'inconclusive' },
     { ...goodReport.battery[0], name: 'markov' },
   ],
   overall: { verdict: 'inconclusive', note: '' },
@@ -1625,18 +1655,34 @@ check('overall inconclusive with mixed inconclusive+no-edge battery rejected', !
 check('overall inconclusive with all inconclusive battery accepted',
   validateReport({
     ...goodReport,
-    battery: [{ ...goodReport.battery[0], metric: { metricName: 'log-loss', model: 9.99, baseline: 10 }, liftPct: 0.1, fdrQ: 0.5, verdict: 'inconclusive' }],
+    battery: [{ ...goodReport.battery[0], metric: { metricName: 'log-loss', model: modelForLift(0.1), baseline: baselineLogLoss }, liftPct: 0.1, fdrQ: 0.5, verdict: 'inconclusive' }],
     overall: { verdict: 'inconclusive', note: '' },
   }).ok);
 check('overall suspicious with one suspicious + one no-edge battery accepted',
   validateReport({
     ...goodReport,
     battery: [
-      { ...goodReport.battery[0], metric: { metricName: 'log-loss', model: 9.99, baseline: 10 }, liftPct: 0.1, fdrQ: 0.01, verdict: 'suspicious' },
+      { ...goodReport.battery[0], metric: { metricName: 'log-loss', model: modelForLift(0.1), baseline: baselineLogLoss }, liftPct: 0.1, fdrQ: 0.01, verdict: 'suspicious' },
       { ...goodReport.battery[0], name: 'markov' },
     ],
     overall: { verdict: 'suspicious', note: '' },
   }).ok);
+const lowDataReport = {
+  generatedAt: '2026-08-28T00:00:00Z', drawsAnalyzed: 10, sweepDaysExcluded: 'schema flag; excluded by loader',
+  trainWindow: 60, testSteps: 0, battery: [],
+  overall: { verdict: 'inconclusive', note: 'Only 10 draws in the archive — at least 90 are needed for a walk-forward test.' },
+};
+const lowDataCheck = validateReport(lowDataReport);
+check('publisher low-data inconclusive report with empty battery accepted', lowDataCheck.ok, JSON.stringify(lowDataCheck.errors));
+check('empty battery with overall no-edge rejected',
+  !validateReport({ ...lowDataReport, overall: { verdict: 'no-edge', note: '' } }).ok);
+check('empty battery with overall suspicious rejected',
+  !validateReport({ ...lowDataReport, overall: { verdict: 'suspicious', note: 'x' } }).ok);
+check('low-data inconclusive report without a note rejected',
+  !validateReport({ ...lowDataReport, overall: { verdict: 'inconclusive', note: '  ' } }).ok);
+const publishedReport = JSON.parse(fs.readFileSync(new URL('../public/4d_signal_report.json', import.meta.url), 'utf8'));
+const publishedCheck = validateReport(publishedReport);
+check('published public/4d_signal_report.json passes validateReport', publishedCheck.ok, JSON.stringify(publishedCheck.errors));
 
 console.log('\n== drawStats v2 — validation, analyzeDraws & numberContext ==');
 const mkDraw = (drawNo, date, isSweepDay, overrides = {}) => {
@@ -2390,6 +2436,12 @@ check('wheelCoverageCurves exact-hit probabilities match hypergeometric; known m
 check('wheelCoverageCurves every point stake comes from coveringLineCount (shared helper)',
   wheelCurves.every(curve => curve.points.every(point =>
     point.stake === coveringLineCount(wheel12, curve.t, point.m, 120))));
+check('exactHitProbability helper matches hypergeometric and the curve points (shared by summary card + chart)',
+  close(exactHitProbability(12, 6), 924 / 13983816, 1e-15)
+  && exactHitProbability(12, 6) < 0.001 && exactHitProbability(6, 3) > 0
+  && wheelCurves.every(curve => curve.points.every(point =>
+    Math.abs(point.exactHitProbability - exactHitProbability(12, point.m)) < 1e-15))
+  && exactHitProbability(6, 7) === 0 && exactHitProbability(4, 5) === 0);
 
 // -- buildCoveringWheel: the single shared solver behind coveringLineCount
 const wheelT5Build = buildCoveringWheel(wheel12, 5, 6, 300);
