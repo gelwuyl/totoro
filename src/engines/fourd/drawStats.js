@@ -160,6 +160,19 @@ export function shouldAcceptHostedArchive(validDraws, prevBase) {
   if (prevMax > 0 && nextMax < prevMax) {
     return { ok: false, reason: 'regressed', prevLen, nextLen: validDraws.length, prevMax, nextMax };
   }
+  // A payload is applied wholesale, so it must keep every draw the session
+  // already loaded: a partial payload missing a middle draw (while keeping the
+  // newest) would otherwise pass the size check and silently drop draws.
+  if (prevLen > 0) {
+    const nextNos = new Set(validDraws.map((d) => d && d.drawNo));
+    const missing = prevBase.filter((d) => d && d.drawNo != null && !nextNos.has(d.drawNo));
+    if (missing.length > 0) {
+      return {
+        ok: false, reason: 'dropped', prevLen, nextLen: validDraws.length,
+        droppedCount: missing.length, sample: missing[0].drawNo,
+      };
+    }
+  }
   return { ok: true, prevLen, nextLen: validDraws.length };
 }
 

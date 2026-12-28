@@ -5,6 +5,8 @@
 // published tables). What the modes legitimately change is the SHAPE of the
 // outcome distribution — how often you win something, and how big the swings
 // are.
+// Engine-only API today: consumed by scripts/test-engines.mjs; no UI component
+// mounts plan() yet (recorded deferral).
 
 import { slipCost, portfolioStats, expectedValue, ibetGroup, permCount, coveredNumbers } from './betMath.js';
 
@@ -281,7 +283,7 @@ export function plan({ budget, candidates, mode = 'max_hit' }) {
     allocation,
     ...stats,
     note: MODES[safeMode].blurb,
-    honestLine: 'Every mode has the same expected return per $1 — this only changes the shape of your outcomes, never the house edge.',
+    honestLine: 'Every mode lands within ±0.7% of the same expected return per $1 (published-table rounding) — this only changes the shape of your outcomes, never the house edge.',
   };
 }
 

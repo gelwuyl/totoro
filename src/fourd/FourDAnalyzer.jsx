@@ -1163,7 +1163,7 @@ function PlannerTab({
             </div>
           ) : (
             <p className="text-xs text-slate-400 mt-3">
-              No wins in the archive — typical: most slips don't hit. The archive grows to ~470 draws automatically.
+              No wins in the archive — typical: most slips don't hit. The archive replays all {replayResult.drawsPlayed} draws automatically.
             </p>
           )
         )}
@@ -1523,6 +1523,12 @@ export default function FourDAnalyzer() {
           lastCheckedAt: formatCheckTime(),
           message: `Hosted archive is older than the loaded archive (newest #${sizeCheck.nextMax} vs #${sizeCheck.prevMax}) — kept existing archive.`,
         });
+      } else if (sizeCheck.reason === 'dropped') {
+        setRefreshState({
+          status: 'error',
+          lastCheckedAt: formatCheckTime(),
+          message: `Hosted archive is missing ${sizeCheck.droppedCount} previously loaded draw(s) (e.g. #${sizeCheck.sample}) — kept existing archive.`,
+        });
       } else if (explicit || sizeCheck.reason === 'truncated') {
         setRefreshState({
           status: 'error',
@@ -1539,6 +1545,8 @@ export default function FourDAnalyzer() {
       const old = prevByNo.get(d.drawNo);
       return !old || JSON.stringify(old) !== JSON.stringify(d);
     }).length;
+    const nextNosSet = new Set(valid.map(d => d.drawNo));
+    const removedCount = [...prevByNo.keys()].filter(no => !nextNosSet.has(no)).length;
 
     setHostedDraws(valid);
     setInvalidHostedCount(invalid);
@@ -1550,7 +1558,7 @@ export default function FourDAnalyzer() {
         : prev));
       return;
     }
-    if (nextMax > prevMax || changedCount > 0) {
+    if (nextMax > prevMax || changedCount > 0 || removedCount > 0) {
       setRefreshState({
         status: 'advanced',
         lastCheckedAt: checkedAt,

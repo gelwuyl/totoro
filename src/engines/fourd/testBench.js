@@ -3,7 +3,7 @@
 // not a prediction of the next draw (draws are independent; the replayed net
 // has no bearing on future odds).
 
-import { payoutFor, slipCost, rollNumbers, ibetGroup } from './betMath.js';
+import { payoutFor, slipCost, ibetGroup } from './betMath.js';
 import { statsDraws } from './drawStats.js';
 
 // Replay entries [{ number, betType, pool, stake, position? }] over draws
@@ -68,13 +68,9 @@ export function replay({ entries, draws, excludeSweep = false }) {
 // One entry's winnings in one draw, via betMath.payoutFor semantics:
 // ordinary pays the exact number; system pays every permutation at the
 // Ordinary table; ibet pays the published group table across permutations;
-// roll pays its 10 covered numbers as Ordinary entries.
+// roll pays its 10 covered numbers as Ordinary entries (position passed).
 function drawPayout(entry, draw) {
-  if (entry.betType === 'roll') {
-    return rollNumbers(entry.number, entry.position ?? 0)
-      .reduce((sum, n) => sum + payoutFor(n, draw, 'ordinary', entry.stake, entry.pool), 0);
-  }
-  return payoutFor(entry.number, draw, entry.betType, entry.stake, entry.pool);
+  return payoutFor(entry.number, draw, entry.betType, entry.stake, entry.pool, entry.position ?? 0);
 }
 
 function entryCostPerDraw(entry) {

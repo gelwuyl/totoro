@@ -95,7 +95,8 @@ export function tiersForNumber(number, draw) {
 // - ordinary: the number itself, at the Ordinary table
 // - system: every permutation, each at the Ordinary table
 // - ibet: published iBet table for the number's perm group
-export function payoutFor(number, draw, betType, stake, pool) {
+// - roll: its 10 covered numbers (the digit slot `position` varies) as Ordinary entries
+export function payoutFor(number, draw, betType, stake, pool, position = 0) {
   const s = Number(stake);
   if (betType === 'ordinary') {
     return tiersWon(number, draw).reduce((sum, t) => sum + tierPayout(t, pool, s), 0);
@@ -110,6 +111,10 @@ export function payoutFor(number, draw, betType, stake, pool) {
     if (group === null) return 0; // iBet not offered on one-perm numbers
     const table = IBET_PRIZES[group][pool];
     return tiersForNumber(number, draw).reduce((sum, t) => sum + (table[t] || 0) * s, 0);
+  }
+  if (betType === 'roll') {
+    return rollNumbers(String(number).padStart(4, '0'), position)
+      .reduce((sum, n) => sum + tiersWon(n, draw).reduce((acc, t) => acc + tierPayout(t, pool, s), 0), 0);
   }
   return 0;
 }

@@ -543,7 +543,7 @@ function BetTradeoffTable({ tradeoffs }) {
         </table>
       </div>
       <p className="text-xs text-slate-300">
-        EV per $1 is 65.9¢ Big / 58.0¢ Small for Ordinary, System &amp; Roll (published iBet table rounds each cell within ±0.4¢).
+        EV per $1 is 65.9¢ Big / 58.0¢ Small for Ordinary, System &amp; Roll (the published iBet table rounds each cell, so per-$1 EV stays within ±0.5¢).
       </p>
     </div>
   );

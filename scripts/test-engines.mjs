@@ -244,6 +244,11 @@ check('iBet Big 0715 $1 pays $83 (24-perm group, 1st)', payoutFor('0715', d5518,
 check('Ordinary Big 8903 $1 pays $250 (starter)', payoutFor('8903', d5518, 'ordinary', 1, 'big') === 250);
 check('iBet Small 8903 $1 pays $0 (Small has no starter tier)', payoutFor('8903', d5518, 'ibet', 1, 'small') === 0);
 check("iBet '0000' pays $0 (not offered)", payoutFor('0000', d5518, 'ibet', 1, 'big') === 0);
+check('Roll (position 3) covering 0715 pays Ordinary rates: Big $1 $2000, Small $1 $3000; non-covering Roll pays 0',
+  payoutFor('0710', d5518, 'roll', 1, 'big', 3) === 2000
+  && payoutFor('0710', d5518, 'roll', 1, 'small', 3) === 3000
+  && payoutFor('0710', d5518, 'roll', 1, 'big', 2) === 0
+  && payoutFor('0715', d5518, 'roll', 1, 'big', 0) === 2000);
 // Round-16: a number listed in two winning slots (real archive draws 5558/5543)
 // pays once per slot — Ordinary, System and iBet all keep the multiplicity.
 const dDup = {
@@ -2122,8 +2127,13 @@ check('betTradeoffsFor exposes 4-row shape with bigFirst/smallFirst/shortNote an
   && ctxZero.betTradeoffs.system.bigFirst === null && ctxZero.betTradeoffs.ibet.smallFirst === null);
 
 const baseline10 = Array.from({ length: 10 }, (_, i) => mkDraw(8200 + i, '01 Nov 2026', false));
-check('shouldAcceptHostedArchive accepts >=80% payloads keeping the newest draw and rejects empty, truncated, duplicate-heavy and regressed payloads',
-  shouldAcceptHostedArchive(baseline10.slice(1), baseline10).ok === true
+check('shouldAcceptHostedArchive rejects empty, truncated, duplicate-heavy, regressed and draw-dropping payloads; accepts a superset with a new newest draw',
+  shouldAcceptHostedArchive(baseline10.slice(1), baseline10).reason === 'dropped'
+  && shouldAcceptHostedArchive([...baseline10.slice(0, 3), ...baseline10.slice(4)], baseline10).reason === 'dropped'
+  && shouldAcceptHostedArchive([...baseline10.slice(0, 3), ...baseline10.slice(4)], baseline10).droppedCount === 1
+  && shouldAcceptHostedArchive([...baseline10.slice(0, 3), ...baseline10.slice(4)], baseline10).sample === baseline10[3].drawNo
+  && shouldAcceptHostedArchive([...baseline10, { ...baseline10[9], drawNo: 8299 }], baseline10).ok === true
+  && shouldAcceptHostedArchive(baseline10.slice(1), baseline10).ok === false
   && shouldAcceptHostedArchive(baseline10.slice(0, 7), baseline10).reason === 'truncated'
   && shouldAcceptHostedArchive(baseline10.slice(0, 8), baseline10).reason === 'regressed'
   && shouldAcceptHostedArchive([...baseline10.slice(0, 4), ...Array(6).fill(baseline10[4])], baseline10).reason === 'duplicates'
