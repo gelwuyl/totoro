@@ -1025,9 +1025,16 @@ function TotoAnalyzerApp() {
     setCopyMsg('');
   };
 
+  // Last suggestion loaded into the planner. It survives manual edits so that
+  // editing away and back to its exact numbers restores the provenance (and
+  // the hindsight warning) even though the intermediate edit cleared the state.
+  const loadedSuggestionRef = useRef(null);
   const updateBetNumbers = (nums, meta = null) => {
     setBetNumbers(nums);
-    setSuggestionMeta(meta);
+    const loaded = loadedSuggestionRef.current;
+    setSuggestionMeta(meta || (loaded && Array.isArray(loaded.nums)
+      && loaded.nums.length === nums.length
+      && loaded.nums.every((n, i) => n === nums[i]) ? loaded : null));
     clearWheelOutput();
   };
 
@@ -1037,8 +1044,10 @@ function TotoAnalyzerApp() {
           id: meta.id ?? null,
           label: meta.label ?? null,
           sourceDrawNos: Array.isArray(meta.sourceDrawNos) ? meta.sourceDrawNos.slice() : [],
+          nums: nums.slice().sort((a, b) => a - b),
         }
       : null;
+    loadedSuggestionRef.current = normalizedMeta;
     updateBetNumbers(nums.slice().sort((a, b) => a - b), normalizedMeta);
     pendingScrollToRoiRef.current = true;
   };

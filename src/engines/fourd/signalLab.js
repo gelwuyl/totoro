@@ -24,6 +24,9 @@
 // rounded to 5 decimals (scripts/signal_lab.py base_ll).
 export const UNIFORM_4D_LOG_LOSS = Math.log(10);
 
+// The publisher always emits these three models (3 models x 4 digit positions).
+const REQUIRED_MODELS = ['frequency', 'markov', 'mlp'];
+
 export function validateReport(report) {
   const errors = [];
   if (!report || typeof report !== 'object') return { ok: false, errors: ['report is not an object'] };
@@ -95,6 +98,14 @@ export function validateReport(report) {
       need(allowed.includes(b.verdict),
         `battery[${i}] ${label}: verdict ${b.verdict} contradicts liftPct/fdrQ (expected ${allowed.join(' or ')})`);
     }
+  }
+  if (battery.length > 0) {
+    const names = battery.map((b) => (b && typeof b === 'object' && !Array.isArray(b) ? b.name : null));
+    const modelsOk = names.length === REQUIRED_MODELS.length
+      && REQUIRED_MODELS.every((m) => names.filter((n) => n === m).length === 1);
+    need(modelsOk, `battery must contain each model exactly once (${REQUIRED_MODELS.join(', ')}; the audit copy assumes 3 models x 4 digit positions)`);
+    need(Number.isSafeInteger(report.testSteps) && report.testSteps > 0,
+      'testSteps must be a positive integer when battery results are present');
   }
   if (overallOk && verdictsAllValid) {
     let expectedOverall = 'no-edge';

@@ -39,6 +39,32 @@ function parseDecimalCell(cell) {
   return Number.isSafeInteger(value) ? value : null;
 }
 
+// Split one CSV line into cells, honoring double-quoted fields (a quoted date
+// like "January, 8" must stay one cell) and "" escapes; a quote only opens a
+// field at the start of a cell.
+function splitCsvRow(line) {
+  const cells = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') { cur += '"'; i++; }
+        else inQuotes = false;
+      } else cur += ch;
+    } else if (ch === '"' && cur.trim() === '') {
+      cur = '';
+      inQuotes = true;
+    } else if (ch === ',') {
+      cells.push(cur);
+      cur = '';
+    } else cur += ch;
+  }
+  cells.push(cur);
+  return cells;
+}
+
 // Pure CSV parser: DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional (first line is the header).
 // The header names are validated so a reordered file cannot silently swap
 // main and Additional balls.
@@ -53,14 +79,15 @@ export function parseTotoCSV(text) {
       return { draws, errors };
     }
     const expectedHeader = ['drawno', 'date', 'n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'additional'];
-    const header = lines[0].replace(/^\uFEFF/, '').split(',').map((c) => c.trim().replace(/^["']|["']$/g, '').trim().toLowerCase());
+    // splitCsvRow already removed CSV double quotes; only stray single-quote wrapping is trimmed here.
+    const header = splitCsvRow(lines[0].replace(/^\uFEFF/, '')).map((c) => c.trim().replace(/^'|'$/g, '').trim().toLowerCase());
     if (header.length < expectedHeader.length || !expectedHeader.every((label, idx) => header[idx] === label)) {
       errors.push('CSV header must be DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional.');
       return { draws, errors };
     }
     const seen = new Set();
     for (let i = 1; i < lines.length; i++) {
-      const cols = lines[i].split(',').map((c) => c.trim().replace(/^["']|["']$/g, ''));
+      const cols = splitCsvRow(lines[i]).map((c) => c.trim().replace(/^'|'$/g, ''));
       if (cols.length < 9) {
         errors.push(`Skipped row ${i} (draw ${cols[0] || '?'}): expected at least 9 columns, found ${cols.length}.`);
         continue;

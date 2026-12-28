@@ -474,6 +474,49 @@ check('max_hit still adds a Small ticket for a number Big does not cover (order-
   && pMixedPool.allocation.some(a => a.pool === 'small' && a.number === '1234')
   && pMixedPool.allocation.some(a => a.pool === 'big' && a.number === '5678'),
   JSON.stringify(pMixedPool.allocation.map(a => `${a.pool}:${a.number}`)));
+// Round-28: max_hit budget fit — a $10 budget with a $1 Ordinary and a $10 Roll at
+// equal density must buy the Roll (230 slots) instead of stranding $9 on the Ordinary.
+const pRollFit = plan({
+  budget: 10,
+  candidates: [
+    { number: '1234', betType: 'ordinary', pool: 'big' },
+    { number: '1234', betType: 'roll', pool: 'big', position: 3 },
+  ],
+  mode: 'max_hit',
+});
+check('max_hit $10: Ordinary+Roll on the same number → Roll alone ($10, 10 numbers, $0 unspent)',
+  pRollFit.allocation.length === 1 && pRollFit.allocation[0].betType === 'roll'
+  && pRollFit.allocation[0].position === 3 && pRollFit.cost === 10 && pRollFit.unspent === 0
+  && pRollFit.distinctNumbers === 10 && pRollFit.pAnyPrize > pAnyPrize(1, 'big') * 5,
+  JSON.stringify({ alloc: pRollFit.allocation.map(a => `${a.betType}:${a.number}`), cost: pRollFit.cost, unspent: pRollFit.unspent, distinct: pRollFit.distinctNumbers, p: pRollFit.pAnyPrize }));
+const pRollFitRev = plan({
+  budget: 10,
+  candidates: [
+    { number: '1234', betType: 'roll', pool: 'big', position: 3 },
+    { number: '1234', betType: 'ordinary', pool: 'big' },
+  ],
+  mode: 'max_hit',
+});
+check('max_hit $10 Roll-first gives the same Roll-only allocation (order-independent)',
+  pRollFitRev.allocation.length === 1 && pRollFitRev.allocation[0].betType === 'roll'
+  && pRollFitRev.cost === 10 && pRollFitRev.unspent === 0
+  && close(pRollFitRev.pAnyPrize, pRollFit.pAnyPrize, 1e-12),
+  JSON.stringify({ alloc: pRollFitRev.allocation.map(a => `${a.betType}:${a.number}`), p: pRollFitRev.pAnyPrize }));
+// Round-28: candidates are validated the same way portfolioStats validates entries —
+// a Roll with an invalid position is dropped up front, never consuming budget then
+// vanishing from the totals.
+const pBadRoll = plan({
+  budget: 10,
+  candidates: [
+    { number: '8888', betType: 'roll', pool: 'big', position: 4 },
+    { number: '1234', betType: 'ordinary', pool: 'big' },
+  ],
+  mode: 'max_hit',
+});
+check('max_hit drops a Roll with invalid position 4 (allocation and totals agree: Ordinary $1, $9 unspent)',
+  pBadRoll.allocation.length === 1 && pBadRoll.allocation[0].betType === 'ordinary'
+  && pBadRoll.cost === 1 && pBadRoll.unspent === 9 && pBadRoll.distinctNumbers === 1,
+  JSON.stringify({ alloc: pBadRoll.allocation.map(a => `${a.betType}:${a.number}`), cost: pBadRoll.cost, unspent: pBadRoll.unspent }));
 // Regression (critic finding 2): min_variance ranks by SD PER DOLLAR — a $24
 // System entry (exact SD ≈ 118.83 → 4.95/$) must outscore a $1 Ordinary (SD 24.28/$).
 const pMinVar = plan({
@@ -1614,13 +1657,14 @@ check('applyAddIbet leaves the input grid unmutated',
   && g9.ordinary.big === 5 && g9.ordinary.small === 2);
 
 console.log('\n== signalLab report contract ==');
+const goodEntry = (name) => ({
+  name, walkForward: true, baseline: 'uniform',
+  metric: { model: 2.30259, baseline: 2.30259, metricName: 'log-loss' },
+  liftPct: 0, calibration: { ece: 0.001, bins: [] }, fdrQ: 1, verdict: 'no-edge',
+});
 const goodReport = {
-  generatedAt: '2026-08-28T00:00:00Z', drawsAnalyzed: 470, sweepDaysExcluded: 12,
-  battery: [{
-    name: 'frequency', walkForward: true, baseline: 'uniform',
-    metric: { model: 2.30259, baseline: 2.30259, metricName: 'log-loss' },
-    liftPct: 0, calibration: { ece: 0.001, bins: [] }, fdrQ: 1, verdict: 'no-edge',
-  }],
+  generatedAt: '2026-08-28T00:00:00Z', drawsAnalyzed: 470, sweepDaysExcluded: 12, testSteps: 414,
+  battery: [goodEntry('frequency'), goodEntry('markov'), goodEntry('mlp')],
   overall: { verdict: 'no-edge', note: '' },
 };
 check('valid report passes', validateReport(goodReport).ok);
@@ -1662,8 +1706,10 @@ for (const [ts, label] of [
   const result = validateReport({ ...goodReport, testSteps: ts });
   check(`testSteps ${label} rejected`, !result.ok && result.errors.some(e => e.includes('testSteps')), JSON.stringify(result.errors));
 }
-check('valid safe-integer testSteps and missing testSteps both accepted',
-  validateReport({ ...goodReport, testSteps: 414 }).ok && validateReport(goodReport).ok);
+check('valid positive testSteps accepted; missing testSteps rejected while battery results are present',
+  validateReport({ ...goodReport, testSteps: 414 }).ok && validateReport(goodReport).ok
+  && !validateReport({ ...goodReport, testSteps: undefined }).ok
+  && validateReport({ ...goodReport, testSteps: undefined }).errors.some(e => e.includes('testSteps')));
 for (const [draws, label] of [[-4, 'negative'], [1.5, 'fractional'], ['470', 'string'], [null, 'null']]) {
   const result = validateReport({ ...goodReport, drawsAnalyzed: draws });
   check(`drawsAnalyzed ${label} rejected`, !result.ok && result.errors.some(e => e.includes('drawsAnalyzed')), JSON.stringify(result.errors));
@@ -1739,21 +1785,25 @@ check('testSteps greater than drawsAnalyzed rejected',
   !stepsBeyondDraws.ok && stepsBeyondDraws.errors.some(e => e.includes('testSteps')), JSON.stringify(stepsBeyondDraws.errors));
 const roundedReport = validateReport({
   ...goodReport,
-  battery: [{
-    ...goodReport.battery[0], name: 'mlp',
-    metric: { metricName: 'log-loss', model: 5.57046, baseline: 2.30259 },
-    liftPct: -141.922, fdrQ: 0, verdict: 'no-edge',
-  }],
+  battery: [
+    {
+      ...goodReport.battery[0], name: 'mlp',
+      metric: { metricName: 'log-loss', model: 5.57046, baseline: 2.30259 },
+      liftPct: -141.922, fdrQ: 0, verdict: 'no-edge',
+    },
+    { ...goodReport.battery[0], name: 'markov' },
+    goodReport.battery[0],
+  ],
 });
 check('publisher-rounded liftPct (-141.922 from 5 decimal log-loss) accepted', roundedReport.ok,
   JSON.stringify(roundedReport.errors));
 const entryVerdictPatch = (liftPct, fdrQ, verdict, model, overallVerdict) => validateReport({
   ...goodReport,
-  battery: [{
-    ...goodReport.battery[0],
+  battery: ['frequency', 'markov', 'mlp'].map((name) => ({
+    ...goodReport.battery[0], name,
     metric: { metricName: 'log-loss', model, baseline: baselineLogLoss },
     liftPct, fdrQ, verdict,
-  }],
+  })),
   overall: { verdict: overallVerdict, note: '' },
 });
 check('battery verdict suspicious with positive lift and q>0.05 rejected',
@@ -1788,7 +1838,7 @@ check('overall inconclusive with mixed inconclusive+no-edge battery rejected', !
 check('overall inconclusive with all inconclusive battery accepted',
   validateReport({
     ...goodReport,
-    battery: [{ ...goodReport.battery[0], metric: { metricName: 'log-loss', model: modelForLift(0.1), baseline: baselineLogLoss }, liftPct: 0.1, fdrQ: 0.5, verdict: 'inconclusive' }],
+    battery: ['frequency', 'markov', 'mlp'].map((name) => ({ ...goodReport.battery[0], name, metric: { metricName: 'log-loss', model: modelForLift(0.1), baseline: baselineLogLoss }, liftPct: 0.1, fdrQ: 0.5, verdict: 'inconclusive' })),
     overall: { verdict: 'inconclusive', note: '' },
   }).ok);
 check('overall suspicious with one suspicious + one no-edge battery accepted',
@@ -1797,6 +1847,7 @@ check('overall suspicious with one suspicious + one no-edge battery accepted',
     battery: [
       { ...goodReport.battery[0], metric: { metricName: 'log-loss', model: modelForLift(0.1), baseline: baselineLogLoss }, liftPct: 0.1, fdrQ: 0.01, verdict: 'suspicious' },
       { ...goodReport.battery[0], name: 'markov' },
+      { ...goodReport.battery[0], name: 'mlp' },
     ],
     overall: { verdict: 'suspicious', note: '' },
   }).ok);
@@ -1816,6 +1867,19 @@ check('low-data inconclusive report without a note rejected',
 const publishedReport = JSON.parse(fs.readFileSync(new URL('../public/4d_signal_report.json', import.meta.url), 'utf8'));
 const publishedCheck = validateReport(publishedReport);
 check('published public/4d_signal_report.json passes validateReport', publishedCheck.ok, JSON.stringify(publishedCheck.errors));
+// Round-28: a report that keeps only one model, or zeroes testSteps while keeping results, must not validate.
+const oneModel = validateReport({ ...goodReport, battery: [goodReport.battery[0]] });
+check('single-model battery rejected (audit copy assumes 3 models x 4 positions)',
+  !oneModel.ok && oneModel.errors.some(e => e.includes('each model exactly once')),
+  JSON.stringify(oneModel.errors));
+const dupModel = validateReport({ ...goodReport, battery: [goodReport.battery[0], { ...goodReport.battery[0], name: 'markov' }, { ...goodReport.battery[0], name: 'markov' }] });
+check('battery with a duplicated model and one missing model rejected',
+  !dupModel.ok && dupModel.errors.some(e => e.includes('each model exactly once')),
+  JSON.stringify(dupModel.errors));
+const zeroSteps = validateReport({ ...goodReport, testSteps: 0 });
+check('testSteps 0 with battery results present rejected',
+  !zeroSteps.ok && zeroSteps.errors.some(e => e.includes('testSteps')),
+  JSON.stringify(zeroSteps.errors));
 
 console.log('\n== drawStats v2 — validation, analyzeDraws & numberContext ==');
 const mkDraw = (drawNo, date, isSweepDay, overrides = {}) => {
@@ -2092,6 +2156,19 @@ check('tracked parseTotoCSV reports a duplicate draw number instead of silently 
   trkDup.draws.length === 1 && trkDup.errors.length === 1
   && /^Skipped row 2 \(draw 5002\): duplicate draw number\.$/.test(trkDup.errors[0]),
   JSON.stringify(trkDup));
+// Round-28: quoted fields may contain commas; a naive split would shift every later column.
+const trkQuoted = parseTotoCSV([TRK_H, '1234,"January, 8",9,10,11,12,13,14,15'].join('\n'));
+check('tracked parseTotoCSV keeps a quoted date with a comma as one cell (no column shift)',
+  trkQuoted.errors.length === 0 && trkQuoted.draws.length === 1
+  && trkQuoted.draws[0].date === 'January, 8' && trkQuoted.draws[0].additional === 15
+  && sameArr(trkQuoted.draws[0].numbers, [9, 10, 11, 12, 13, 14]),
+  JSON.stringify(trkQuoted));
+const trkQuotedEsc = parseTotoCSV([TRK_H, '1234,"Jan ""8""",9,10,11,12,13,14,15', '1235,2026-01-09,1,2,3,4,5,6,7'].join('\n'));
+check('tracked parseTotoCSV honors "" escapes inside quoted cells',
+  trkQuotedEsc.errors.length === 0 && trkQuotedEsc.draws.length === 2
+  && trkQuotedEsc.draws.some((d) => d.drawNo === 1234 && d.date === 'Jan "8"' && d.additional === 15)
+  && trkQuotedEsc.draws.some((d) => d.drawNo === 1235 && d.additional === 7),
+  JSON.stringify(trkQuotedEsc));
 const totoParsed = parseTotoCSV(totoCsvText);
 const D = totoParsed.draws;
 check('parseTotoCSV(toto_official.csv): zero errors and strictly descending draw numbers (refresh-safe invariants)',

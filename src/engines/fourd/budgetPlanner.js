@@ -39,14 +39,22 @@ export function plan({ budget, candidates, mode = 'max_hit' }) {
   const b = Number.isFinite(rawBudget) ? Math.max(0, Math.round(rawBudget)) : 0;
   const scored = candidates
     .map(c => ({ ...c, stake: 1, cost: slipCost({ ...c, stake: 1, drawDays: 1 }) }))
-    .filter(c => c.cost !== null) // drops iBet on one-perm numbers (clause 2.5)
+    .filter(c => c.cost !== null && portfolioStats([{ ...c, stake: 1 }]).cost > 0) // drops iBet on one-perm numbers (clause 2.5) and anything portfolioStats ignores (e.g. Roll position outside 0-3)
     .map(c => ({ ...c, score: scoreEntry(c, mode) }));
 
   // Rank: best first. Ties broken by cheaper cost, then number (deterministic).
   scored.sort((a, b2) => b2.score - a.score || a.cost - b2.cost
     || String(a.number).localeCompare(String(b2.number)));
 
+  // Carry `position` through: downstream consumers (portfolioStats coverage,
+  // the UI label, testBench replay) all key off it — dropping it would replay
+  // a position-3 roll as a position-0 roll and score the wrong 10 numbers.
+  const toAlloc = (c) => ({
+    number: c.number, betType: c.betType, pool: c.pool, stake: 1, cost: c.cost,
+    ...(c.betType === 'roll' ? { position: c.position ?? 0 } : {}),
+  });
   const allocation = [];
+  const taken = [];
   let left = b;
   // Big covers all 23 prize slots for its numbers; Small covers only the top 3.
   // So a Small ticket on a number Big already covers adds no any-prize chance,
@@ -62,15 +70,67 @@ export function plan({ budget, candidates, mode = 'max_hit' }) {
     if (!addsCoverage) continue;
     if (isSmall) covered.forEach(n => seenSmall.add(n));
     else covered.forEach(n => seenBig.add(n));
-    // Carry `position` through: downstream consumers (portfolioStats coverage,
-    // the UI label, testBench replay) all key off it — dropping it would replay
-    // a position-3 roll as a position-0 roll and score the wrong 10 numbers.
-    allocation.push({
-      number: c.number, betType: c.betType, pool: c.pool, stake: 1, cost: c.cost,
-      ...(c.betType === 'roll' ? { position: c.position ?? 0 } : {}),
-    });
+    allocation.push(toAlloc(c));
+    taken.push(c);
     left -= c.cost;
     if (left === 0) break;
+  }
+
+  // max_hit budget fit: density-greedy can strand budget on a cheap entry
+  // while a higher-value entry fits only if that entry is dropped (e.g. a $10
+  // budget with a $1 Ordinary and a $10 Roll at equal density). Improve by
+  // single adds and 1-for-1 swaps while the covered prize-slot total rises.
+  if (mode === 'max_hit') {
+    const slotCount = (list) => {
+      const big = new Set();
+      const small = new Set();
+      for (const e of list) {
+        const cov = coveredNumbers(e);
+        if (e.pool === 'small') cov.forEach((n) => { if (!big.has(n)) small.add(n); });
+        else cov.forEach((n) => { big.add(n); small.delete(n); });
+      }
+      return big.size * 23 + small.size * 3;
+    };
+    const spare = scored.filter((c) => !taken.includes(c));
+    let slots = slotCount(allocation);
+    let improved = true;
+    while (improved) {
+      improved = false;
+      for (let si = 0; si < spare.length; si++) {
+        const c = spare[si];
+        if (c.cost > left) continue;
+        const nextSlots = slotCount([...allocation, toAlloc(c)]);
+        if (nextSlots > slots) {
+          allocation.push(toAlloc(c));
+          taken.push(c);
+          spare.splice(si, 1);
+          left -= c.cost;
+          slots = nextSlots;
+          improved = true;
+          break;
+        }
+      }
+      if (improved) continue;
+      for (let si = 0; si < spare.length && !improved; si++) {
+        const c = spare[si];
+        for (let ai = 0; ai < allocation.length; ai++) {
+          if (left + taken[ai].cost < c.cost) continue;
+          const next = allocation.slice();
+          next[ai] = toAlloc(c);
+          const nextSlots = slotCount(next);
+          if (nextSlots > slots) {
+            const dropped = taken[ai];
+            left += dropped.cost - c.cost;
+            allocation[ai] = toAlloc(c);
+            taken[ai] = c;
+            spare[si] = dropped;
+            slots = nextSlots;
+            improved = true;
+            break;
+          }
+        }
+      }
+    }
   }
 
   // max_ev promises to steer leftover dollars to the top of the ranking: add

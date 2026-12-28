@@ -362,6 +362,7 @@ export default function SnakesLaddersTimeline({
   const [mobileInspectorSlot, setMobileInspectorSlot] = useState(null);
   const [scrollTarget, setScrollTarget] = useState(null);
   const [focusRowTarget, setFocusRowTarget] = useState(null);
+  const [focusInspectorTick, setFocusInspectorTick] = useState(0);
 
   // Full-archive rows. Never slice `draws` before computing links.
   const rows = useMemo(
@@ -558,6 +559,11 @@ export default function SnakesLaddersTimeline({
     if (idx >= 0) {
       setPageSize((prev) => Math.max(prev, idx + 1));
       setScrollTarget(no);
+    } else if (!isDesktop) {
+      // Target excluded by the current filter/search: the inline inspector
+      // (with the chain still open) relocates to the top slot, so bring the
+      // viewport and keyboard focus to it instead of stranding focus on BODY.
+      setFocusInspectorTick((t) => t + 1);
     }
   };
   const jumpToExcludedDraw = (no) => {
@@ -614,6 +620,32 @@ export default function SnakesLaddersTimeline({
     if (btn && typeof btn.focus === 'function') btn.focus({ preventScroll: true });
     setFocusRowTarget(null);
   }, [focusRowTarget, renderedRows, visibleRows, effectivePageSize, viewMode]);
+
+  // After a chain jump to a draw the current filter hides, the inline chain
+  // panel is portalled into the top slot one render later (the slot ref sets
+  // state), so wait two frames before scrolling its first control into view
+  // and focusing it.
+  useEffect(() => {
+    if (!focusInspectorTick) return undefined;
+    let raf2 = null;
+    let cancelled = false;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        if (cancelled) return;
+        const panel = document.querySelector('[data-sl-inspector]');
+        const btn = panel && panel.querySelector('button');
+        if (!btn) return;
+        if (typeof btn.scrollIntoView === 'function') btn.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        if (typeof btn.focus === 'function') btn.focus({ preventScroll: true });
+        setFocusInspectorTick(0);
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf1);
+      if (raf2 != null) cancelAnimationFrame(raf2);
+    };
+  }, [focusInspectorTick, selectedDrawNo, viewMode]);
 
   // --- O14: SVG connectors (measured inside the stage) ----------------------
   useLayoutEffect(() => {
@@ -700,7 +732,7 @@ export default function SnakesLaddersTimeline({
 
   const renderInspector = () => {
     const inspector = (
-      <aside className={`${isDesktop ? 'bg-slate-950/70 lg:sticky lg:top-4' : 'relative z-[4] bg-slate-950'} border border-slate-800 rounded-xl p-3.5 space-y-3 min-w-0`}>
+      <aside data-sl-inspector="true" className={`${isDesktop ? 'bg-slate-950/70 lg:sticky lg:top-4' : 'relative z-[4] bg-slate-950'} border border-slate-800 rounded-xl p-3.5 space-y-3 min-w-0`}>
         {!selectedVisible && (
           <div className="text-[12px] text-amber-300 leading-snug">
             Selected draw is outside the current page or filter.
