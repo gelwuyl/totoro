@@ -103,7 +103,7 @@ export function parseTotoCSV(text) {
       return { draws, errors };
     }
     const header = headerRow.map((c) => c.trim().replace(/^'|'$/g, '').trim().toLowerCase());
-    if (header.length < expectedHeader.length || !expectedHeader.every((label, idx) => header[idx] === label)) {
+    if (header.length !== expectedHeader.length || !expectedHeader.every((label, idx) => header[idx] === label)) {
       errors.push('CSV header must be DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional.');
       return { draws, errors };
     }

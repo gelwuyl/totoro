@@ -112,11 +112,19 @@ function SnakeRow({ row, selected, inWindowLag, focusedBall, lookbackK, includeB
     .map((lag) => `L${lag}: ${byLag[lag].sort((a, b) => a - b).join(', ')}`);
 
   const nPriors = row.priorDraws.length;
+  // Under a ball focus the pill counts that ball's echoes (and pair echoes must
+  // involve it), so the pill, echo text, pair line and badges agree.
+  const echoCount = dimAll
+    ? new Set(row.links.filter((lk) => lk.num === focusedBall).map((lk) => lk.num)).size
+    : row.matchCount;
+  const pairEchoesShown = dimAll
+    ? row.pairEchoes.filter((p) => p.nums.includes(focusedBall))
+    : row.pairEchoes;
   const pillText = nPriors === 0
     ? 'Window floor'
     : nPriors < lookbackK
-      ? `${row.matchCount} ${plural(row.matchCount, 'echo')} (L1-L${nPriors} partial)`
-      : `${row.matchCount} ${plural(row.matchCount, 'echo')} (L1-L${lookbackK})`;
+      ? `${echoCount} ${plural(echoCount, 'echo')} (L1-L${nPriors} partial)`
+      : `${echoCount} ${plural(echoCount, 'echo')} (L1-L${lookbackK})`;
 
   const cls = [
     'grid grid-cols-1 lg:grid-cols-[minmax(0,104px)_minmax(0,1fr)_minmax(0,168px)] gap-2 lg:gap-3 items-center rounded-xl border p-2.5 min-w-0 transition-colors',
@@ -189,15 +197,15 @@ function SnakeRow({ row, selected, inWindowLag, focusedBall, lookbackK, includeB
       </div>
 
       <div className="flex lg:flex-col flex-wrap lg:flex-nowrap items-start lg:items-end gap-1.5 lg:text-right min-w-0">
-        <span className={`px-2 py-0.5 rounded-lg text-[12px] font-bold border whitespace-nowrap ${row.matchCount >= 3 && nPriors > 0 ? 'bg-amber-500/15 text-amber-300 border-amber-500/40' : 'bg-slate-800/80 text-slate-300 border-slate-700'}`}>
+        <span className={`px-2 py-0.5 rounded-lg text-[12px] font-bold border whitespace-nowrap ${echoCount >= 3 && nPriors > 0 ? 'bg-amber-500/15 text-amber-300 border-amber-500/40' : 'bg-slate-800/80 text-slate-300 border-slate-700'}`}>
           {pillText}
         </span>
         <span className="text-[12px] text-slate-400 break-words min-w-0">
           {echoParts.length ? echoParts.join(' · ') : (nPriors > 0 ? (focusedBall !== null ? `No repeats for ball ${focusedBall}` : 'No repeats') : '—')}
         </span>
-        {row.pairEchoes.length > 0 && (
+        {pairEchoesShown.length > 0 && (
           <span className="text-[12px] text-amber-300/90 break-words min-w-0">
-            Pair: {row.pairEchoes.map((p) => `${p.nums.join('+')} (#${p.drawNo})`).join(', ')}
+            Pair: {pairEchoesShown.map((p) => `${p.nums.join('+')} (#${p.drawNo})`).join(', ')}
           </span>
         )}
       </div>

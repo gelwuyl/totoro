@@ -35,12 +35,15 @@ export const MODES = {
 // invents numbers — it allocates the given pool (user picks, or UI passes its
 // generated set). `budget` is per draw, whole dollars.
 export function plan({ budget, candidates, mode = 'max_hit' }) {
+  // Unknown objective modes fall back to the default instead of crashing on
+  // MODES[mode].blurb after scoring every candidate zero.
+  const safeMode = MODES[mode] ? mode : 'max_hit';
   const rawBudget = Number(budget);
   const b = Number.isFinite(rawBudget) ? Math.max(0, Math.round(rawBudget)) : 0;
   const scored = candidates
     .map(c => ({ ...c, stake: 1, cost: slipCost({ ...c, stake: 1, drawDays: 1 }) }))
     .filter(c => c.cost !== null && portfolioStats([{ ...c, stake: 1 }]).cost > 0) // drops iBet on one-perm numbers (clause 2.5) and anything portfolioStats ignores (e.g. Roll position outside 0-3)
-    .map(c => ({ ...c, score: scoreEntry(c, mode) }));
+    .map(c => ({ ...c, score: scoreEntry(c, safeMode) }));
 
   // Rank: best first. Ties broken by cheaper cost, then number (deterministic).
   scored.sort((a, b2) => b2.score - a.score || a.cost - b2.cost
@@ -80,7 +83,7 @@ export function plan({ budget, candidates, mode = 'max_hit' }) {
   // while a higher-value entry fits only if that entry is dropped (e.g. a $10
   // budget with a $1 Ordinary and a $10 Roll at equal density). Improve by
   // single adds and 1-for-1 swaps while the covered prize-slot total rises.
-  if (mode === 'max_hit') {
+  if (safeMode === 'max_hit') {
     const slotCount = (list) => {
       const big = new Set();
       const small = new Set();
@@ -175,7 +178,7 @@ export function plan({ budget, candidates, mode = 'max_hit' }) {
 
   // max_ev promises to steer leftover dollars to the top of the ranking: add
   // whole extra stake units to the allocated entries in rank order.
-  if (mode === 'max_ev' && left > 0) {
+  if (safeMode === 'max_ev' && left > 0) {
     for (const a of allocation) {
       const unit = a.cost / a.stake;
       if (unit <= 0 || left < unit) continue;
@@ -189,12 +192,12 @@ export function plan({ budget, candidates, mode = 'max_hit' }) {
 
   const stats = portfolioStats(allocation);
   return {
-    mode,
+    mode: safeMode,
     budget: b,
     unspent: left,
     allocation,
     ...stats,
-    note: MODES[mode].blurb,
+    note: MODES[safeMode].blurb,
     honestLine: 'Every mode has the same expected return per $1 — this only changes the shape of your outcomes, never the house edge.',
   };
 }

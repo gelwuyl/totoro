@@ -545,6 +545,12 @@ check('max_hit $10 two-Ordinary+Roll allocation is candidate-order independent',
   pRollFundRev.allocation.length === 1 && pRollFundRev.allocation[0].betType === 'roll'
   && pRollFundRev.unspent === 0 && close(pRollFundRev.pAnyPrize, pRollFund.pAnyPrize, 1e-12),
   JSON.stringify({ alloc: pRollFundRev.allocation.map(a => `${a.betType}:${a.number}`), p: pRollFundRev.pAnyPrize }));
+// Round-30: an unknown objective mode falls back to max_hit instead of throwing.
+const pBogusMode = plan({ budget: 5, candidates: [{ number: '1234', betType: 'ordinary', pool: 'big' }], mode: 'bogus' });
+check('unknown mode falls back to max_hit (no throw, mode/note consistent)',
+  pBogusMode.mode === 'max_hit' && pBogusMode.allocation.length === 1 && pBogusMode.cost === 1
+  && pBogusMode.note === MODES.max_hit.blurb,
+  JSON.stringify({ mode: pBogusMode.mode, n: pBogusMode.allocation.length }));
 // Regression (critic finding 2): min_variance ranks by SD PER DOLLAR — a $24
 // System entry (exact SD ≈ 118.83 → 4.95/$) must outscore a $1 Ordinary (SD 24.28/$).
 const pMinVar = plan({
@@ -2087,6 +2093,34 @@ check('deriveLinkedFocusSummary links overview and all 7 selection kinds with co
   && linkDigitPos.matchingNumbersSet.has('0012') && !linkDigitPos.matchingNumbersSet.has('0102')
   && linkDigitPosZero.digitPos.hits === 0 && linkDigitPosZero.exact === null && linkDigitPosZero.matchingNumbersSet.size === 0);
 
+// Round-30: every focus selection must describe one subject — the exact number's
+// own family (never a different family that merely shares a roll/digit/pair) and a
+// structure id that matches the highlighted structure.
+const focusCoherent = (f) => !f || (
+  (!f.exact || !f.family || f.exact.familyKey === f.family.familyKey)
+  && (!f.structure || f.matchingStructureId == null || f.structure.id === f.matchingStructureId)
+);
+const lfBad = [];
+let lfChecked = 0;
+const lfProbe = (sel, analysis) => {
+  const f = deriveLinkedFocusSummary(sel, analysis);
+  lfChecked++;
+  if (!focusCoherent(f)) lfBad.push(`${sel.kind}:${sel.key} exact=${f.exact?.number}/${f.exact?.familyKey} family=${f.family?.familyKey} structure=${f.structure?.id} match=${f.matchingStructureId}`);
+};
+for (const r of hosted30.rollAnchors) lfProbe({ kind: 'rollAnchor', key: r.rollKey }, hosted30);
+for (const r of hostedAll.rollAnchors) lfProbe({ kind: 'rollAnchor', key: r.rollKey }, hostedAll);
+for (const st of hosted30.structures) lfProbe({ kind: 'structure', key: st.id }, hosted30);
+for (const p of Object.keys(hosted30.byPair)) lfProbe({ kind: 'pair', key: p }, hosted30);
+for (const d of hosted30.digits.items) {
+  lfProbe({ kind: 'digit', key: String(d.digit) }, hosted30);
+  for (let pos = 0; pos < 4; pos++) lfProbe({ kind: 'digitPos', key: `${pos}:${d.digit}` }, hosted30);
+}
+for (const e of hosted30.exactNumbers) lfProbe({ kind: 'exact', key: e.number }, hosted30);
+for (const fk of Object.keys(hosted30.byFamily)) lfProbe({ kind: 'family', key: fk }, hosted30);
+check('linked focus coherence: exact, family, structure and matchingStructureId stay one subject across all selection kinds on the live archive',
+  lfChecked > 500 && lfBad.length === 0,
+  `${lfBad.length} incoherent of ${lfChecked}: ${lfBad.slice(0, 4).join(' | ')}`);
+
 const fakeStructureAnalysis = {
   drawsAnalyzed: 1,
   observations: 10,
@@ -2195,6 +2229,11 @@ check('tracked parseTotoCSV reports a duplicate draw number instead of silently 
   JSON.stringify(trkDup));
 // Round-28: quoted fields may contain commas; a naive split would shift every later column.
 const trkQuoted = parseTotoCSV([TRK_H, '1234,"January, 8",9,10,11,12,13,14,15'].join('\n'));
+const trkHeaderExtra = parseTotoCSV(['DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional,Notes', '5000,2026-01-01,1,2,3,4,5,6,7,note'].join('\n'));
+check('tracked parseTotoCSV rejects a header with extra trailing columns (must be exactly 9 names)',
+  trkHeaderExtra.draws.length === 0 && trkHeaderExtra.errors.length === 1
+  && trkHeaderExtra.errors[0] === 'CSV header must be DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional.',
+  JSON.stringify(trkHeaderExtra));
 check('tracked parseTotoCSV keeps a quoted date with a comma as one cell (no column shift)',
   trkQuoted.errors.length === 0 && trkQuoted.draws.length === 1
   && trkQuoted.draws[0].date === 'January, 8' && trkQuoted.draws[0].additional === 15

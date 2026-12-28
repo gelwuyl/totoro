@@ -710,7 +710,7 @@ function EvidenceInspector({
         {!inline && onUseInPlanner && (
           <button
             type="button"
-            onClick={() => onUseInPlanner(sampleNum)}
+            onClick={() => onUseInPlanner(sampleNum, { betType: 'roll' })}
             className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-lg shadow-emerald-900/30 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
           >
             Use {sampleNum} in Planner (4D Roll covers {prefix}0–{prefix}9)
@@ -1637,6 +1637,7 @@ export default function InsightsExplorer({
         title: `Roll ${rollKey}`,
         meta: `Covers ${prefix}0–${prefix}9 · ${rec ? `${rec.hits} hits` : '0 hits'}`,
         cta: `Use ${sampleNum} in Planner →`,
+        options: { betType: 'roll' },
       };
     }
     return null;
@@ -3010,7 +3011,7 @@ export default function InsightsExplorer({
               </button>
               <button
                 type="button"
-                onClick={() => onUseInPlanner(mobilePlannerDock.number)}
+                onClick={() => onUseInPlanner(mobilePlannerDock.number, mobilePlannerDock.options || null)}
                 className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-lg shadow-emerald-900/30 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
               >
                 {mobilePlannerDock.cta}

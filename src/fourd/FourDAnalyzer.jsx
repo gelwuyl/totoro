@@ -1511,13 +1511,13 @@ export default function FourDAnalyzer() {
     const prevBase = hostedRef.current ?? FOURD_SEED_DRAWS;
     const sizeCheck = shouldAcceptHostedArchive(valid, prevBase);
     if (!sizeCheck.ok) {
-      if (explicit && sizeCheck.reason === 'duplicates') {
+      if (sizeCheck.reason === 'duplicates') {
         setRefreshState({
           status: 'error',
           lastCheckedAt: formatCheckTime(),
           message: `Hosted archive has duplicate draw numbers (${valid.length} rows, ${sizeCheck.nextLen} unique) — kept existing archive.`,
         });
-      } else if (explicit && sizeCheck.reason === 'regressed') {
+      } else if (sizeCheck.reason === 'regressed') {
         setRefreshState({
           status: 'error',
           lastCheckedAt: formatCheckTime(),
@@ -1629,9 +1629,13 @@ export default function FourDAnalyzer() {
         ? `Imported (${importCount})`
         : 'Seed snapshot';
 
-  const handleUseInPlanner = (exactNumber) => {
+  const handleUseInPlanner = (exactNumber, opts = null) => {
     if (!/^\d{4}$/.test(String(exactNumber))) return;
     setPlannerDigits(String(exactNumber).split(''));
+    if (opts && opts.betType === 'roll') {
+      // The roll CTA promises a 4D Roll bet covering {prefix}0..{prefix}9 (position 3).
+      setPlannerBetGrid(setBetStake(toggleBetType(createBetGrid(), 'roll'), 'roll', 'big', 1));
+    }
     setActiveTab('planner');
   };
 

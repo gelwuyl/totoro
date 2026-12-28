@@ -1070,10 +1070,9 @@ export function deriveLinkedFocusSummary(selection, analysis) {
     const existingRoll = analysis.byRollAnchor?.[rollKey] || emptyRollRecord(rollKey, analysis.observations);
     const topMatchNum = existingRoll.matchingNumbers[0]?.number || `${existingRoll.prefix}0`;
     const famKeys = new Set(existingRoll.matchingNumbers.map(m => familyKeyOf(m.number)));
-    const matchedFamily = analysis.families.find(f => famKeys.has(f.familyKey));
+    // Every card slot describes one subject: the roll's top matching number.
     const { exact, family, roll, structure } = resolveSlots({
       exactKey: topMatchNum,
-      familyKey: matchedFamily?.familyKey || familyKeyOf(topMatchNum),
       rollKey,
     });
     return makeFocus({
@@ -1089,7 +1088,7 @@ export function deriveLinkedFocusSummary(selection, analysis) {
       matchingNumbersSet: new Set(roll.matchingNumbers.map(m => m.number)),
       matchingFamiliesSet: famKeys.size > 0 ? famKeys : new Set([family.familyKey]),
       matchingPrefixesSet: new Set([rollKey]),
-      matchingStructureId: family.structure,
+      matchingStructureId: exact.structure,
     });
   }
 
@@ -1098,7 +1097,9 @@ export function deriveLinkedFocusSummary(selection, analysis) {
     if (structure) {
       const matchingNums = new Set(structure.matchingNumbers.map(m => m.number));
       const exact = structure.matchingNumbers[0] ? analysis.byExact?.[structure.matchingNumbers[0].number] : null;
-      const family = analysis.families.find(f => f.structure === structure.id) || null;
+      // Keep exact and family one subject: prefer the exact number's own family.
+      const family = (exact?.familyKey ? analysis.byFamily?.[exact.familyKey] : null)
+        || analysis.families.find(f => f.structure === structure.id) || null;
       const roll = analysis.rollAnchors.find(r => r.matchingNumbers.some(m => matchingNums.has(m.number))) || null;
       return makeFocus({
         focusKind: 'structure',
@@ -1122,7 +1123,8 @@ export function deriveLinkedFocusSummary(selection, analysis) {
       const d = digitRec.digit;
       const matchingNums = new Set(digitRec.matchingNumbers.map(m => m.number));
       const exact = digitRec.matchingNumbers[0] ? analysis.byExact?.[digitRec.matchingNumbers[0].number] : null;
-      const family = analysis.families.find(f => f.familyKey.includes(d)) || null;
+      const family = (exact?.familyKey ? analysis.byFamily?.[exact.familyKey] : null)
+        || analysis.families.find(f => f.familyKey.includes(d)) || null;
       const roll = analysis.rollAnchors.find(r => r.prefix.includes(d) || r.matchingNumbers.some(m => m.number.includes(d))) || null;
       const structure = exact ? analysis.structures.find(s => s.id === exact.structure) : topStructure;
       return makeFocus({
@@ -1142,6 +1144,7 @@ export function deriveLinkedFocusSummary(selection, analysis) {
             .filter(r => r.prefix.includes(d) || r.matchingNumbers.some(m => m.number.includes(d)))
             .map(r => r.rollKey),
         ),
+        matchingStructureId: exact?.structure || family?.structure || null,
       });
     }
   }
@@ -1200,7 +1203,8 @@ export function deriveLinkedFocusSummary(selection, analysis) {
     const pairRec = analysis.byPair[selection.key];
     const matchingNums = new Set(pairRec.matchingNumbers.map(m => m.number));
     const exact = pairRec.matchingNumbers[0] ? analysis.byExact?.[pairRec.matchingNumbers[0].number] : null;
-    const family = analysis.families.find(f => f.observedArrangements.some(a => matchingNums.has(a.number))) || null;
+    const family = (exact?.familyKey ? analysis.byFamily?.[exact.familyKey] : null)
+      || analysis.families.find(f => f.observedArrangements.some(a => matchingNums.has(a.number))) || null;
     const roll = analysis.rollAnchors.find(r => r.matchingNumbers.some(m => matchingNums.has(m.number))) || null;
     const structure = exact ? analysis.structures.find(s => s.id === exact.structure) : topStructure;
     const uniqueDigits = pairRec.pair[0] === pairRec.pair[1] ? [pairRec.pair[0]] : [pairRec.pair[0], pairRec.pair[1]];
@@ -1225,6 +1229,7 @@ export function deriveLinkedFocusSummary(selection, analysis) {
           .filter(r => r.matchingNumbers.some(m => matchingNums.has(m.number)))
           .map(r => r.rollKey),
       ),
+      matchingStructureId: exact?.structure || null,
     });
   }
 
