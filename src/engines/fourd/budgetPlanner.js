@@ -64,6 +64,16 @@ export function plan({ budget, candidates, mode = 'max_hit' }) {
     number: c.number, betType: c.betType, pool: c.pool, stake: 1, cost: c.cost,
     ...(c.betType === 'roll' ? { position: c.position ?? 0 } : {}),
   });
+  // Coverage is a pure function of (betType, number, position); cache it so
+  // the greedy pass and the improvement search never regenerate permutations
+  // per evaluation.
+  const covCache = new Map();
+  const covOf = (e) => {
+    const key = `${e.betType}|${e.number}|${e.position ?? 0}`;
+    let cov = covCache.get(key);
+    if (!cov) { cov = coveredNumbers(e); covCache.set(key, cov); }
+    return cov;
+  };
   const allocation = [];
   const taken = [];
   let left = b;
@@ -75,7 +85,7 @@ export function plan({ budget, candidates, mode = 'max_hit' }) {
   const seenSmall = new Set();
   for (const c of scored) {
     if (left < c.cost) continue;
-    const covered = coveredNumbers(c);
+    const covered = covOf(c);
     const isSmall = c.pool === 'small';
     const addsCoverage = covered.some(n => (isSmall ? !seenBig.has(n) && !seenSmall.has(n) : !seenBig.has(n)));
     if (!addsCoverage) continue;
@@ -92,25 +102,49 @@ export function plan({ budget, candidates, mode = 'max_hit' }) {
   // budget with a $1 Ordinary and a $10 Roll at equal density). Improve by
   // single adds and 1-for-1 swaps while the covered prize-slot total rises.
   if (safeMode === 'max_hit') {
-    const slotCount = (list) => {
+    // Prize-slot split of a coverage list: Big covers 23 slots per number,
+    // Small only the top 3, and a Small number Big already covers adds nothing.
+    const toBase = (list) => {
       const big = new Set();
       const small = new Set();
       for (const e of list) {
-        const cov = coveredNumbers(e);
+        const cov = covOf(e);
         if (e.pool === 'small') cov.forEach((n) => { if (!big.has(n)) small.add(n); });
         else cov.forEach((n) => { big.add(n); small.delete(n); });
       }
-      return big.size * 23 + small.size * 3;
+      let smallOnly = 0;
+      for (const n of small) if (!big.has(n)) smallOnly++;
+      return { big, small, smallOnly };
+    };
+    const slotsOf = (base) => base.big.size * 23 + base.smallOnly * 3;
+    const slotCount = (list) => slotsOf(toBase(list));
+    // Slot total after adding entry c to an existing split — O(covered(c)).
+    const slotsAfterAdd = (base, c) => {
+      const cov = covOf(c);
+      const cBig = c.pool !== 'small';
+      let bigCount = base.big.size;
+      let smallCount = base.smallOnly;
+      for (const n of cov) {
+        if (base.big.has(n)) continue;
+        if (cBig) {
+          bigCount++;
+          if (base.small.has(n)) smallCount--;
+        } else if (!base.small.has(n)) {
+          smallCount++;
+        }
+      }
+      return bigCount * 23 + smallCount * 3;
     };
     const spare = scored.filter((c) => !taken.includes(c));
     let slots = slotCount(allocation);
     let improved = true;
     while (improved) {
       improved = false;
+      const baseFull = toBase(allocation);
       for (let si = 0; si < spare.length; si++) {
         const c = spare[si];
         if (c.cost > left) continue;
-        const nextSlots = slotCount([...allocation, toAlloc(c)]);
+        const nextSlots = slotsAfterAdd(baseFull, c);
         if (nextSlots > slots) {
           allocation.push(toAlloc(c));
           taken.push(c);
@@ -122,93 +156,105 @@ export function plan({ budget, candidates, mode = 'max_hit' }) {
         }
       }
       if (improved) continue;
-      for (let si = 0; si < spare.length && !improved; si++) {
-        const c = spare[si];
-        for (let ai = 0; ai < allocation.length; ai++) {
-          if (left + taken[ai].cost < c.cost) continue;
-          const next = allocation.slice();
-          next[ai] = toAlloc(c);
-          const nextSlots = slotCount(next);
-          if (nextSlots > slots) {
-            const dropped = taken[ai];
-            left += dropped.cost - c.cost;
-            allocation[ai] = toAlloc(c);
-            taken[ai] = c;
-            spare[si] = dropped;
-            slots = nextSlots;
-            improved = true;
-            break;
+      if (spare.length && allocation.length) {
+        // 1-for-1 swaps: each allocated entry's removal split is built once per
+        // state, so evaluating a swap is an O(covered(c)) delta.
+        const without = allocation.map((_, ai) => toBase(allocation.filter((__, j) => j !== ai)));
+        for (let si = 0; si < spare.length && !improved; si++) {
+          const c = spare[si];
+          for (let ai = 0; ai < allocation.length; ai++) {
+            if (left + taken[ai].cost < c.cost) continue;
+            const nextSlots = slotsAfterAdd(without[ai], c);
+            if (nextSlots > slots) {
+              const dropped = taken[ai];
+              left += dropped.cost - c.cost;
+              allocation[ai] = toAlloc(c);
+              taken[ai] = c;
+              spare[si] = dropped;
+              slots = nextSlots;
+              improved = true;
+              break;
+            }
           }
         }
       }
       if (improved) continue;
       // Multi-drop: replace several allocated entries with one spare when the
       // freed budget lets a larger ticket in (e.g. two $1 Ordinaries → $10 Roll).
-      // Victims are searched as subsets (overlap between jointly dropped entries
-      // is scored on the real resulting allocation, never as a nested prefix) when
-      // at most EXACT_MULTI_DROP entries are allocated; larger allocations fall
-      // back to cumulative removal ordered by ascending lost slots per dollar freed.
+      // Victim subsets are scored via per-state splits (overlap between jointly
+      // dropped entries is evaluated on the real remaining coverage, not a nested
+      // prefix) for allocations of at most EXACT_MULTI_DROP entries; larger
+      // allocations fall back to cumulative removal ordered by ascending lost
+      // slots per dollar freed.
       const EXACT_MULTI_DROP = 12;
-      for (let si = 0; si < spare.length && !improved; si++) {
-        const c = spare[si];
-        if (c.cost <= left) continue;
-        const need = c.cost - left;
-        const freeable = taken.reduce((s, t) => s + t.cost, 0);
-        if (left + freeable < c.cost) continue;
-        let best = null; // { drop:Set<ai>, nextSlots, freed }
-        const consider = (indices) => {
-          let freed = 0;
-          for (const ai of indices) freed += taken[ai].cost;
-          if (freed < need) return;
-          const dropSet = new Set(indices);
-          const nextSlots = slotCount(allocation.filter((_, ai) => !dropSet.has(ai)).concat(toAlloc(c)));
-          if (nextSlots <= slots) return;
-          if (!best || nextSlots > best.nextSlots
-            || (nextSlots === best.nextSlots && freed < best.freed)
-            || (nextSlots === best.nextSlots && freed === best.freed && indices.length < best.drop.size)) {
-            best = { drop: dropSet, nextSlots, freed };
-          }
-        };
-        const nAlloc = allocation.length;
+      const nAlloc = allocation.length;
+      const freeable = taken.reduce((s, t) => s + t.cost, 0);
+      const needsMulti = nAlloc > 0 && spare.some((c) => c.cost > left && left + freeable >= c.cost);
+      if (needsMulti) {
+        const subsets = [];
         if (nAlloc <= EXACT_MULTI_DROP) {
-          for (let mask = 1; mask < (1 << nAlloc); mask++) {
-            const idx = [];
-            for (let i = 0; i < nAlloc; i++) if (mask & (1 << i)) idx.push(i);
-            consider(idx);
+          const total = 1 << nAlloc;
+          for (let mask = 1; mask < total; mask++) {
+            const indices = [];
+            let freed = 0;
+            for (let i = 0; i < nAlloc; i++) {
+              if (mask & (1 << i)) { indices.push(i); freed += taken[i].cost; }
+            }
+            const kept = allocation.filter((_, i) => !(mask & (1 << i)));
+            subsets.push({ indices, freed, base: toBase(kept) });
           }
         } else {
+          const singleOut = allocation.map((_, ai) => toBase(allocation.filter((__, j) => j !== ai)));
           const ranked = allocation.map((_, ai) => ({
             ai,
             cost: taken[ai].cost,
-            loss: slots - slotCount(allocation.filter((_, j) => j !== ai)),
+            loss: slots - slotsOf(singleOut[ai]),
           })).sort((x, y) => (x.loss / x.cost) - (y.loss / y.cost) || x.cost - y.cost || x.ai - y.ai);
           const drop = [];
           let freed = 0;
           for (const r of ranked) {
             drop.push(r.ai);
             freed += r.cost;
-            if (freed < need) continue;
-            consider(drop);
+            const dropSet = new Set(drop);
+            subsets.push({ indices: drop.slice(), freed, base: toBase(allocation.filter((_, ai) => !dropSet.has(ai))) });
           }
         }
-        if (!best) continue;
-        const nextAlloc = [];
-        const nextTaken = [];
-        for (let ai = 0; ai < allocation.length; ai++) {
-          if (best.drop.has(ai)) spare.push(taken[ai]);
-          else { nextAlloc.push(allocation[ai]); nextTaken.push(taken[ai]); }
+        for (let si = 0; si < spare.length && !improved; si++) {
+          const c = spare[si];
+          if (c.cost <= left) continue;
+          const need = c.cost - left;
+          if (left + freeable < c.cost) continue;
+          let best = null; // { chosen, nextSlots, freed }
+          for (const cand of subsets) {
+            if (cand.freed < need) continue;
+            const nextSlots = slotsAfterAdd(cand.base, c);
+            if (nextSlots <= slots) continue;
+            if (!best || nextSlots > best.nextSlots
+              || (nextSlots === best.nextSlots && cand.freed < best.freed)
+              || (nextSlots === best.nextSlots && cand.freed === best.freed && cand.indices.length < best.chosen.indices.length)) {
+              best = { chosen: cand, nextSlots, freed: cand.freed };
+            }
+          }
+          if (!best) continue;
+          const dropSet = new Set(best.chosen.indices);
+          const nextAlloc = [];
+          const nextTaken = [];
+          for (let ai = 0; ai < allocation.length; ai++) {
+            if (dropSet.has(ai)) spare.push(taken[ai]);
+            else { nextAlloc.push(allocation[ai]); nextTaken.push(taken[ai]); }
+          }
+          nextAlloc.push(toAlloc(c));
+          nextTaken.push(c);
+          spare.splice(si, 1);
+          left += best.freed - c.cost;
+          allocation.length = 0;
+          allocation.push(...nextAlloc);
+          taken.length = 0;
+          taken.push(...nextTaken);
+          slots = best.nextSlots;
+          improved = true;
+          break;
         }
-        nextAlloc.push(toAlloc(c));
-        nextTaken.push(c);
-        spare.splice(si, 1);
-        left += best.freed - c.cost;
-        allocation.length = 0;
-        allocation.push(...nextAlloc);
-        taken.length = 0;
-        taken.push(...nextTaken);
-        slots = best.nextSlots;
-        improved = true;
-        break;
       }
     }
   }

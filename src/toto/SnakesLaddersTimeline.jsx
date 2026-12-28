@@ -112,10 +112,12 @@ function SnakeRow({ row, selected, inWindowLag, focusedBall, lookbackK, includeB
     .map((lag) => `L${lag}: ${byLag[lag].sort((a, b) => a - b).join(', ')}`);
 
   const nPriors = row.priorDraws.length;
-  // Under a ball focus the pill counts that ball's echoes (and pair echoes must
-  // involve it), so the pill, echo text, pair line and badges agree.
+  // Under a ball focus the pill counts that ball's echo occurrences (one per
+  // lag — exactly the chips listed below, so a multi-lag repeat reads "2
+  // echoes" and the 3+ highlight stays reachable); without a focus it counts
+  // distinct echoed balls (row.matchCount), the Matches-bucket unit.
   const echoCount = dimAll
-    ? new Set(row.links.filter((lk) => lk.num === focusedBall).map((lk) => lk.num)).size
+    ? row.links.filter((lk) => lk.num === focusedBall).length
     : row.matchCount;
   const pairEchoesShown = dimAll
     ? row.pairEchoes.filter((p) => p.nums.includes(focusedBall))
@@ -205,7 +207,7 @@ function SnakeRow({ row, selected, inWindowLag, focusedBall, lookbackK, includeB
         </span>
         {pairEchoesShown.length > 0 && (
           <span className="text-[12px] text-amber-300/90 break-words min-w-0">
-            Pair: {pairEchoesShown.map((p) => `${p.nums.join('+')} (#${p.drawNo})`).join(', ')}
+            Pair: {pairEchoesShown.map((p) => `${(dimAll ? [focusedBall, ...p.nums.filter((n) => n !== focusedBall)] : p.nums).join('+')} (#${p.drawNo})`).join(', ')}
           </span>
         )}
       </div>

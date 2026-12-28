@@ -333,10 +333,9 @@ export function slipCombinedPayouts({ number, legs }) {
       perms: leg.type === 'system' || leg.type === 'ibet' ? permCount(n) : leg.type === 'roll' ? 10 : 1,
       hasBig: big > 0,
       hasSmall: small > 0,
+      // Per-tier amounts live in rows and in the combined tiers above; a leg
+      // total across mutually exclusive tiers would be an impossible payout.
       rows,
-      big: rows.reduce((s, r) => s + (r.big ?? 0), 0),
-      small: rows.reduce((s, r) => s + (r.small ?? 0), 0),
-      total: rows.reduce((s, r) => s + (r.big ?? 0) + (r.small ?? 0), 0),
     };
   });
 

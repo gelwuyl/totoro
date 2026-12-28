@@ -583,6 +583,36 @@ check('spread tie-break is candidate-order independent (Big before Small at equa
   && JSON.stringify(pSpreadI1.allocation) === JSON.stringify(pSpreadI2.allocation)
   && pSpreadI1.cost === pSpreadI2.cost && close(pSpreadI1.pAnyPrize, pSpreadI2.pAnyPrize, 1e-12),
   JSON.stringify({ s: pSpreadS1.allocation, i: pSpreadI1.allocation }));
+// Round-32: the improvement search must stay fast on a realistic candidate
+// pool (cached coverage splits); the pre-fix subset loop took 2.8-7.6s on this
+// pool, so 2s is a regression guard, not a benchmark.
+const perfNums = Array.from({ length: 60 }, (_, i) => String(1023 + i * 37).padStart(4, '0').slice(0, 4));
+const perfCands = [];
+for (const number of perfNums) {
+  const distinct = new Set(number.split('')).size === 4;
+  for (const pool of ['big', 'small']) {
+    perfCands.push({ number, betType: 'ordinary', pool });
+    if (distinct) perfCands.push({ number, betType: 'ibet', pool });
+    perfCands.push({ number, betType: 'roll', pool, position: 3 });
+    if (distinct) perfCands.push({ number, betType: 'system', pool });
+  }
+}
+const tPerf0 = performance.now();
+const pPerf10 = plan({ budget: 10, candidates: perfCands, mode: 'max_hit' });
+const pPerf50 = plan({ budget: 50, candidates: perfCands, mode: 'max_hit' });
+const perfMs = Math.round(performance.now() - tPerf0);
+check('max_hit 380-candidate pool stays fast (budget 10 + 50 under 2s, cost invariants hold)',
+  perfCands.length === 380 && perfMs < 2000
+  && pPerf10.cost + pPerf10.unspent === pPerf10.budget && pPerf50.cost + pPerf50.unspent === pPerf50.budget
+  && pPerf50.allocation.length > 0,
+  JSON.stringify({ ms: perfMs, b10: [pPerf10.cost, pPerf10.unspent, pPerf10.allocation.length], b50: [pPerf50.cost, pPerf50.unspent, pPerf50.allocation.length] }));
+// Round-32: focused-ball pill counts that ball's echo occurrences (one per
+// lag), matching the chips listed beside it instead of collapsing to 1.
+const timelineSrc = fs.readFileSync(new URL('../src/toto/SnakesLaddersTimeline.jsx', import.meta.url), 'utf8');
+check('timeline focused-ball echoCount counts that ball\'s echo occurrences',
+  /row\.links\.filter\(\(lk\) => lk\.num === focusedBall\)\.length/.test(timelineSrc)
+  && !/new Set\(row\.links\.filter/.test(timelineSrc),
+  'source check');
 // Regression (critic finding 2): min_variance ranks by SD PER DOLLAR — a $24
 // System entry (exact SD ≈ 118.83 → 4.95/$) must outscore a $1 Ordinary (SD 24.28/$).
 const pMinVar = plan({
@@ -1033,6 +1063,11 @@ check('slipCombinedPayouts: byLeg carries cost, covered count and pool presence 
   && cpMix.byLeg[1].type === 'ibet' && cpMix.byLeg[1].perms === 24 && cpMix.byLeg[1].hasBig === false && cpMix.byLeg[1].hasSmall === true
   && slipCombinedPayouts({ number: '1234', legs: [{ type: 'roll', big: 1, small: 0 }] }).byLeg[0].perms === 10,
   JSON.stringify(cpMix.byLeg.map(l => [l.type, l.costPerDraw, l.perms, l.hasBig, l.hasSmall])));
+// Round-32: byLeg no longer carries per-leg sums across mutually exclusive tiers.
+check('slipCombinedPayouts: byLeg entries omit impossible multi-tier sums (big/small/total)',
+  cpMix.byLeg.every(l => !('big' in l) && !('small' in l) && !('total' in l))
+  && cpMix.byLeg[0].rows.length === 5,
+  JSON.stringify(cpMix.byLeg.map(l => Object.keys(l))));
 check('slipCombinedPayouts: null $0 pool cells and absent Small starter/consolation stay null',
   cpMix.byLeg[0].rows.every(r => r.small === null)
   && cpMix.byLeg[0].rows[3].big === 250 && cpMix.byLeg[1].rows[3].big === null
