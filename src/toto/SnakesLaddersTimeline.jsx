@@ -361,6 +361,7 @@ export default function SnakesLaddersTimeline({
   const isDesktop = useIsDesktop();
   const [mobileInspectorSlot, setMobileInspectorSlot] = useState(null);
   const [scrollTarget, setScrollTarget] = useState(null);
+  const [focusRowTarget, setFocusRowTarget] = useState(null);
 
   // Full-archive rows. Never slice `draws` before computing links.
   const rows = useMemo(
@@ -400,18 +401,28 @@ export default function SnakesLaddersTimeline({
     return drawPool(row.draw, includeBonus).filter((n) => prevPool.includes(n));
   };
 
-  // Filter chip counts must match the rows actually filterable. Rows without
-  // priors (the archive floor) stay out of the default counts, but a search
-  // can surface them as the existing "Window floor" row (Reversed Cards still
-  // require a prior draw via baseForView).
+  // Rows the current view can render as cards: Reversed Cards only compare a
+  // draw that has at least one prior; Snakes also renders the archive floor
+  // (no prior draw), but only while a search is active or the floor itself is
+  // the selected draw (a Repeat-Chain destination). Counts, pagination and the
+  // selection fallback all derive from these same rows.
+  const viewRows = useMemo(
+    () => (viewMode === 'reversed' ? rows.filter((r) => r.priorDraws.length > 0) : rows),
+    [rows, viewMode],
+  );
+  const searchActive = (searchQuery || '').trim() !== '';
+  const floorEligible = (r) => r.priorDraws.length > 0
+    || (viewMode === 'snakes' && (searchActive || (selectedDrawNo != null && r.draw.drawNo === selectedDrawNo)));
+  // Filter chip counts must match the rows actually filterable.
   const countBasis = useMemo(
-    () => rows.filter((r) => (r.priorDraws.length > 0 || (searchQuery || '').trim() !== '') && passesSearch(r)),
+    () => viewRows.filter((r) => floorEligible(r) && passesSearch(r)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rows, searchQuery, includeBonus],
+    [viewRows, viewMode, searchQuery, selectedDrawNo, includeBonus],
   );
   const lookbackCounts = useMemo(() => {
     const counts = { all: countBasis.length, 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
     countBasis.forEach((r) => {
+      if (r.priorDraws.length === 0) return; // Window floor: no comparison, not a 0-match result
       const mc = adjacentMode ? adjacentMatchedOf(r).length : r.matchCount;
       const bucket = mc >= 5 ? 5 : mc;
       counts[bucket] += 1;
@@ -422,6 +433,7 @@ export default function SnakesLaddersTimeline({
   const filteredRows = useMemo(() => {
     if (selectedMatchFilter === null) return countBasis;
     return countBasis.filter((r) => {
+      if (r.priorDraws.length === 0) return false; // floor row has no match count to filter on
       const mc = adjacentMode ? adjacentMatchedOf(r).length : r.matchCount;
       return selectedMatchFilter === 5 ? mc >= 5 : mc === selectedMatchFilter;
     });
@@ -465,8 +477,8 @@ export default function SnakesLaddersTimeline({
     && visibleRows.some((r) => drawPool(r.draw, includeBonus).includes(effectiveFocusedBall));
 
   const selectedRow = selectedDrawNo == null
-    ? (filteredRows[0] || rows[0] || null)
-    : (rowByNo.get(selectedDrawNo) || filteredRows[0] || rows[0] || null);
+    ? (filteredRows[0] || viewRows[0] || null)
+    : (rowByNo.get(selectedDrawNo) || filteredRows[0] || viewRows[0] || null);
 
   // Window of the selected draw: drawNo -> lag offset badge.
   const selectedWindow = useMemo(() => {
@@ -528,6 +540,19 @@ export default function SnakesLaddersTimeline({
   // view: an in-filter draw beyond the page extends the page; a draw excluded by
   // the filter/search keeps the filters and the inspector offers a one-click jump.
   const selectChainDraw = (no) => {
+    const target = rowByNo.get(no);
+    if (target && target.priorDraws.length === 0) {
+      // The archive floor has no comparison card, so reveal it as a Snakes row
+      // (filters cleared, like the excluded-draw jump) instead of selecting a
+      // draw the view cannot show.
+      onChangeMatchFilter(null);
+      onChangeSearchQuery('');
+      setViewMode('snakes');
+      setSelectedDrawNo(no);
+      setPageSize(rows.length);
+      setScrollTarget(no);
+      return;
+    }
     setSelectedDrawNo(no);
     const idx = baseForView.findIndex((r) => r.draw.drawNo === no);
     if (idx >= 0) {
@@ -536,11 +561,17 @@ export default function SnakesLaddersTimeline({
     }
   };
   const jumpToExcludedDraw = (no) => {
-    const full = rows.filter((r) => r.priorDraws.length > 0);
+    const target = rowByNo.get(no);
     onChangeMatchFilter(null);
     onChangeSearchQuery('');
     setSelectedDrawNo(no);
-    const idx = full.findIndex((r) => r.draw.drawNo === no);
+    if (target && target.priorDraws.length === 0) {
+      setViewMode('snakes');
+      setPageSize(rows.length);
+      setScrollTarget(no);
+      return;
+    }
+    const idx = viewRows.findIndex((r) => r.draw.drawNo === no);
     if (idx >= 0) {
       setPageSize((prev) => Math.max(prev, idx + 1));
       setScrollTarget(no);
@@ -564,9 +595,25 @@ export default function SnakesLaddersTimeline({
     const target = el && el.firstElementChild ? el.firstElementChild : el;
     if (target && typeof target.scrollIntoView === 'function') {
       target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      // On the inline (<1024px) layout the chain panel moves into this row, so
+      // the pressed chain entry unmounts: keep focus on the revealed draw.
+      if (!isDesktop && el) {
+        const focusBtn = el.querySelector('button');
+        if (focusBtn && typeof focusBtn.focus === 'function') focusBtn.focus({ preventScroll: true });
+      }
       setScrollTarget(null);
     }
-  }, [scrollTarget, renderedRows, visibleRows, effectivePageSize, viewMode]);
+  }, [scrollTarget, renderedRows, visibleRows, effectivePageSize, viewMode, isDesktop]);
+
+  // Move keyboard focus back to a row's draw button without scrolling (the
+  // inline Repeat Chain closes from a button that unmounts with it).
+  useEffect(() => {
+    if (focusRowTarget == null) return;
+    const el = document.getElementById('sl-draw-' + focusRowTarget);
+    const btn = el && el.querySelector('button');
+    if (btn && typeof btn.focus === 'function') btn.focus({ preventScroll: true });
+    setFocusRowTarget(null);
+  }, [focusRowTarget, renderedRows, visibleRows, effectivePageSize, viewMode]);
 
   // --- O14: SVG connectors (measured inside the stage) ----------------------
   useLayoutEffect(() => {
@@ -636,9 +683,7 @@ export default function SnakesLaddersTimeline({
   const selectedVisible = selectedRow
     ? (viewMode === 'snakes' ? renderedRows : pairRows).some((row) => row.draw.drawNo === selectedRow.draw.drawNo)
     : false;
-  const canJumpToSelected = selectedRow
-    ? rows.some((r) => r.draw.drawNo === selectedRow.draw.drawNo && r.priorDraws.length > 0)
-    : false;
+  const canJumpToSelected = selectedRow != null;
 
   // Empty-state guards.
   if (!rows.length) {
@@ -717,7 +762,7 @@ export default function SnakesLaddersTimeline({
                     </div>
                     <button
                       type="button"
-                      onClick={() => setFocusedBall(null)}
+                      onClick={() => { setFocusedBall(null); if (selectedRow) setFocusRowTarget(selectedRow.draw.drawNo); }}
                       className="w-full px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition"
                     >
                       Back to Draw #{selectedRow.draw.drawNo}
@@ -735,11 +780,17 @@ export default function SnakesLaddersTimeline({
                 return (
                 <>
                   <div className="text-sm font-extrabold text-slate-100">
-                    {adjacentMode
-                      ? `Draw #${selectedRow.draw.drawNo} ⬅ Draw #${prevDraw ? prevDraw.drawNo : '—'}`
-                      : `Draw #${selectedRow.draw.drawNo} ⬅ Last ${lookbackK} ${plural(lookbackK, 'Draw')}`}
+                    {selectedRow.priorDraws.length === 0
+                      ? `Draw #${selectedRow.draw.drawNo} — oldest loaded draw`
+                      : adjacentMode
+                        ? `Draw #${selectedRow.draw.drawNo} ⬅ Draw #${prevDraw ? prevDraw.drawNo : '—'}`
+                        : `Draw #${selectedRow.draw.drawNo} ⬅ Last ${lookbackK} ${plural(lookbackK, 'Draw')}`}
                   </div>
                   <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 text-xs text-slate-300 min-w-0">
+                    {selectedRow.priorDraws.length === 0 ? (
+                      <div className="font-bold">No earlier draw to compare against — this is the oldest loaded draw.</div>
+                    ) : (
+                      <>
                     <div className="font-bold">
                       {adjacentMode ? 'Adjacent mode: compared with the single previous draw · ' : ''}
                       {matchedCount} matched {plural(matchedCount, 'ball')} from{' '}
@@ -765,6 +816,8 @@ export default function SnakesLaddersTimeline({
                         );
                       }) : <span className="text-[12px] text-slate-400">None in this window.</span>}
                     </div>
+                      </>
+                    )}
                   </div>
                   <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 text-xs text-slate-300 min-w-0">
                     <div className="font-bold">{adjacentMode ? 'Pair Echoes (previous draw):' : 'Pair Echoes:'}</div>
@@ -776,7 +829,7 @@ export default function SnakesLaddersTimeline({
                             <span className="font-bold tabular-nums">#{p.drawNo}</span> (L{p.lag})
                           </div>
                         ))
-                        : <span className="text-slate-400">{adjacentMode ? 'No 2+ ball pair repeated intact in the previous draw.' : 'No 2+ ball pair repeated intact in this window.'}</span>}
+                        : <span className="text-slate-400">{selectedRow.priorDraws.length === 0 ? 'No earlier draw to compare.' : adjacentMode ? 'No 2+ ball pair repeated intact in the previous draw.' : 'No 2+ ball pair repeated intact in this window.'}</span>}
                     </div>
                   </div>
                 </>
@@ -978,7 +1031,7 @@ export default function SnakesLaddersTimeline({
                   ))}
                 </svg>
 
-                <div className="relative z-[2] flex flex-col gap-3 min-w-0">
+                <div className="relative flex flex-col gap-3 min-w-0">
                   {renderedRows.length === 0 ? (
                     <div className="p-8 text-center text-slate-400 text-sm">
                       No draws match this overlap filter / search.
