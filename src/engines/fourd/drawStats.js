@@ -145,8 +145,20 @@ export function shouldAcceptHostedArchive(validDraws, prevBase) {
   if (!Array.isArray(validDraws) || validDraws.length === 0) {
     return { ok: false, reason: 'empty', prevLen, nextLen: 0 };
   }
+  // A payload is applied wholesale (hostedDraws = valid) and later deduped by
+  // drawNo, so repeated rows would silently collapse the archive.
+  const uniqueNos = new Set(validDraws.map((d) => d && d.drawNo));
+  if (uniqueNos.size !== validDraws.length) {
+    return { ok: false, reason: 'duplicates', prevLen, nextLen: uniqueNos.size };
+  }
   if (prevLen > 0 && validDraws.length < Math.floor(prevLen * 0.8)) {
     return { ok: false, reason: 'truncated', prevLen, nextLen: validDraws.length };
+  }
+  // Never let a scraper regression roll the archive back to older draws.
+  const prevMax = prevLen > 0 ? Math.max(0, ...prevBase.map((d) => (d && d.drawNo) || 0)) : 0;
+  const nextMax = Math.max(0, ...validDraws.map((d) => (d && d.drawNo) || 0));
+  if (prevMax > 0 && nextMax < prevMax) {
+    return { ok: false, reason: 'regressed', prevLen, nextLen: validDraws.length, prevMax, nextMax };
   }
   return { ok: true, prevLen, nextLen: validDraws.length };
 }

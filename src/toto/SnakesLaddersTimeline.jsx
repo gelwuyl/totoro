@@ -209,7 +209,7 @@ function SnakeRow({ row, selected, inWindowLag, focusedBall, lookbackK, includeB
 // Reversed pair card
 // ---------------------------------------------------------------------------
 
-function ReversedCard({ row, revMode, lookbackK, includeBonus, selected = false }) {
+function ReversedCard({ row, revMode, lookbackK, includeBonus, selected = false, onSelect }) {
   const d = row.draw;
   const maxLag = revMode === 'adjacent' ? 1 : lookbackK;
   const priors = row.priorDraws.slice(0, maxLag);
@@ -229,7 +229,14 @@ function ReversedCard({ row, revMode, lookbackK, includeBonus, selected = false 
   );
 
   return (
-    <div className={`rounded-xl border p-3 sm:p-3.5 space-y-3 min-w-0 ${selected ? 'border-sky-500/70 bg-sky-950/30' : activeMatched.length >= 3 ? 'border-amber-500/40 bg-amber-950/10' : 'border-slate-800 bg-slate-950/60'}`}>
+    <div
+      role="button"
+      tabIndex={0}
+      aria-pressed={selected}
+      onClick={() => { if (onSelect) onSelect(d.drawNo); }}
+      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (onSelect) onSelect(d.drawNo); } }}
+      className={`cursor-pointer rounded-xl border p-3 sm:p-3.5 space-y-3 min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60 ${selected ? 'border-sky-500/70 bg-sky-950/30' : activeMatched.length >= 3 ? 'border-amber-500/40 bg-amber-950/10' : 'border-slate-800 bg-slate-950/60'}`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2.5 min-w-0">
         <div className="flex items-center gap-2 flex-wrap min-w-0">
           <span className={`px-2 py-0.5 rounded-lg text-[12px] font-bold border ${activeMatched.length >= 3 ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' : 'bg-slate-800 text-slate-300 border-slate-700'}`}>
@@ -634,9 +641,10 @@ export default function SnakesLaddersTimeline({
         if (cancelled) return;
         const panel = document.querySelector('[data-sl-inspector]');
         const btn = panel && panel.querySelector('button');
-        if (!btn) return;
-        if (typeof btn.scrollIntoView === 'function') btn.scrollIntoView({ block: 'center', behavior: 'smooth' });
-        if (typeof btn.focus === 'function') btn.focus({ preventScroll: true });
+        if (btn) {
+          if (typeof btn.scrollIntoView === 'function') btn.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          if (typeof btn.focus === 'function') btn.focus({ preventScroll: true });
+        }
         setFocusInspectorTick(0);
       });
     });
@@ -646,6 +654,14 @@ export default function SnakesLaddersTimeline({
       if (raf2 != null) cancelAnimationFrame(raf2);
     };
   }, [focusInspectorTick, selectedDrawNo, viewMode]);
+
+  // Filter/search/view changes restart pagination at the default page so a
+  // jump-inflated page (floor/chain jump, Clear filter & jump) never sticks.
+  // Those jumps set scrollTarget in the same update, which skips this reset.
+  useEffect(() => {
+    if (scrollTarget != null) return;
+    setPageSize((prev) => (prev > PAGE_STEP ? PAGE_STEP : prev));
+  }, [searchQuery, selectedMatchFilter, viewMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // --- O14: SVG connectors (measured inside the stage) ----------------------
   useLayoutEffect(() => {
@@ -869,7 +885,7 @@ export default function SnakesLaddersTimeline({
               })() : (
                 <div className="text-xs text-slate-500">Select a draw to inspect it.</div>
               )}
-            
+
       </aside>
     );
     return isDesktop ? inspector : mobileInspectorSlot ? createPortal(inspector, mobileInspectorSlot) : null;
@@ -1114,6 +1130,7 @@ export default function SnakesLaddersTimeline({
                     lookbackK={lookbackK}
                     includeBonus={includeBonus}
                     selected={selectedRow?.draw.drawNo === row.draw.drawNo}
+                    onSelect={selectDraw}
                   />
                   {selectedRow?.draw.drawNo === row.draw.drawNo && !isDesktop ? <div ref={setMobileInspectorSlot} /> : null}
                 </div>

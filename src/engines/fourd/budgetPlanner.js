@@ -130,6 +130,46 @@ export function plan({ budget, candidates, mode = 'max_hit' }) {
           }
         }
       }
+      if (improved) continue;
+      // Multi-drop: replace several allocated entries with one spare when the
+      // freed budget lets a larger ticket in (e.g. two $1 Ordinaries → $10 Roll).
+      for (let si = 0; si < spare.length && !improved; si++) {
+        const c = spare[si];
+        if (c.cost <= left) continue;
+        const need = c.cost - left;
+        const ranked = allocation.map((a, ai) => ({
+          ai,
+          cost: taken[ai].cost,
+          loss: slots - slotCount(allocation.filter((_, j) => j !== ai)),
+        })).sort((x, y) => (y.loss / y.cost) - (x.loss / x.cost) || y.cost - x.cost);
+        const drop = new Set();
+        let freed = 0;
+        for (const r of ranked) {
+          drop.add(r.ai);
+          freed += r.cost;
+          if (freed < need) continue;
+          const nextSlots = slotCount(allocation.filter((_, ai) => !drop.has(ai)).concat(toAlloc(c)));
+          if (nextSlots > slots) {
+            const nextAlloc = [];
+            const nextTaken = [];
+            for (let ai = 0; ai < allocation.length; ai++) {
+              if (drop.has(ai)) spare.push(taken[ai]);
+              else { nextAlloc.push(allocation[ai]); nextTaken.push(taken[ai]); }
+            }
+            nextAlloc.push(toAlloc(c));
+            nextTaken.push(c);
+            spare.splice(si, 1);
+            left += freed - c.cost;
+            allocation.length = 0;
+            allocation.push(...nextAlloc);
+            taken.length = 0;
+            taken.push(...nextTaken);
+            slots = nextSlots;
+            improved = true;
+            break;
+          }
+        }
+      }
     }
   }
 

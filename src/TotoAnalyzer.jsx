@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 
-import { isValidDraw, parseTotoCSV } from './engines/toto/lookback.js';
+import { isValidDraw, parseTotoCSV, csvField } from './engines/toto/lookback.js';
 import { countCombinations, buildCoveringWheel, wheelCoverageCurves, exactHitProbability } from './engines/toto/wheelMath.js';
 import PanelErrorBoundary from './toto/PanelErrorBoundary.jsx';
 import SnakesLaddersTimeline from './toto/SnakesLaddersTimeline.jsx';
@@ -885,6 +885,8 @@ function TotoAnalyzerApp() {
   const [generatedWheel, setGeneratedWheel] = useState([]);
 
   const [wheelMeta, setWheelMeta] = useState(null);
+  // Clamp M to the current pool so the select value and generateWheel always agree.
+  const wheelEffM = Math.min(wheelM, Math.max(3, Math.min(6, betNumbers.length)));
 
   const [copyMsg, setCopyMsg] = useState('');
 
@@ -1272,7 +1274,7 @@ function TotoAnalyzerApp() {
 
     // Abbreviated = true covering wheel: guarantee t matches if m of pool are drawn.
 
-    const t = wheelT, m = wheelM;
+    const t = wheelT, m = wheelEffM;
 
     if (t < 3 || t > 6 || m < 3 || m > 6 || t > m || m > n) {
 
@@ -1675,7 +1677,7 @@ function TotoAnalyzerApp() {
 
     const csvContent = sortedDraws.map(draw => 
 
-      `${draw.drawNo},${draw.date},${draw.numbers.join(',')},${draw.additional}`
+      `${draw.drawNo},${csvField(draw.date)},${draw.numbers.join(',')},${draw.additional}`
 
     ).join('\n');
 
@@ -2077,7 +2079,7 @@ function TotoAnalyzerApp() {
 
 
 
-            
+
 
           </div>
 
@@ -2441,10 +2443,10 @@ function TotoAnalyzerApp() {
 
                       <p className="text-sm text-slate-400 leading-relaxed">At least one line is guaranteed to match at least{' '}
                           <select aria-label="Minimum matches (T)" value={wheelT} onChange={(e) => { setWheelT(Number(e.target.value)); setGeneratedWheel([]); setWheelMeta(null); }} className="bg-slate-800 border border-slate-700 rounded px-2 py-0.5 text-slate-100 font-semibold mx-0.5 align-middle">
-                            {[3,4,5,6].filter(v => v <= wheelM).map(v => <option key={v} value={v}>{v} matches</option>)}
+                            {[3,4,5,6].filter(v => v <= wheelEffM).map(v => <option key={v} value={v}>{v} matches</option>)}
                           </select>{' '}
                           if at least{' '}
-                          <select aria-label="Pool hits required (M)" value={wheelM} onChange={(e) => { const next = Number(e.target.value); setWheelM(next); setWheelT(current => Math.min(current, next)); clearWheelOutput(); }} className="bg-slate-800 border border-slate-700 rounded px-2 py-0.5 text-slate-100 font-semibold mx-0.5 align-middle">
+                          <select aria-label="Pool hits required (M)" value={wheelEffM} onChange={(e) => { const next = Number(e.target.value); setWheelM(next); setWheelT(current => Math.min(current, next)); clearWheelOutput(); }} className="bg-slate-800 border border-slate-700 rounded px-2 py-0.5 text-slate-100 font-semibold mx-0.5 align-middle">
                             {Array.from({length: Math.max(0, Math.min(6, betNumbers.length) - 2)}, (_, i) => i + 3).filter(v => v >= 3 && v <= Math.min(6, betNumbers.length)).map(v => <option key={v} value={v}>{v}</option>)}
                           </select>{' '}
                           of your pool numbers are among the 6 drawn.</p>

@@ -29,7 +29,7 @@ import {
 import { validateReport, verdictCopy } from '../src/engines/fourd/signalLab.js';
 import { FOURD_SEED_DRAWS } from '../src/fourd/seedDraws.js';
 import {
-  isValidDraw as totoIsValidDraw, parseTotoCSV, drawPool, computeLookbackRows,
+  isValidDraw as totoIsValidDraw, parseTotoCSV, csvField, drawPool, computeLookbackRows,
   computeRollingBasket, buildSystemSuggestions, computeWalkForwardBaseline,
 } from '../src/engines/toto/lookback.js';
 import {
@@ -517,6 +517,34 @@ check('max_hit drops a Roll with invalid position 4 (allocation and totals agree
   pBadRoll.allocation.length === 1 && pBadRoll.allocation[0].betType === 'ordinary'
   && pBadRoll.cost === 1 && pBadRoll.unspent === 9 && pBadRoll.distinctNumbers === 1,
   JSON.stringify({ alloc: pBadRoll.allocation.map(a => `${a.betType}:${a.number}`), cost: pBadRoll.cost, unspent: pBadRoll.unspent }));
+// Round-29: max_hit multi-drop — dropping two $1 Ordinaries frees the $10 Roll (4.96× the P(any prize)).
+const pRollFund = plan({
+  budget: 10,
+  candidates: [
+    { number: '0001', betType: 'ordinary', pool: 'big' },
+    { number: '0002', betType: 'ordinary', pool: 'big' },
+    { number: '1234', betType: 'roll', pool: 'big', position: 3 },
+  ],
+  mode: 'max_hit',
+});
+check('max_hit $10: two $1 Ordinaries + $10 Roll → Roll alone (drops both), $0 unspent, p 2.28%',
+  pRollFund.allocation.length === 1 && pRollFund.allocation[0].betType === 'roll'
+  && pRollFund.cost === 10 && pRollFund.unspent === 0 && pRollFund.distinctNumbers === 10
+  && close(pRollFund.pAnyPrize, pRollFit.pAnyPrize, 1e-12),
+  JSON.stringify({ alloc: pRollFund.allocation.map(a => `${a.betType}:${a.number}`), cost: pRollFund.cost, unspent: pRollFund.unspent, p: pRollFund.pAnyPrize }));
+const pRollFundRev = plan({
+  budget: 10,
+  candidates: [
+    { number: '1234', betType: 'roll', pool: 'big', position: 3 },
+    { number: '0002', betType: 'ordinary', pool: 'big' },
+    { number: '0001', betType: 'ordinary', pool: 'big' },
+  ],
+  mode: 'max_hit',
+});
+check('max_hit $10 two-Ordinary+Roll allocation is candidate-order independent',
+  pRollFundRev.allocation.length === 1 && pRollFundRev.allocation[0].betType === 'roll'
+  && pRollFundRev.unspent === 0 && close(pRollFundRev.pAnyPrize, pRollFund.pAnyPrize, 1e-12),
+  JSON.stringify({ alloc: pRollFundRev.allocation.map(a => `${a.betType}:${a.number}`), p: pRollFundRev.pAnyPrize }));
 // Regression (critic finding 2): min_variance ranks by SD PER DOLLAR — a $24
 // System entry (exact SD ≈ 118.83 → 4.95/$) must outscore a $1 Ordinary (SD 24.28/$).
 const pMinVar = plan({
@@ -2021,9 +2049,12 @@ check('betTradeoffsFor exposes 4-row shape with bigFirst/smallFirst/shortNote an
   && ctxZero.betTradeoffs.system.bigFirst === null && ctxZero.betTradeoffs.ibet.smallFirst === null);
 
 const baseline10 = Array.from({ length: 10 }, (_, i) => mkDraw(8200 + i, '01 Nov 2026', false));
-check('shouldAcceptHostedArchive accepts >=80% payloads and rejects empty or truncated payloads',
-  shouldAcceptHostedArchive(baseline10.slice(0, 8), baseline10).ok === true
+check('shouldAcceptHostedArchive accepts >=80% payloads keeping the newest draw and rejects empty, truncated, duplicate-heavy and regressed payloads',
+  shouldAcceptHostedArchive(baseline10.slice(1), baseline10).ok === true
   && shouldAcceptHostedArchive(baseline10.slice(0, 7), baseline10).reason === 'truncated'
+  && shouldAcceptHostedArchive(baseline10.slice(0, 8), baseline10).reason === 'regressed'
+  && shouldAcceptHostedArchive([...baseline10.slice(0, 4), ...Array(6).fill(baseline10[4])], baseline10).reason === 'duplicates'
+  && shouldAcceptHostedArchive(Array(514).fill(baseline10[9]), Array(514).fill(baseline10[9])).reason === 'duplicates'
   && shouldAcceptHostedArchive([], baseline10).reason === 'empty');
 
 const linkOverview = deriveLinkedFocusSummary(null, hosted30);
@@ -2096,6 +2127,12 @@ check('isValidDraw rejects out-of-range, duplicate mains, additional==main, wron
   && !totoIsValidDraw(mkT(1, [1, 2, 3, 4, 5], 7)) && !totoIsValidDraw(mkT(1, [1, 2, 3, 4, 5, 6.5], 7))
   && !totoIsValidDraw(mkT(1, [1, 2, 3, 4, 5, 6], 0)) && !totoIsValidDraw(mkT(1, [1, 2, 3, 4, 5, 6], NaN))
   && !totoIsValidDraw(null) && !totoIsValidDraw({}));
+check('isValidDraw rejects drawNo 0/negative and a missing or blank date',
+  !totoIsValidDraw({ ...mkT(1, [1, 2, 3, 4, 5, 6], 7), drawNo: 0 })
+  && !totoIsValidDraw({ ...mkT(1, [1, 2, 3, 4, 5, 6], 7), drawNo: -3 })
+  && !totoIsValidDraw({ ...mkT(1, [1, 2, 3, 4, 5, 6], 7), date: '   ' })
+  && !totoIsValidDraw({ ...mkT(1, [1, 2, 3, 4, 5, 6], 7), date: undefined })
+  && totoIsValidDraw(mkT(1, [1, 2, 3, 4, 5, 6], 7)));
 
 const messyCsv = [
   'DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional',
@@ -2118,7 +2155,7 @@ check('parseTotoCSV keeps only valid rows, newest-first, numbers sorted, trimmed
 check('parseTotoCSV reports skipped rows in errors (never throws)',
   messy.errors.length === 6 && messy.errors.every((e) => e.startsWith('Skipped row')));
 check('parseTotoCSV reports a short row instead of silently dropping it',
-  messy.errors.some((e) => e === 'Skipped row 8 (draw 4008): expected at least 9 columns, found 5.'),
+  messy.errors.some((e) => e === 'Skipped row 8 (draw 4008): expected exactly 9 columns, found 5.'),
   JSON.stringify(messy.errors));
 const strictNumericCsv = [
   'DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional',
@@ -2169,6 +2206,32 @@ check('tracked parseTotoCSV honors "" escapes inside quoted cells',
   && trkQuotedEsc.draws.some((d) => d.drawNo === 1234 && d.date === 'Jan "8"' && d.additional === 15)
   && trkQuotedEsc.draws.some((d) => d.drawNo === 1235 && d.additional === 7),
   JSON.stringify(trkQuotedEsc));
+// Round-29: exactly 9 columns (an unquoted comma cannot be absorbed into the balls),
+// malformed quoting is rejected, and exported fields always re-import unchanged.
+const trkExtraCol = parseTotoCSV([TRK_H, '5000,January, 8,1,2,3,4,5,6,7'].join('\n'));
+check('tracked parseTotoCSV rejects an unquoted comma date (10 columns) instead of shifting balls',
+  trkExtraCol.draws.length === 0
+  && trkExtraCol.errors.some((e) => e.includes('expected exactly 9 columns, found 10')),
+  JSON.stringify(trkExtraCol));
+const trkBadQuote = parseTotoCSV([TRK_H, '1234,"1"2,2,3,4,5,6,7', '1235,2026-01-09,1,2,3,4,5,6,7'].join('\n'));
+check('tracked parseTotoCSV rejects text after a closing quote and keeps parsing other rows',
+  trkBadQuote.draws.length === 1 && trkBadQuote.draws[0].drawNo === 1235
+  && trkBadQuote.errors.length === 1 && /malformed quoting/.test(trkBadQuote.errors[0]),
+  JSON.stringify(trkBadQuote));
+const trkUnterminated = parseTotoCSV([TRK_H, '1234,"Jan 8,9,10,11,12,13,14,15'].join('\n'));
+check('tracked parseTotoCSV rejects an unterminated quote',
+  trkUnterminated.draws.length === 0 && trkUnterminated.errors.some((e) => /malformed quoting/.test(e)),
+  JSON.stringify(trkUnterminated));
+check('csvField quotes comma/quote/newline fields and leaves plain fields bare',
+  csvField('January, 8') === '"January, 8"' && csvField('a"b') === '"a""b"'
+  && csvField('line\nbreak') === '"line\nbreak"' && csvField('2026-12-07') === '2026-12-07' && csvField(42) === '42');
+const exportedCsv = [TRK_H, [5000, csvField('January, 8'), 1, 2, 3, 4, 5, 6, 7].join(',')].join('\n');
+const trkRoundtrip = parseTotoCSV(exportedCsv);
+check('export→re-import roundtrip keeps a comma date and the exact main/Additional balls',
+  trkRoundtrip.errors.length === 0 && trkRoundtrip.draws.length === 1
+  && trkRoundtrip.draws[0].date === 'January, 8' && trkRoundtrip.draws[0].additional === 7
+  && sameArr(trkRoundtrip.draws[0].numbers, [1, 2, 3, 4, 5, 6]),
+  JSON.stringify(trkRoundtrip));
 const totoParsed = parseTotoCSV(totoCsvText);
 const D = totoParsed.draws;
 check('parseTotoCSV(toto_official.csv): zero errors and strictly descending draw numbers (refresh-safe invariants)',

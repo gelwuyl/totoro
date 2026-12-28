@@ -1224,10 +1224,25 @@ const FOURD_CSV_HEADER = ['drawNo', 'date', 'isSweepDay', 'd1st', 'd2nd', 'd3rd'
 // Returns { draws, skipped, error } — malformed rows are never silently accepted.
 function parse4dCsv(text) {
   const lines = text.split(/\r?\n/).filter(l => l.trim() !== '');
-  if (lines.length < 2) return { draws: [], skipped: 0, error: 'CSV needs a header and at least one draw row.' };
+  if (lines.length === 0) return { draws: [], skipped: 0, duplicates: 0, error: 'CSV needs a header and at least one draw row.' };
+  const firstCells = lines[0].split(',').map(c => c.trim().replace(/^["']|["']$/g, ''));
+  let start = 0;
+  if (firstCells[0].toLowerCase() === 'drawno') {
+    const headerOk = firstCells.length === FOURD_CSV_HEADER.length
+      && FOURD_CSV_HEADER.every((name, idx) => firstCells[idx].toLowerCase() === name.toLowerCase());
+    if (!headerOk) {
+      return { draws: [], skipped: 0, duplicates: 0, error: `CSV header must be ${FOURD_CSV_HEADER.join(',')}.` };
+    }
+    start = 1;
+  } else if (!/^\d+$/.test(firstCells[0])) {
+    return { draws: [], skipped: 0, duplicates: 0, error: `CSV must start with the header ${FOURD_CSV_HEADER.join(',')} or with draw rows (drawNo first).` };
+  }
+  if (lines.length <= start) return { draws: [], skipped: 0, duplicates: 0, error: 'CSV needs a header and at least one draw row.' };
   const draws = [];
+  const seen = new Set();
   let skipped = 0;
-  for (let i = 1; i < lines.length; i++) {
+  let duplicates = 0;
+  for (let i = start; i < lines.length; i++) {
     const cols = lines[i].split(',').map(c => c.trim().replace(/^["']|["']$/g, ''));
     if (cols.length !== FOURD_CSV_HEADER.length) { skipped++; continue; }
     if (!/^\d+$/.test(cols[0])) { skipped++; continue; }
@@ -1244,10 +1259,12 @@ function parse4dCsv(text) {
       consolation: nums.slice(13, 23),
     });
     if (!res.ok) { skipped++; continue; }
+    if (seen.has(res.draw.drawNo)) { duplicates++; continue; }
+    seen.add(res.draw.drawNo);
     draws.push(res.draw);
   }
-  if (draws.length === 0) return { draws, skipped, error: 'No valid 4D draw rows found. Expected the parse_4d.py schema: drawNo,date,isSweepDay,d1st,d2nd,d3rd,s1..s10,c1..c10.' };
-  return { draws, skipped, error: null };
+  if (draws.length === 0) return { draws, skipped, duplicates, error: 'No valid 4D draw rows found. Expected the parse_4d.py schema: drawNo,date,isSweepDay,d1st,d2nd,d3rd,s1..s10,c1..c10.' };
+  return { draws, skipped, duplicates, error: null };
 }
 
 function DataTab({
@@ -1273,12 +1290,12 @@ function DataTab({
         : 'Seed snapshot';
 
   const importText = (text) => {
-    const { draws, skipped, error } = parse4dCsv(text);
+    const { draws, skipped, duplicates = 0, error } = parse4dCsv(text);
     if (error) { setMessage({ kind: 'err', text: error }); return; }
     onImport(draws);
     setMessage({
       kind: 'ok',
-      text: `Merged ${draws.length} validated draw${draws.length === 1 ? '' : 's'} into session overlay${skipped ? ` · ${skipped} invalid row${skipped === 1 ? '' : 's'} skipped` : ''}. Local overrides keep precedence across hosted refreshes.`,
+      text: `Merged ${draws.length} validated draw${draws.length === 1 ? '' : 's'} into session overlay${duplicates ? ` · ${duplicates} duplicate draw number${duplicates === 1 ? '' : 's'} dropped` : '' }${skipped ? ` · ${skipped} invalid row${skipped === 1 ? '' : 's'} skipped` : ''}. Local overrides keep precedence across hosted refreshes.`,
     });
   };
 
@@ -1494,7 +1511,19 @@ export default function FourDAnalyzer() {
     const prevBase = hostedRef.current ?? FOURD_SEED_DRAWS;
     const sizeCheck = shouldAcceptHostedArchive(valid, prevBase);
     if (!sizeCheck.ok) {
-      if (explicit || sizeCheck.reason === 'truncated') {
+      if (explicit && sizeCheck.reason === 'duplicates') {
+        setRefreshState({
+          status: 'error',
+          lastCheckedAt: formatCheckTime(),
+          message: `Hosted archive has duplicate draw numbers (${valid.length} rows, ${sizeCheck.nextLen} unique) — kept existing archive.`,
+        });
+      } else if (explicit && sizeCheck.reason === 'regressed') {
+        setRefreshState({
+          status: 'error',
+          lastCheckedAt: formatCheckTime(),
+          message: `Hosted archive is older than the loaded archive (newest #${sizeCheck.nextMax} vs #${sizeCheck.prevMax}) — kept existing archive.`,
+        });
+      } else if (explicit || sizeCheck.reason === 'truncated') {
         setRefreshState({
           status: 'error',
           lastCheckedAt: formatCheckTime(),
