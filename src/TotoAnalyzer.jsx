@@ -2173,7 +2173,11 @@ function TotoAnalyzerApp() {
                   <div role="alert" className="mb-4 rounded-lg border border-amber-500/80 bg-amber-950/50 px-3 py-2.5 text-xs text-amber-100 leading-relaxed break-words">
                     <div className="font-bold text-amber-300">Look-ahead / hindsight warning</div>
                     <p className="mt-1">
-                      This loaded suggestion{suggestionMeta.label ? ` (${suggestionMeta.label})` : ''} was derived from recent draw{reusedSourceDrawNos.length === 1 ? '' : 's'} <strong className="text-amber-200">{reusedSourceDrawNos.map(no => `#${no}`).join(', ')}</strong>, which this simulation also replays. Scoring a suggestion against the draws it was built from is hindsight, not strategy performance.
+                      This loaded suggestion{suggestionMeta.label ? ` (${suggestionMeta.label})` : ''} was derived from{' '}
+                      {reusedSourceDrawNos.length > 6
+                        ? <>archive co-occurrence across the loaded draws (including <strong className="text-amber-200">{reusedSourceDrawNos.slice(0, 3).map(no => `#${no}`).join(', ')}</strong> and {reusedSourceDrawNos.length - 3} more)</>
+                        : <>recent draw{reusedSourceDrawNos.length === 1 ? '' : 's'} <strong className="text-amber-200">{reusedSourceDrawNos.map(no => `#${no}`).join(', ')}</strong></>}
+                      , which this simulation also replays. Scoring a suggestion against the draws it was built from is hindsight, not strategy performance.
                     </p>
                   </div>
                 )}

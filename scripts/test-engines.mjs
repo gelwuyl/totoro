@@ -397,6 +397,8 @@ check('spread rejects zero-fresh duplicate: 1 allocation, unspent $4',
 
 // Round-15: coverage dedupe is per pool (Big adds starter/consolation slots to the
 // same number) and max_ev puts leftover budget into extra stake on top entries.
+// Round-27: max_hit ranks by covered prize slots per dollar (Big 23 vs Small 3
+// per number), so Big outranks Small on the same number whichever is listed first.
 const pCrossPool = plan({
   budget: 2,
   candidates: [
@@ -405,10 +407,11 @@ const pCrossPool = plan({
   ],
   mode: 'max_hit',
 });
-check('cross-pool pair: Small and Big on the same number are both allocated (pool-aware dedupe)',
-  pCrossPool.allocation.length === 2 && pCrossPool.cost === 2 && pCrossPool.unspent === 0
-  && pCrossPool.allocation.some(a => a.pool === 'small') && pCrossPool.allocation.some(a => a.pool === 'big'),
-  JSON.stringify(pCrossPool.allocation.map(a => `${a.pool}:${a.number}`)));
+check('max_hit Small-first: Big outranks Small on the same number → Big only, $1 unspent, P = Big-only',
+  pCrossPool.allocation.length === 1 && pCrossPool.allocation[0].pool === 'big'
+  && pCrossPool.cost === 1 && pCrossPool.unspent === 1
+  && close(pCrossPool.pAnyPrize, pAnyPrize(1, 'big'), 1e-12),
+  JSON.stringify({ alloc: pCrossPool.allocation.map(a => `${a.pool}:${a.number}`), unspent: pCrossPool.unspent, p: pCrossPool.pAnyPrize }));
 const pEvLeft = plan({ budget: 5, candidates: [{ number: '1234', betType: 'ordinary', pool: 'big' }], mode: 'max_ev' });
 check('max_ev spends leftover budget as extra stake on the top entry ($5 on one $1 Ordinary)',
   pEvLeft.unspent === 0 && pEvLeft.cost === 5 && pEvLeft.allocation[0].stake === 5,
@@ -432,8 +435,45 @@ check('max_hit Big-first skips the zero-gain Small repeat: 1 allocation, $1 unsp
   pBigFirst.allocation.length === 1 && pBigFirst.allocation[0].pool === 'big'
   && pBigFirst.unspent === 1 && close(pBigFirst.pAnyPrize, pAnyPrize(1, 'big'), 1e-12),
   JSON.stringify({ n: pBigFirst.allocation.length, pools: pBigFirst.allocation.map(a => a.pool), unspent: pBigFirst.unspent, p: pBigFirst.pAnyPrize }));
-check('max_hit Small-first then Big still allocates both and raises P(any prize)',
-  pCrossPool.pAnyPrize > pAnyPrize(1, 'small'), JSON.stringify({ p: pCrossPool.pAnyPrize }));
+const pCrossPoolRev = plan({
+  budget: 2,
+  candidates: [
+    { number: '1234', betType: 'ordinary', pool: 'big' },
+    { number: '1234', betType: 'ordinary', pool: 'small' },
+  ],
+  mode: 'max_hit',
+});
+check('max_hit cross-pool allocation is candidate-order independent (Big-only both ways)',
+  pCrossPoolRev.allocation.length === 1 && pCrossPoolRev.allocation[0].pool === 'big'
+  && pCrossPoolRev.cost === 1 && pCrossPoolRev.unspent === 1
+  && close(pCrossPoolRev.pAnyPrize, pCrossPool.pAnyPrize, 1e-12),
+  JSON.stringify({ alloc: pCrossPoolRev.allocation.map(a => `${a.pool}:${a.number}`), p: pCrossPoolRev.pAnyPrize }));
+const pSmallFirst1 = plan({
+  budget: 1,
+  candidates: [
+    { number: '1234', betType: 'ordinary', pool: 'small' },
+    { number: '1234', betType: 'ordinary', pool: 'big' },
+  ],
+  mode: 'max_hit',
+});
+check('max_hit $1 Small-first buys Big (0.23%), not Small (0.03%)',
+  pSmallFirst1.allocation.length === 1 && pSmallFirst1.allocation[0].pool === 'big'
+  && pSmallFirst1.cost === 1 && pSmallFirst1.unspent === 0
+  && close(pSmallFirst1.pAnyPrize, 0.0023, 1e-8),
+  JSON.stringify({ alloc: pSmallFirst1.allocation.map(a => a.pool), p: pSmallFirst1.pAnyPrize }));
+const pMixedPool = plan({
+  budget: 2,
+  candidates: [
+    { number: '1234', betType: 'ordinary', pool: 'small' },
+    { number: '5678', betType: 'ordinary', pool: 'big' },
+  ],
+  mode: 'max_hit',
+});
+check('max_hit still adds a Small ticket for a number Big does not cover (order-independent)',
+  pMixedPool.allocation.length === 2 && pMixedPool.cost === 2 && pMixedPool.unspent === 0
+  && pMixedPool.allocation.some(a => a.pool === 'small' && a.number === '1234')
+  && pMixedPool.allocation.some(a => a.pool === 'big' && a.number === '5678'),
+  JSON.stringify(pMixedPool.allocation.map(a => `${a.pool}:${a.number}`)));
 // Regression (critic finding 2): min_variance ranks by SD PER DOLLAR — a $24
 // System entry (exact SD ≈ 118.83 → 4.95/$) must outscore a $1 Ordinary (SD 24.28/$).
 const pMinVar = plan({
@@ -2012,7 +2052,10 @@ check('parseTotoCSV keeps only valid rows, newest-first, numbers sorted, trimmed
   && sameArr(messy.draws[1].numbers, [1, 5, 12, 20, 30, 49]) && messy.draws[1].additional === 7
   && messy.draws[1].date === '2026-01-01');
 check('parseTotoCSV reports skipped rows in errors (never throws)',
-  messy.errors.length === 5 && messy.errors.every((e) => e.startsWith('Skipped row')));
+  messy.errors.length === 6 && messy.errors.every((e) => e.startsWith('Skipped row')));
+check('parseTotoCSV reports a short row instead of silently dropping it',
+  messy.errors.some((e) => e === 'Skipped row 8 (draw 4008): expected at least 9 columns, found 5.'),
+  JSON.stringify(messy.errors));
 const strictNumericCsv = [
   'DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional',
   '4101,2026-01-01,1,2,3,4,5,6,7',
@@ -2028,6 +2071,27 @@ const emptyish = ['', '   ', 'DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional', null, u
   .map((x) => parseTotoCSV(x));
 check('parseTotoCSV on empty/header-only/non-string/garbage input returns no draws, at least one error, never throws',
   emptyish.every((r) => Array.isArray(r.draws) && r.draws.length === 0 && r.errors.length >= 1));
+// Round-27: the shipped parser enforces the same header contract as the preview parser.
+const TRK_H = 'DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional';
+const trkNoHeader = parseTotoCSV(['5002,2026-02-03,4,9,17,23,31,44,12', '5001,2026-02-01,1,2,3,4,5,6,7'].join('\n'));
+check('tracked parseTotoCSV rejects a missing header instead of dropping the first draw',
+  trkNoHeader.draws.length === 0 && trkNoHeader.errors.length === 1
+  && trkNoHeader.errors[0] === 'CSV header must be DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional.',
+  JSON.stringify(trkNoHeader));
+const trkReordered = parseTotoCSV(['DrawNo,Date,N1,N2,N3,N4,N5,Additional,N6', '5002,2026-02-03,4,9,17,23,31,44,12,10'].join('\n'));
+check('tracked parseTotoCSV rejects a reordered header (Additional cannot be read as N6)',
+  trkReordered.draws.length === 0 && trkReordered.errors.length === 1
+  && /header must be/.test(trkReordered.errors[0]),
+  JSON.stringify(trkReordered));
+const trkBom = parseTotoCSV(['\uFEFF"drawno",DATE,n1,N2,N3,N4,N5,N6,additional', '5002,2026-02-03,4,9,17,23,31,44,12'].join('\n'));
+check('tracked parseTotoCSV accepts a BOM/quoted/case-varied canonical header and the canonical header',
+  trkBom.draws.length === 1 && trkBom.errors.length === 0
+  && trkBom.draws[0].drawNo === 5002 && trkBom.draws[0].additional === 12, JSON.stringify(trkBom));
+const trkDup = parseTotoCSV([TRK_H, '5002,2026-02-03,4,9,17,23,31,44,12', '5002,2026-02-01,1,2,3,4,5,6,7'].join('\n'));
+check('tracked parseTotoCSV reports a duplicate draw number instead of silently dropping it',
+  trkDup.draws.length === 1 && trkDup.errors.length === 1
+  && /^Skipped row 2 \(draw 5002\): duplicate draw number\.$/.test(trkDup.errors[0]),
+  JSON.stringify(trkDup));
 const totoParsed = parseTotoCSV(totoCsvText);
 const D = totoParsed.draws;
 check('parseTotoCSV(toto_official.csv): zero errors and strictly descending draw numbers (refresh-safe invariants)',
@@ -2284,6 +2348,38 @@ check('suggestions are independent of input order and of duplicate rows',
   JSON.stringify(buildSystemSuggestions([...D].reverse().concat([D[0]]), 3, true).sys8.map((s) => s.nums))
   === JSON.stringify(buildSystemSuggestions(D, 3, true).sys8.map((s) => s.nums))
   && buildSystemSuggestions([], 3, true).sys7.length === 0);
+// Round-27: a suggestion records every draw its computation read — the archive
+// co-occurrence matrix feeds Cluster always, Band's tie-break, and Recency when
+// the window cannot fill the system; a within-window Recency pick stays window-only.
+const sgProv = buildSystemSuggestions(D, 1, true);
+const allDrawNos = D.map((d) => d.drawNo);
+check('suggestion provenance: Cluster/Band and window-overflowing Recency record the full archive; filled Recency records only the window',
+  sameArr(sgProv.sys7[2].sourceDrawNos, allDrawNos) && sameArr(sgProv.sys7[1].sourceDrawNos, allDrawNos)
+  && sameArr(sgProv.sys8[2].sourceDrawNos, allDrawNos) && sameArr(sgProv.sys8[1].sourceDrawNos, allDrawNos)
+  && sameArr(sgProv.sys7[0].sourceDrawNos, [D[0].drawNo])
+  && sameArr(sgProv.sys8[0].sourceDrawNos, allDrawNos),
+  JSON.stringify({ r7: sgProv.sys7[0].sourceDrawNos.length, r8: sgProv.sys8[0].sourceDrawNos.length, b7: sgProv.sys7[1].sourceDrawNos.length, c7: sgProv.sys7[2].sourceDrawNos.length }));
+const sgProv6 = buildSystemSuggestions(D, 1, false);
+check('suggestion provenance: 6-ball K=1 Recency S7 needs an archive ball → records the archive',
+  sameArr(sgProv6.sys7[0].sourceDrawNos, allDrawNos) && sgProv6.sys7[0].archiveDerivedNums.length === 1,
+  JSON.stringify({ n: sgProv6.sys7[0].sourceDrawNos.length, arch: sgProv6.sys7[0].archiveDerivedNums }));
+// Synthetic fixture: the oldest draw (3, outside the K=1 window) is the only tie-break
+// that lets archive ball 40 beat archive ball 44 for the Cluster companion slot.
+const SG_PROV_FX = [
+  { drawNo: 5, date: 'd5', numbers: [1, 2, 3, 4, 5, 6], additional: 7 },
+  { drawNo: 4, date: 'd4', numbers: [1, 2, 3, 44, 45, 46], additional: 47 },
+  { drawNo: 3, date: 'd3', numbers: [1, 2, 3, 40, 41, 42], additional: 43 },
+];
+const sgProvBoth = buildSystemSuggestions(SG_PROV_FX, 1, true);
+const sgProvNoOld = buildSystemSuggestions(SG_PROV_FX.slice(0, 2), 1, true);
+const cBoth = sgProvBoth.sys7[2].nums;
+const cNoOld = sgProvNoOld.sys7[2].nums;
+check('suggestion provenance: an out-of-window draw shapes the Cluster pick and is recorded as its source',
+  cBoth.includes(40) && !cBoth.includes(44) && cNoOld.includes(44) && !cNoOld.includes(40) && !sameArr(cBoth, cNoOld)
+  && sameArr(sgProvBoth.sys7[2].sourceDrawNos, [5, 4, 3])
+  && sameArr(sgProvNoOld.sys7[2].sourceDrawNos, [5, 4])
+  && sameArr(sgProvBoth.sys7[0].sourceDrawNos, [5]),
+  JSON.stringify({ both: cBoth, noOld: cNoOld, prov: sgProvBoth.sys7[2].sourceDrawNos, recency: sgProvBoth.sys7[0].sourceDrawNos }));
 
 // Structural diversification fixture: raw strategies collide heavily on this 3-draw archive
 // (pre-merge probe), so distinctness must hold by construction, not by dataset luck.

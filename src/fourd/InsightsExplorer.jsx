@@ -1716,7 +1716,7 @@ export default function InsightsExplorer({
               type="button"
               aria-pressed={activeLens === 'all'}
               onClick={() => switchLens(activeLens === 'all' ? lastSingleLens : 'all')}
-              className={`hidden sm:inline-flex px-2.5 py-1 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+              className={`inline-flex px-2.5 py-1 rounded-lg text-[12px] sm:text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                 activeLens === 'all'
                   ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
                   : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white'

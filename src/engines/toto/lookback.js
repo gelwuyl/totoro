@@ -40,6 +40,8 @@ function parseDecimalCell(cell) {
 }
 
 // Pure CSV parser: DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional (first line is the header).
+// The header names are validated so a reordered file cannot silently swap
+// main and Additional balls.
 export function parseTotoCSV(text) {
   const draws = [];
   const errors = [];
@@ -50,10 +52,19 @@ export function parseTotoCSV(text) {
       errors.push('CSV file must contain at least a header and draw rows.');
       return { draws, errors };
     }
+    const expectedHeader = ['drawno', 'date', 'n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'additional'];
+    const header = lines[0].replace(/^\uFEFF/, '').split(',').map((c) => c.trim().replace(/^["']|["']$/g, '').trim().toLowerCase());
+    if (header.length < expectedHeader.length || !expectedHeader.every((label, idx) => header[idx] === label)) {
+      errors.push('CSV header must be DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional.');
+      return { draws, errors };
+    }
     const seen = new Set();
     for (let i = 1; i < lines.length; i++) {
       const cols = lines[i].split(',').map((c) => c.trim().replace(/^["']|["']$/g, ''));
-      if (cols.length < 9) continue;
+      if (cols.length < 9) {
+        errors.push(`Skipped row ${i} (draw ${cols[0] || '?'}): expected at least 9 columns, found ${cols.length}.`);
+        continue;
+      }
       const parsedCells = [cols[0], ...cols.slice(2, 9)].map(parseDecimalCell);
       const draw = {
         drawNo: parsedCells[0],
@@ -66,7 +77,10 @@ export function parseTotoCSV(text) {
         continue;
       }
       draw.numbers.sort((a, b) => a - b);
-      if (seen.has(draw.drawNo)) continue;
+      if (seen.has(draw.drawNo)) {
+        errors.push(`Skipped row ${i} (draw ${draw.drawNo}): duplicate draw number.`);
+        continue;
+      }
       seen.add(draw.drawNo);
       draws.push(draw);
     }
@@ -321,10 +335,11 @@ function diversify(ranking, size, acceptedSets) {
   return [...picked];
 }
 
-function buildSuggestionsFromWindow(win, co, includeBonus) {
+function buildSuggestionsFromWindow(win, co, includeBonus, archiveDrawNos = null) {
   const { stats, uniqueCount } = windowStats(win, co, includeBonus);
   const hitsOf = (n) => stats[n - 1].hits;
-  const make = (sys, strat, rawNums, anchors) => {
+  const windowDrawNos = win.map((d) => d.drawNo);
+  const make = (sys, strat, rawNums, anchors, sourceDrawNos) => {
     const nums = rawNums.slice().sort((a, b) => a - b);
     return {
       id: `s${sys}-${strat.key}`,
@@ -336,6 +351,9 @@ function buildSuggestionsFromWindow(win, co, includeBonus) {
       cost: sys === 7 ? 7 : 28,
       lines: sys === 7 ? 7 : 28,
       anchors: anchors || [],
+      // Every draw the pick was computed from (window-only when the strategy
+      // provably ignored the archive co-occurrence matrix).
+      sourceDrawNos: Array.isArray(sourceDrawNos) && sourceDrawNos.length ? sourceDrawNos.slice() : windowDrawNos.slice(),
       clusterHits: nums.filter((n) => hitsOf(n) > 0).length,
       archiveDerivedNums: nums.filter((n) => hitsOf(n) === 0),
     };
@@ -348,10 +366,15 @@ function buildSuggestionsFromWindow(win, co, includeBonus) {
       accepted.push(new Set(nums));
       return nums;
     };
+    // The archive co-occurrence matrix (built over every loaded draw) feeds the
+    // Cluster companions, the Band tie-break and the Recency filler when the
+    // window cannot fill the system; only a within-window Recency pick is
+    // window-only, so provenance must name the archive for the other picks.
+    const archiveNos = Array.isArray(archiveDrawNos) && archiveDrawNos.length ? archiveDrawNos.slice() : windowDrawNos;
     return [
-      make(sys, STRATEGIES[0], pickOf(rankingRecency(stats, uniqueCount, sys))),
-      make(sys, STRATEGIES[1], pickOf(rankingBand(stats))),
-      make(sys, STRATEGIES[2], pickOf(clusterRanking), anchors),
+      make(sys, STRATEGIES[0], pickOf(rankingRecency(stats, uniqueCount, sys)), null, uniqueCount < sys ? archiveNos : windowDrawNos),
+      make(sys, STRATEGIES[1], pickOf(rankingBand(stats)), null, archiveNos),
+      make(sys, STRATEGIES[2], pickOf(clusterRanking), anchors, archiveNos),
     ];
   };
   return { stats, sys7: build(7), sys8: build(8) };
@@ -364,7 +387,7 @@ export function buildSystemSuggestions(draws, lookbackK = DEFAULT_K, includeBonu
   if (sorted.length === 0) return { win: [], stats: [], activeCount: 0, sys7: [], sys8: [] };
   const win = sorted.slice(0, K);
   const co = buildCoMatrix(sorted, includeBonus);
-  const { stats, sys7, sys8 } = buildSuggestionsFromWindow(win, co, includeBonus);
+  const { stats, sys7, sys8 } = buildSuggestionsFromWindow(win, co, includeBonus, sorted.map((d) => d.drawNo));
   return { win, stats, activeCount: stats.filter((s) => s.hits > 0).length, sys7, sys8 };
 }
 

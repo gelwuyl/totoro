@@ -113,12 +113,16 @@ function scoreEntry(entry, mode) {
       return evTotal / perDollarCost;
     }
     case 'max_hit': {
-      // Marginal P(≥1 prize) added per dollar: proportional to distinct
-      // numbers covered (P is linear in k for small k·23/10000) ÷ cost.
+      // Marginal P(≥1 prize) added per dollar: each covered number brings 23
+      // prize slots with Big (1st–3rd, Starter, Consolation — 0.23%) but only
+      // the top 3 with Small (0.03%), so rank covered prize slots per dollar.
+      // Big and Small on the same number never tie, and the allocation no
+      // longer depends on candidate order.
       const k = entry.betType === 'ibet' ? group
         : entry.betType === 'system' ? permCount(entry.number)
         : entry.betType === 'roll' ? 10 : 1;
-      return k / perDollarCost;
+      const slotsPerNumber = entry.pool === 'small' ? 3 : 23;
+      return (k * slotsPerNumber) / perDollarCost;
     }
     case 'min_variance': {
       // Reward smoothness PER DOLLAR using the exact single-entry payout SD.

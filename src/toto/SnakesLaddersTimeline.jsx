@@ -962,7 +962,7 @@ export default function SnakesLaddersTimeline({
           </div>
         </div>
 
-        {!hasAnyWindow ? (
+        {!hasAnyWindow && countBasis.length === 0 ? (
           <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-10 text-center text-slate-400 text-sm">
             Not enough history for lookback links yet — at least 2 draws are needed.
           </div>
