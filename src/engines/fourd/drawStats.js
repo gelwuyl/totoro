@@ -1178,6 +1178,7 @@ export function deriveLinkedFocusSummary(selection, analysis) {
           family,
           roll,
           structure,
+          matchingStructureId: structure?.id || null,
           digit: digitRec,
           digitPos: {
             pos,

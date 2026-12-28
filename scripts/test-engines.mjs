@@ -551,6 +551,38 @@ check('unknown mode falls back to max_hit (no throw, mode/note consistent)',
   pBogusMode.mode === 'max_hit' && pBogusMode.allocation.length === 1 && pBogusMode.cost === 1
   && pBogusMode.note === MODES.max_hit.blurb,
   JSON.stringify({ mode: pBogusMode.mode, n: pBogusMode.allocation.length }));
+// Round-31: max_hit multi-drop must search victim subsets, not a nested prefix
+// chain ordered by descending loss/cost — dropping three $1 Ordinaries frees
+// the second $10 Roll and doubles coverage at the same $20 budget.
+const pMultiDrop = plan({
+  budget: 20,
+  mode: 'max_hit',
+  candidates: [
+    { number: '1001', betType: 'ordinary', pool: 'big' },
+    { number: '2002', betType: 'ordinary', pool: 'big' },
+    { number: '5005', betType: 'ordinary', pool: 'big' },
+    { number: '3000', betType: 'roll', pool: 'big', position: 3 },
+    { number: '4000', betType: 'roll', pool: 'big', position: 3 },
+  ],
+});
+check('max_hit $20: 3 Ordinaries + 2 Rolls → both Rolls (20 distinct numbers, $0 unspent)',
+  pMultiDrop.allocation.length === 2 && pMultiDrop.allocation.every(a => a.betType === 'roll')
+  && pMultiDrop.cost === 20 && pMultiDrop.unspent === 0 && pMultiDrop.distinctNumbers === 20
+  && close(pMultiDrop.pAnyPrize, 0.04505, 0.0001),
+  JSON.stringify({ alloc: pMultiDrop.allocation.map(a => `${a.betType}:${a.number}`), cost: pMultiDrop.cost, unspent: pMultiDrop.unspent, distinct: pMultiDrop.distinctNumbers, p: pMultiDrop.pAnyPrize }));
+// Round-31: spread ties (same score, cost, number) break deterministically by
+// bet type and pool (Big before Small), so candidate order no longer flips results.
+const pSpreadS1 = plan({ budget: 1, mode: 'spread', candidates: [{ number: '1234', betType: 'ordinary', pool: 'small' }, { number: '1234', betType: 'ordinary', pool: 'big' }] });
+const pSpreadS2 = plan({ budget: 1, mode: 'spread', candidates: [{ number: '1234', betType: 'ordinary', pool: 'big' }, { number: '1234', betType: 'ordinary', pool: 'small' }] });
+const pSpreadI1 = plan({ budget: 2, mode: 'spread', candidates: [{ number: '1234', betType: 'ibet', pool: 'small' }, { number: '1234', betType: 'ibet', pool: 'big' }] });
+const pSpreadI2 = plan({ budget: 2, mode: 'spread', candidates: [{ number: '1234', betType: 'ibet', pool: 'big' }, { number: '1234', betType: 'ibet', pool: 'small' }] });
+check('spread tie-break is candidate-order independent (Big before Small at equal score/cost/number)',
+  pSpreadS1.allocation.length === 1 && pSpreadS1.allocation[0].pool === 'big'
+  && JSON.stringify(pSpreadS1.allocation) === JSON.stringify(pSpreadS2.allocation)
+  && close(pSpreadS1.pAnyPrize, pSpreadS2.pAnyPrize, 1e-12)
+  && JSON.stringify(pSpreadI1.allocation) === JSON.stringify(pSpreadI2.allocation)
+  && pSpreadI1.cost === pSpreadI2.cost && close(pSpreadI1.pAnyPrize, pSpreadI2.pAnyPrize, 1e-12),
+  JSON.stringify({ s: pSpreadS1.allocation, i: pSpreadI1.allocation }));
 // Regression (critic finding 2): min_variance ranks by SD PER DOLLAR — a $24
 // System entry (exact SD ≈ 118.83 → 4.95/$) must outscore a $1 Ordinary (SD 24.28/$).
 const pMinVar = plan({
@@ -2120,6 +2152,15 @@ for (const fk of Object.keys(hosted30.byFamily)) lfProbe({ kind: 'family', key: 
 check('linked focus coherence: exact, family, structure and matchingStructureId stay one subject across all selection kinds on the live archive',
   lfChecked > 500 && lfBad.length === 0,
   `${lfBad.length} incoherent of ${lfChecked}: ${lfBad.slice(0, 4).join(' | ')}`);
+// Round-31: a digit-position focus must badge the structure its hero card shows.
+const dpFocus30 = deriveLinkedFocusSummary({ kind: 'digitPos', key: '0:5' }, hosted30);
+const dpFocusAll = deriveLinkedFocusSummary({ kind: 'digitPos', key: '0:5' }, hostedAll);
+check('digitPos focus reports matchingStructureId = shown structure id (window 30 and all)',
+  !!dpFocus30.structure && dpFocus30.matchingStructureId === dpFocus30.structure.id
+  && !!dpFocusAll.structure && dpFocusAll.matchingStructureId === dpFocusAll.structure.id
+  && (!dpFocus30.exact || dpFocus30.matchingStructureId === dpFocus30.exact.structure)
+  && (!dpFocusAll.exact || dpFocusAll.matchingStructureId === dpFocusAll.exact.structure),
+  JSON.stringify({ w30: [dpFocus30.structure?.id, dpFocus30.matchingStructureId, dpFocus30.exact?.structure], all: [dpFocusAll.structure?.id, dpFocusAll.matchingStructureId, dpFocusAll.exact?.structure] }));
 
 const fakeStructureAnalysis = {
   drawsAnalyzed: 1,

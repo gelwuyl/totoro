@@ -1632,10 +1632,12 @@ export default function FourDAnalyzer() {
   const handleUseInPlanner = (exactNumber, opts = null) => {
     if (!/^\d{4}$/.test(String(exactNumber))) return;
     setPlannerDigits(String(exactNumber).split(''));
-    if (opts && opts.betType === 'roll') {
-      // The roll CTA promises a 4D Roll bet covering {prefix}0..{prefix}9 (position 3).
-      setPlannerBetGrid(setBetStake(toggleBetType(createBetGrid(), 'roll'), 'roll', 'big', 1));
-    }
+    // Every CTA lands on a deterministic default leg: the roll CTA promises a
+    // 4D Roll bet covering {prefix}0..{prefix}9 (position 3); any other CTA lands
+    // on an Ordinary Big $1 ticket on the chosen number — never whichever grid
+    // an earlier Roll CTA left behind.
+    const betType = opts && opts.betType === 'roll' ? 'roll' : 'ordinary';
+    setPlannerBetGrid(setBetStake(toggleBetType(createBetGrid(), betType), betType, 'big', 1));
     setActiveTab('planner');
   };
 

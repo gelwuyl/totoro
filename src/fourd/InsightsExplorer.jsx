@@ -1636,7 +1636,7 @@ export default function InsightsExplorer({
         number: sampleNum,
         title: `Roll ${rollKey}`,
         meta: `Covers ${prefix}0–${prefix}9 · ${rec ? `${rec.hits} hits` : '0 hits'}`,
-        cta: `Use ${sampleNum} in Planner →`,
+        cta: `Use ${sampleNum} in Planner (4D Roll) →`,
         options: { betType: 'roll' },
       };
     }
