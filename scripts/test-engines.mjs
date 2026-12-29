@@ -31,6 +31,7 @@ import { FOURD_SEED_DRAWS } from '../src/fourd/seedDraws.js';
 import {
   isValidDraw as totoIsValidDraw, parseTotoCSV, csvField, drawPool, computeLookbackRows,
   computeRollingBasket, buildSystemSuggestions, computeWalkForwardBaseline,
+  MAX_K as TOTO_MAX_K, BUILDER_MAX_K as TOTO_BUILDER_MAX_K,
 } from '../src/engines/toto/lookback.js';
 import {
   countCombinations, maxSubsetsCoveredByLine, coveringLineCount, wheelCoverageCurves,
@@ -2740,13 +2741,37 @@ if (previewLookback) {
 } else if (!previewLookbackPresent) {
   console.log('  skip  preview K=6 walk-forward checks — lookback.preview.js not present');
 }
+// Round-35: the tracked Builders accept K=6 (suggestion window + causal baseline) while
+// History / Rolling Basket lookback rows keep the 1-5 clamp; sixth-source-draw fixture
+// mirrored on the tracked engine (no preview fork needed).
+const trkK6Sug = buildSystemSuggestions(K6_FIXTURE, 6, true);
+const trkK6Rows = computeLookbackRows(K6_FIXTURE, 6, true)[0];
+const trkK5Rows = computeLookbackRows(K6_FIXTURE, 5, true)[0];
+check('tracked K seam: Builders use 6 source draws at K=6; History lookback rows still clamp K=6 to 5 draws',
+  TOTO_MAX_K === 5 && TOTO_BUILDER_MAX_K === 6 && trkK6Sug.win.length === 6 && trkK6Sug.win[5].drawNo === 102 && buildSystemSuggestions(K6_FIXTURE, 5, true).win.length === 5
+  && trkK6Rows.priorDraws.length === 5 && trkK6Rows.matchCount === 0 && trkK6Rows.hasWindow === true
+  && trkK5Rows.priorDraws.length === 5 && trkK5Rows.matched.length === 0,
+  JSON.stringify({ win: trkK6Sug.win.map(d => d.drawNo), rows6: trkK6Rows.priorDraws.length, m: trkK6Rows.matchCount }));
+const trkWfK6 = computeWalkForwardBaseline(K6_FIXTURE, true);
+const trkWfK6Row = trkWfK6.byK[5];
+const trkWfK6Ref = referenceBaseline(K6_FIXTURE, true, 6);
+check('tracked K=6 walk-forward: six rows, one interval at K=6 with hand-derived metrics (basket 42, actual 1, expected 6) matching the per-prefix reference and preview engine row',
+  trkWfK6.totalDraws === 7 && trkWfK6.byK.length === 6
+  && trkWfK6Row && trkWfK6Row.k === 6 && trkWfK6Row.intervals === 1
+  && wfClose(trkWfK6Row.avgBasket, 42) && wfClose(trkWfK6Row.actualAvg, 1)
+  && wfClose(trkWfK6Row.expectedAvg, 6) && wfClose(trkWfK6Row.zeroPct, 0)
+  && wfClose(trkWfK6Row.sys7AvgHits, trkWfK6Ref.s7 / trkWfK6Ref.n) && wfClose(trkWfK6Row.sys8AvgHits, trkWfK6Ref.s8 / trkWfK6Ref.n)
+  && ['recency', 'band', 'cluster'].every((key) => wfClose(trkWfK6Row.byStrategy[key].s7, trkWfK6Ref.st[key][0] / trkWfK6Ref.n)
+    && wfClose(trkWfK6Row.byStrategy[key].s8, trkWfK6Ref.st[key][1] / trkWfK6Ref.n))
+  && (!previewLookback || (() => { const pr = previewLookback.computeWalkForwardBaseline(K6_FIXTURE, true).byK[5]; return wfClose(trkWfK6Row.avgBasket, pr.avgBasket) && wfClose(trkWfK6Row.sys7AvgHits, pr.sys7AvgHits) && wfClose(trkWfK6Row.sys8AvgHits, pr.sys8AvgHits); })()),
+  JSON.stringify({ row: trkWfK6Row, ref: trkWfK6Ref }));
 const wfBonus = computeWalkForwardBaseline(D, true);
 const wfMain = computeWalkForwardBaseline(D, false);
 const pin = (x, v) => Math.abs(x - v) < 5.1e-4;
 let wfRefOk = true;
 const wfRefDetail = [];
 for (const [wf, incl] of [[wfBonus, true], [wfMain, false]]) {
-  for (let k = 1; k <= 5; k++) {
+  for (let k = 1; k <= 6; k++) {
     const row = wf.byK[k - 1];
     const ref = referenceBaseline(D, incl, k);
     const ok = row && row.k === k && row.intervals === ref.n && row.intervals === D.length - k
@@ -2758,24 +2783,25 @@ for (const [wf, incl] of [[wfBonus, true], [wfMain, false]]) {
     if (!ok) { wfRefOk = false; wfRefDetail.push(`k${k}/${incl}`); }
   }
 }
-check('walk-forward over public/toto_official.csv matches the independent per-prefix reference for K=1..5 x 6/7 balls (every metric, every strategy)',
+check('walk-forward over public/toto_official.csv matches the independent per-prefix reference for K=1..6 x 6/7 balls (every metric, every strategy)',
   wfRefOk, wfRefDetail.join(' '));
 const wfB = wfBonus.byK;
 check('live archive walk-forward: intervals use D.length and 6-ball K=1 basket is 6 with expected 36/49',
-  wfBonus.totalDraws === D.length && sameArr(wfB.map((r) => r.intervals), [1, 2, 3, 4, 5].map((k) => D.length - k))
+  wfBonus.totalDraws === D.length && sameArr(wfB.map((r) => r.intervals), [1, 2, 3, 4, 5, 6].map((k) => D.length - k))
   && wfClose(wfB[0].avgBasket, 7) && wfClose(wfB[0].expectedAvg, 1)
   && wfClose(wfMain.byK[0].avgBasket, 6) && wfClose(wfMain.byK[0].expectedAvg, 36 / 49));
 
 const smallDatasetOk = (n, nullFrom) => {
   const r = computeWalkForwardBaseline(D.slice(0, n), true);
-  return r.totalDraws === n && r.byK.length === 5
+  return r.totalDraws === n && r.byK.length === 6
     && r.byK.every((row, i) => (i + 1 >= nullFrom ? row === null : row !== null && row.intervals === n - (i + 1) && allFinite(row)));
 };
 check('small datasets: 0 and 1 draws -> every K row is null (no NaN/Infinity)',
   smallDatasetOk(0, 1) && smallDatasetOk(1, 1));
-check('small datasets: 5 draws -> K=1..4 present, K=5 null; 6 draws -> K=1..5 present with 1 interval at K=5; all numbers finite',
-  smallDatasetOk(5, 5) && smallDatasetOk(6, 6)
-  && computeWalkForwardBaseline(D.slice(0, 6), true).byK[4].intervals === 1);
+check('small datasets: 5 draws -> K=1..4 present, K=5..6 null; 6 draws -> K=1..5 present, K=6 null; 7 draws -> K=1..6 present with 1 interval at K=6',
+  smallDatasetOk(5, 5) && smallDatasetOk(6, 6) && smallDatasetOk(7, 7)
+  && computeWalkForwardBaseline(D.slice(0, 6), true).byK[4].intervals === 1
+  && computeWalkForwardBaseline(D.slice(0, 7), true).byK[5].intervals === 1);
 check('live archive walk-forward result contains no NaN/Infinity and handles malformed input',
   allFinite(wfBonus) && allFinite(wfMain) && computeWalkForwardBaseline(null, true).totalDraws === 0
   && computeWalkForwardBaseline([{ drawNo: 1 }], true).byK.every((r) => r === null));
@@ -2833,7 +2859,7 @@ check('no lookahead leakage: a second, different future block also telescopes ex
 const wfFrozen = computeWalkForwardBaseline(FD, true);
 const wfFB = wfFrozen.byK;
 check('frozen fixture numeric oracle: intervals 347..343; K=1 basket 7 and expected exactly 1.000; actual avg 0.965/1.789/2.522/3.215/3.758',
-  wfFrozen.totalDraws === 348 && sameArr(wfFB.map((r) => r.intervals), [347, 346, 345, 344, 343])
+  wfFrozen.totalDraws === 348 && sameArr(wfFB.map((r) => r.intervals), [347, 346, 345, 344, 343, 342])
   && wfClose(wfFB[0].avgBasket, 7) && wfClose(wfFB[0].expectedAvg, 1)
   && pin(wfFB[0].actualAvg, 0.965) && pin(wfFB[1].actualAvg, 1.789) && pin(wfFB[2].actualAvg, 2.522)
   && pin(wfFB[3].actualAvg, 3.215) && pin(wfFB[4].actualAvg, 3.758)

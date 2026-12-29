@@ -6,7 +6,8 @@
 // Arrays of draws are NEWEST-FIRST everywhere unless noted otherwise.
 
 export const MIN_K = 1;
-export const MAX_K = 5;
+export const MAX_K = 5; // Draw history / Rolling Basket lookback rows stay clamped 1-5
+export const BUILDER_MAX_K = 6; // System Builders suggestions + walk-forward baseline accept K up to 6
 export const DEFAULT_K = 3;
 export const POOL_MAX = 49;
 
@@ -160,6 +161,12 @@ export const clampK = (k) => {
   const n = Math.round(Number(k));
   if (!Number.isFinite(n)) return DEFAULT_K;
   return Math.min(MAX_K, Math.max(MIN_K, n));
+};
+
+export const clampBuilderK = (k) => {
+  const n = Math.round(Number(k));
+  if (!Number.isFinite(n)) return DEFAULT_K;
+  return Math.min(BUILDER_MAX_K, Math.max(MIN_K, n));
 };
 
 // Valid draws only, deduplicated by drawNo (first wins), newest-first.
@@ -436,10 +443,12 @@ function buildSuggestionsFromWindow(win, co, includeBonus, archiveDrawNos = null
   return { stats, sys7: build(7), sys8: build(8) };
 }
 
-// Live suggestions over the newest K draws + full-archive co-occurrence.
+// Live suggestions over the newest K draws + full-archive co-occurrence. The
+// Builders window accepts K up to BUILDER_MAX_K (6) without widening History or
+// Rolling Basket, which keep the 1-5 clampK.
 export function buildSystemSuggestions(draws, lookbackK = DEFAULT_K, includeBonus = true) {
   const sorted = normalizeDraws(draws);
-  const K = clampK(lookbackK);
+  const K = clampBuilderK(lookbackK);
   if (sorted.length === 0) return { win: [], stats: [], activeCount: 0, sys7: [], sys8: [] };
   const win = sorted.slice(0, K);
   const co = buildCoMatrix(sorted, includeBonus);
@@ -451,14 +460,15 @@ export function buildSystemSuggestions(draws, lookbackK = DEFAULT_K, includeBonu
 // Strictly causal walk-forward baseline
 // ---------------------------------------------------------------------------
 
-// For each K = 1..5 walk oldest -> newest. Target t is predicted from the K draws before it and
-// the co-occurrence matrix of draws strictly before t; the matrix absorbs t only afterwards.
+// For each K = 1..6 (Builders window) walk oldest -> newest. Target t is predicted from the K
+// draws before it and the co-occurrence matrix of draws strictly before t; the matrix
+// absorbs t only afterwards.
 export function computeWalkForwardBaseline(draws, includeBonus = true) {
   const sorted = normalizeDraws(draws);
   const chrono = sorted.slice().reverse();
   const n = chrono.length;
   const byK = [];
-  for (let k = MIN_K; k <= MAX_K; k++) {
+  for (let k = MIN_K; k <= BUILDER_MAX_K; k++) {
     if (n <= k) { byK.push(null); continue; }
     const co = newCoMatrix();
     for (let t = 0; t < k; t++) addToCoMatrix(co, drawPool(chrono[t], includeBonus));
