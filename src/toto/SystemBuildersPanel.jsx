@@ -74,6 +74,7 @@ export default function SystemBuildersPanel({
   const activeSet = useMemo(() => new Set(activeSuggestion ? activeSuggestion.nums : []), [activeSuggestion]);
   const ballWord = includeBonus ? '7 Balls' : '6 Balls';
   const kRow = baseline.byK[lookbackK - 1] || null;
+  const shownWin = Math.min(lookbackK, win.length);
   const winPools = useMemo(() => win.map((d) => new Set(drawPool(d, includeBonus))), [win, includeBonus]);
 
   const changeSystemFilter = (next) => {
@@ -90,7 +91,7 @@ export default function SystemBuildersPanel({
 
   const renderCard = (s) => {
     const isSel = activeSuggestion && s.id === activeSuggestion.id;
-    const archiveSet = new Set(s.archiveDerivedNums);
+    const archiveSet = new Set(s.archiveSupportedNums || []);
     const repeats = s.nums.filter((n) => (stats[n - 1]?.hits || 0) >= 2).length;
     const loaded = sameNums(loadedBetNumbers, s.nums);
     const badgeCls = s.sys === 7
@@ -158,10 +159,10 @@ export default function SystemBuildersPanel({
       <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="text-lg font-bold text-white">
-            Suggested System {systemFilter} ⬅ Last {plural(lookbackK, 'Draw')}
+            Suggested System {systemFilter} ⬅ Last {plural(shownWin, 'Draw')}{win.length < lookbackK ? ` of ${lookbackK} requested` : ''}
           </h3>
           <p className="text-xs text-slate-400 mt-1">
-            Suggested combinations on the left; the {plural(lookbackK, 'source draw')} driving them on the right.
+            Suggested combinations on the left; the {plural(shownWin, 'recent source draw')} driving them on the right — Band and Cluster also weigh archive-wide co-occurrence.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -185,7 +186,7 @@ export default function SystemBuildersPanel({
       <div className="bg-slate-950/80 border border-slate-700 rounded-lg px-3 py-2.5 text-xs text-slate-400 leading-relaxed space-y-1.5">
         <p>
           <strong className="text-slate-200">Honest framing:</strong> builders rank numbers by recency, decade-band
-          balance, or archive co-occurrence over the last {plural(lookbackK, 'draw')} ({activeCount} active balls). Every
+          balance, or archive co-occurrence over the last {plural(shownWin, 'draw')} ({activeCount} active balls). Every
           System 7 (<code className="text-emerald-300">S$7</code>, 7 lines) or System 8 (<code className="text-purple-300">S$28</code>,
           28 lines) line carries identical <code className="text-slate-200">1 in 13,983,816</code> odds.{' '}
           <span className="text-slate-300">{ballWord}</span> changes the lookback pool only, not prize odds.
@@ -242,7 +243,7 @@ export default function SystemBuildersPanel({
 
           <div className="flex flex-col gap-3 min-w-0">
             <div className="text-xs font-extrabold uppercase tracking-wide text-blue-300">
-              ⬅ Source Draws (Last {lookbackK}){activeSuggestion ? ` · Highlighting ${activeSuggestion.label}` : ''}
+              ⬅ Source Draws (Last {shownWin}{win.length < lookbackK ? ` of ${lookbackK} requested` : ''}){activeSuggestion ? ` · Highlighting ${activeSuggestion.label}` : ''}
             </div>
             {win.map((d, idx) => {
               const lag = idx + 1;

@@ -19,14 +19,19 @@ export function replay({ entries, draws, excludeSweep = false }) {
     // UI can say so instead of silently showing $0.
     const notOffered = (e.betType === 'ibet' || e.betType === 'system')
       && ibetGroup(e.number) === null;
+    // Same Roll position guard as portfolioStats: an invalid position (outside
+    // integer 0..3) is not priced, paid or staked here either.
+    const invalidRoll = e.betType === 'roll'
+      && !(Number.isInteger(e.position ?? 0) && (e.position ?? 0) >= 0 && (e.position ?? 0) <= 3);
+    const dead = notOffered || invalidRoll;
     let won = 0;
     const hits = [];
     for (const d of rows) {
-      const drawWin = notOffered ? 0 : drawPayout(e, d);
+      const drawWin = dead ? 0 : drawPayout(e, d);
       if (drawWin > 0) hits.push({ drawNo: d.drawNo, date: d.date, amount: drawWin });
       won += drawWin;
     }
-    const staked = notOffered ? 0 : costPerDraw * rows.length;
+    const staked = dead ? 0 : costPerDraw * rows.length;
     return {
       number: e.number,
       betType: e.betType,
@@ -37,7 +42,7 @@ export function replay({ entries, draws, excludeSweep = false }) {
       ...(e.betType === 'roll' ? { position: e.position ?? 0 } : {}),
       notOffered,
       drawsPlayed: rows.length,
-      costPerDraw: notOffered ? 0 : costPerDraw,
+      costPerDraw: dead ? 0 : costPerDraw,
       staked,
       won,
       net: won - staked,

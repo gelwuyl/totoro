@@ -1,10 +1,12 @@
 // budgetPlanner — splits a per-draw budget across numbers × bet types under
 // one of four objective modes. Every mode is honest: in a fixed-odds lottery
-// no allocation changes the expected return per $1 (Big 65.9¢ / Small 58.0¢;
-// every bet type lands within ±0.7% of those — whole-dollar rounding in the
-// published tables). What the modes legitimately change is the SHAPE of the
-// outcome distribution — how often you win something, and how big the swings
-// are.
+// no allocation changes the house edge built into the odds — the Big pool
+// returns 65.9¢ per $1 and the Small pool 58.0¢ per $1 (every bet type within
+// the SAME pool lands within ±0.7% of its pool rate — whole-dollar rounding in
+// the published tables). What the modes legitimately change is the SHAPE of
+// the outcome distribution — how often you win something, and how big the
+// swings are. The modes are bounded heuristics (greedy + local improvement),
+// not proven global optima.
 // Engine-only API today: consumed by scripts/test-engines.mjs; no UI component
 // mounts plan() yet (recorded deferral).
 
@@ -17,12 +19,12 @@ export const MODES = {
   max_ev: {
     id: 'max_ev',
     label: 'Max expected value',
-    blurb: 'Ranks entries by expected value per $1. In 4D every bet type lands within ±0.7% of the same EV (whole-dollar rounding in the published tables), so this mode mostly confirms parity — and puts leftover budget into extra stake on the top-ranked entries.',
+    blurb: 'Ranks entries by expected value per $1. In 4D every bet type within the same pool lands within ±0.7% of that pool\'s EV per $1 (whole-dollar rounding in the published tables), so this mode mostly confirms same-pool parity — and puts leftover budget into extra stake on the top-ranked entries.',
   },
   max_hit: {
     id: 'max_hit',
-    label: 'Max chance of any prize',
-    blurb: 'Maximises P(≥1 prize) for the budget: cover as many DISTINCT numbers as possible — iBet entries cover their permutations cheaply; never repeat Big coverage, and only add a Small ticket for numbers Big does not already cover. Budget that cannot be spent without repeating coverage stays unspent.',
+    label: 'Max chance of any prize (heuristic)',
+    blurb: 'Heuristic search for P(≥1 prize): cover as many DISTINCT numbers as possible — iBet entries cover their permutations cheaply; never repeat Big coverage, and only add a Small ticket for numbers Big does not already cover — then improve with bounded single-add, swap and multi-drop moves. A heuristic, not a proven maximum: a different ticket mix can occasionally beat it. Budget that cannot be spent without repeating coverage stays unspent.',
   },
   min_variance: {
     id: 'min_variance',
@@ -32,7 +34,7 @@ export const MODES = {
   spread: {
     id: 'spread',
     label: 'Max spread',
-    blurb: 'Prefers the cheapest unit tickets first so the budget buys the most separate entries across distinct numbers — same EV, broader coverage, softer dependence on any single draw.',
+    blurb: 'Prefers the cheapest unit tickets first so the budget buys the most separate entries across distinct numbers — same pool EV, broader coverage, softer dependence on any single draw.',
   },
 };
 
@@ -276,14 +278,19 @@ export function plan({ budget, candidates, mode = 'max_hit' }) {
   }
 
   const stats = portfolioStats(allocation);
+  // Report the blend this allocation actually buys: mixing Big and Small pools
+  // moves the expected return per $1 between the two pool rates (65.9¢ / 58.0¢),
+  // so parity holds within a pool, not across pools.
+  const rtpCents = stats.cost > 0 ? (stats.ev / stats.cost) * 100 : null;
   return {
     mode: safeMode,
     budget: b,
     unspent: left,
     allocation,
     ...stats,
+    optimal: false, // bounded heuristic search, not a proven global optimum
     note: MODES[safeMode].blurb,
-    honestLine: 'Every mode lands within ±0.7% of the same expected return per $1 (published-table rounding) — this only changes the shape of your outcomes, never the house edge.',
+    honestLine: `${rtpCents === null ? 'Nothing is staked yet' : `This allocation returns ${rtpCents.toFixed(1)}¢ per $1 on average`} — Big-pool tickets return 65.9¢/$1 and Small-pool 58.0¢/$1 (every bet type within a pool stays within ±0.7% of its pool rate from published-table rounding). Modes only change the shape of the outcomes, never the odds.`,
   };
 }
 

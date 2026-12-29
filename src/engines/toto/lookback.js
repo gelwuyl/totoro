@@ -419,6 +419,9 @@ function buildSuggestionsFromWindow(win, co, includeBonus, archiveDrawNos = null
       sourceDrawNos: Array.isArray(sourceDrawNos) && sourceDrawNos.length ? sourceDrawNos.slice() : windowDrawNos.slice(),
       clusterHits: nums.filter((n) => hitsOf(n) > 0).length,
       archiveDerivedNums: nums.filter((n) => hitsOf(n) === 0),
+      // Zero-window picks count as Archive-supported only when archive
+      // co-occurrence actually backed them; a tie-break filler has coWithWin 0.
+      archiveSupportedNums: nums.filter((n) => hitsOf(n) === 0 && stats[n - 1].coWithWin > 0),
     };
   };
   const build = (sys) => {

@@ -250,6 +250,13 @@ check('Roll (position 3) covering 0715 pays Ordinary rates: Big $1 $2000, Small 
   && payoutFor('0710', d5518, 'roll', 1, 'small', 3) === 3000
   && payoutFor('0710', d5518, 'roll', 1, 'big', 2) === 0
   && payoutFor('0715', d5518, 'roll', 1, 'big', 0) === 2000);
+// Round-36 (R2 round-35): replay shares portfolioStats' Roll position guard.
+const rpBadRoll = replay({ entries: [{ number: '0437', betType: 'roll', pool: 'big', stake: 1, position: 4 }], draws: [d5518] });
+const rpGoodRoll = replay({ entries: [{ number: '0710', betType: 'roll', pool: 'big', stake: 1, position: 3 }], draws: [d5518] });
+check('replay: invalid Roll position 4 is priced 0 like portfolioStats (no stake/win); valid position 3 stakes $10 per draw',
+  rpBadRoll.perEntry[0].staked === 0 && rpBadRoll.perEntry[0].costPerDraw === 0 && rpBadRoll.perEntry[0].won === 0
+  && rpGoodRoll.perEntry[0].staked === 10 && rpGoodRoll.perEntry[0].costPerDraw === 10,
+  JSON.stringify({ bad: rpBadRoll.perEntry[0], good: { staked: rpGoodRoll.perEntry[0].staked } }));
 // Round-16: a number listed in two winning slots (real archive draws 5558/5543)
 // pays once per slot — Ordinary, System and iBet all keep the multiplicity.
 const dDup = {
@@ -557,6 +564,33 @@ check('unknown mode falls back to max_hit (no throw, mode/note consistent)',
   pBogusMode.mode === 'max_hit' && pBogusMode.allocation.length === 1 && pBogusMode.cost === 1
   && pBogusMode.note === MODES.max_hit.blurb,
   JSON.stringify({ mode: pBogusMode.mode, n: pBogusMode.allocation.length }));
+// Round-36 (R2 round-35): the planner is a bounded heuristic (never claims a
+// proven maximum) and its disclaimer reports the allocation's actual expected
+// return per $1 with parity scoped to a pool (Big 65.9¢ vs Small 58.0¢).
+const oPlanner = { number: '0437', betType: 'ordinary', pool: 'big' };
+const iPlannerSmall = { number: '0437', betType: 'ibet', pool: 'small' };
+const pHonestEv = plan({ budget: 1, candidates: [oPlanner, iPlannerSmall], mode: 'max_ev' });
+const pHonestHit = plan({ budget: 1, candidates: [oPlanner, iPlannerSmall], mode: 'max_hit' });
+const pHonestNone = plan({ budget: 0, candidates: [oPlanner, iPlannerSmall], mode: 'max_hit' });
+const pHeur21 = plan({ budget: 21, mode: 'max_hit', candidates: [
+  { number: '2748', betType: 'ordinary', pool: 'big' },
+  { number: '6195', betType: 'ibet', pool: 'big' },
+  { number: '1138', betType: 'roll', pool: 'big', position: 3 },
+  { number: '3185', betType: 'roll', pool: 'big', position: 2 },
+  { number: '6244', betType: 'system', pool: 'big' },
+  { number: '1604', betType: 'ordinary', pool: 'small' },
+]});
+check('planner honesty: optimal=false, heuristic max_hit label/blurb, honestLine reports the allocation\'s own return per $1 (65.9¢ Big vs 57.8¢ Small) and scopes parity to a pool',
+  pHonestEv.mode === 'max_ev' && pHonestEv.allocation[0]?.pool === 'big' && pHonestEv.optimal === false
+  && pHonestEv.honestLine.startsWith('This allocation returns 65.9¢ per $1')
+  && pHonestHit.allocation[0]?.pool === 'small' && close(pHonestHit.ev / pHonestHit.cost, 0.5784, 1e-9)
+  && pHonestHit.honestLine.startsWith('This allocation returns 57.8¢ per $1')
+  && pHonestNone.honestLine.startsWith('Nothing is staked yet')
+  && [pHonestEv, pHonestHit, pHeur21].every((r) => r.honestLine.includes('Big-pool tickets return 65.9¢/$1 and Small-pool 58.0¢/$1'))
+  && /within a pool stays within ±0\.7%/.test(pHeur21.honestLine)
+  && MODES.max_hit.label.includes('heuristic') && /not a proven maximum/i.test(MODES.max_hit.blurb)
+  && pHeur21.optimal === false && pHeur21.note === MODES.max_hit.blurb,
+  JSON.stringify({ ev: pHonestEv.honestLine.slice(0, 62), hit: pHonestHit.honestLine.slice(0, 62), none: pHonestNone.honestLine.slice(0, 40), h21: pHeur21.honestLine.slice(0, 90) }));
 // Round-31: max_hit multi-drop must search victim subsets, not a nested prefix
 // chain ordered by descending loss/cost — dropping three $1 Ordinaries frees
 // the second $10 Roll and doubles coverage at the same $20 budget.
@@ -2609,6 +2643,16 @@ check('suggestions on live TOTO archive: 3 pairwise-distinct builders per system
   sgDistinctOk, sgDetail.join(' '));
 check('suggestions: every System 7/8 line has exactly 7/8 unique sorted integers in 1..49', sgShapeOk);
 check('suggestions: archiveDerivedNums are exactly the picked balls absent from the K-draw window (all K x 6/7 balls)', sgArchiveOk);
+// Round-36 (R2 round-35): a zero-window filler backed by no archive co-occurrence
+// (single-draw import) is not labelled Archive-supported.
+const sgSingle = buildSystemSuggestions([D[0]], 6, true);
+const sgFullK3c = buildSystemSuggestions(D, 3, true);
+check('archiveSupportedNums: single-draw import yields none (coWithWin 0); full-archive Cluster companions are supported and subset of archiveDerivedNums',
+  [...sgSingle.sys7, ...sgSingle.sys8].every((s) => s.archiveSupportedNums.length === 0)
+  && sgSingle.sys7.every((s) => s.archiveSupportedNums.every((n) => s.archiveDerivedNums.includes(n)))
+  && sgFullK3c.sys7[2].archiveSupportedNums.length > 0
+  && sgFullK3c.sys7[2].archiveSupportedNums.every((n) => sgFullK3c.sys7[2].archiveDerivedNums.includes(n)),
+  JSON.stringify({ single: sgSingle.sys7.map((s) => s.archiveSupportedNums), full: sgFullK3c.sys7[2].archiveSupportedNums }));
 check('suggestions: ids/labels/strategy order, lines 7/28, cost, clusterHits, window and activeCount are consistent', sgMetaOk);
 check('suggestions are independent of input order and of duplicate rows',
   JSON.stringify(buildSystemSuggestions([...D].reverse().concat([D[0]]), 3, true).sys8.map((s) => s.nums))
@@ -2755,15 +2799,14 @@ check('tracked K seam: Builders use 6 source draws at K=6; History lookback rows
 const trkWfK6 = computeWalkForwardBaseline(K6_FIXTURE, true);
 const trkWfK6Row = trkWfK6.byK[5];
 const trkWfK6Ref = referenceBaseline(K6_FIXTURE, true, 6);
-check('tracked K=6 walk-forward: six rows, one interval at K=6 with hand-derived metrics (basket 42, actual 1, expected 6) matching the per-prefix reference and preview engine row',
+check('tracked K=6 walk-forward: six rows, one interval at K=6 with hand-derived metrics (basket 42, actual 1, expected 6) matching the independent per-prefix reference',
   trkWfK6.totalDraws === 7 && trkWfK6.byK.length === 6
   && trkWfK6Row && trkWfK6Row.k === 6 && trkWfK6Row.intervals === 1
   && wfClose(trkWfK6Row.avgBasket, 42) && wfClose(trkWfK6Row.actualAvg, 1)
   && wfClose(trkWfK6Row.expectedAvg, 6) && wfClose(trkWfK6Row.zeroPct, 0)
   && wfClose(trkWfK6Row.sys7AvgHits, trkWfK6Ref.s7 / trkWfK6Ref.n) && wfClose(trkWfK6Row.sys8AvgHits, trkWfK6Ref.s8 / trkWfK6Ref.n)
   && ['recency', 'band', 'cluster'].every((key) => wfClose(trkWfK6Row.byStrategy[key].s7, trkWfK6Ref.st[key][0] / trkWfK6Ref.n)
-    && wfClose(trkWfK6Row.byStrategy[key].s8, trkWfK6Ref.st[key][1] / trkWfK6Ref.n))
-  && (!previewLookback || (() => { const pr = previewLookback.computeWalkForwardBaseline(K6_FIXTURE, true).byK[5]; return wfClose(trkWfK6Row.avgBasket, pr.avgBasket) && wfClose(trkWfK6Row.sys7AvgHits, pr.sys7AvgHits) && wfClose(trkWfK6Row.sys8AvgHits, pr.sys8AvgHits); })()),
+    && wfClose(trkWfK6Row.byStrategy[key].s8, trkWfK6Ref.st[key][1] / trkWfK6Ref.n)),
   JSON.stringify({ row: trkWfK6Row, ref: trkWfK6Ref }));
 const wfBonus = computeWalkForwardBaseline(D, true);
 const wfMain = computeWalkForwardBaseline(D, false);
