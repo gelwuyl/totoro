@@ -2304,7 +2304,18 @@ check('shouldAcceptHostedArchive rejects empty, truncated, duplicate-heavy, regr
   && shouldAcceptHostedArchive([], baseline10).reason === 'empty');
 
 const linkOverview = deriveLinkedFocusSummary(null, hosted30);
-const linkExact = deriveLinkedFocusSummary({ kind: 'exact', key: '0529' }, hosted30);
+// Post-merge harness fix (test-only): the exact-0529 link runs on a
+// self-contained synthetic fixture (exact 0529: 1 hit; family 0259: 2 hits;
+// roll 052_: 1 hit) instead of the live newest-30 hosted window — a scheduled
+// archive refresh shifts that window, and 0529 dropped out of it on the
+// 523-row official archive, which crashed this check. hosted30 stays for the
+// conservation-invariant checks.
+const exactLinkFixture = analyzeDraws([
+  mkDraw(8401, '01 Nov 2026', false, { '1st': '0529' }),
+  mkDraw(8402, '04 Nov 2026', false, { '1st': '0259' }),
+  mkDraw(8403, '08 Nov 2026', false, { '1st': '1740' }),
+], { window: 10 });
+const linkExact = deriveLinkedFocusSummary({ kind: 'exact', key: '0529' }, exactLinkFixture);
 const linkZero = deriveLinkedFocusSummary({ kind: 'exact', key: '9999' }, recMulti);
 const linkFamily = deriveLinkedFocusSummary({ kind: 'family', key: '0012' }, recMulti);
 const linkRoll = deriveLinkedFocusSummary({ kind: 'rollAnchor', key: '001_' }, rollFixture);
@@ -2316,8 +2327,9 @@ const zeroPosAnalysis = analyzeDraws([mkDraw(8300, '01 Nov 2026', false, { all: 
 const linkDigitPosZero = deriveLinkedFocusSummary({ kind: 'digitPos', key: '0:9' }, zeroPosAnalysis);
 check('deriveLinkedFocusSummary links overview and all 7 selection kinds with complete synthetic keys',
   linkOverview.isFocused === false && linkOverview.exact.number === hosted30.exactNumbers[0].number
-  && linkExact.isFocused === true && linkExact.exact.hits === hosted30.byExact['0529'].hits
-  && linkExact.family.familyKey === '0259' && linkExact.roll.rollKey === '052_'
+  && linkExact.isFocused === true && exactLinkFixture.byExact['0529'].hits === 1
+  && linkExact.exact.hits === 1 && linkExact.family.familyKey === '0259'
+  && linkExact.family.hits === 2 && linkExact.roll.rollKey === '052_' && linkExact.roll.hits === 1
   && linkExact.highlightPositions.join('') === '0529'
   && linkZero.exact.hits === 0 && linkZero.exact.lastSeenDrawNo === null && linkZero.exact.lastSeenDate === null
   && Array.isArray(linkZero.exact.evidence) && linkZero.family.familyKey === '9999' && linkZero.family.lastSeenDrawNo === null
