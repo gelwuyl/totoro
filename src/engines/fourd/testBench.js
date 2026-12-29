@@ -3,7 +3,7 @@
 // not a prediction of the next draw (draws are independent; the replayed net
 // has no bearing on future odds).
 
-import { payoutFor, slipCost, ibetGroup } from './betMath.js';
+import { payoutFor, slipCost, ibetGroup, rollPosition } from './betMath.js';
 import { statsDraws } from './drawStats.js';
 
 // Replay entries [{ number, betType, pool, stake, position? }] over draws
@@ -19,10 +19,9 @@ export function replay({ entries, draws, excludeSweep = false }) {
     // UI can say so instead of silently showing $0.
     const notOffered = (e.betType === 'ibet' || e.betType === 'system')
       && ibetGroup(e.number) === null;
-    // Same Roll position guard as portfolioStats: an invalid position (outside
+    // Shared betMath Roll position validator: an invalid position (outside
     // integer 0..3) is not priced, paid or staked here either.
-    const invalidRoll = e.betType === 'roll'
-      && !(Number.isInteger(e.position ?? 0) && (e.position ?? 0) >= 0 && (e.position ?? 0) <= 3);
+    const invalidRoll = e.betType === 'roll' && rollPosition(e.position) === null;
     const dead = notOffered || invalidRoll;
     let won = 0;
     const hits = [];
@@ -39,7 +38,7 @@ export function replay({ entries, draws, excludeSweep = false }) {
       stake: e.stake,
       // Carry the roll's position so consumers label/re-derive the covered
       // numbers from the row itself (same contract as plan() allocations).
-      ...(e.betType === 'roll' ? { position: e.position ?? 0 } : {}),
+      ...(e.betType === 'roll' ? { position: rollPosition(e.position) } : {}),
       notOffered,
       drawsPlayed: rows.length,
       costPerDraw: dead ? 0 : costPerDraw,
@@ -75,10 +74,10 @@ export function replay({ entries, draws, excludeSweep = false }) {
 // Ordinary table; ibet pays the published group table across permutations;
 // roll pays its 10 covered numbers as Ordinary entries (position passed).
 function drawPayout(entry, draw) {
-  return payoutFor(entry.number, draw, entry.betType, entry.stake, entry.pool, entry.position ?? 0);
+  return payoutFor(entry.number, draw, entry.betType, entry.stake, entry.pool, entry.position);
 }
 
 function entryCostPerDraw(entry) {
-  const cost = slipCost({ betType: entry.betType, number: entry.number, stake: entry.stake, drawDays: 1 });
+  const cost = slipCost({ betType: entry.betType, number: entry.number, stake: entry.stake, drawDays: 1, position: entry.position });
   return cost === null ? 0 : cost;
 }

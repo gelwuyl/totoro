@@ -494,9 +494,12 @@ export default function SnakesLaddersTimeline({
   const ballOnPage = effectiveFocusedBall !== null
     && visibleRows.some((r) => drawPool(r.draw, includeBonus).includes(effectiveFocusedBall));
 
-  const selectedRow = selectedDrawNo == null
-    ? (filteredRows[0] || viewRows[0] || null)
-    : (rowByNo.get(selectedDrawNo) || filteredRows[0] || viewRows[0] || null);
+  // An explicit selection (row click, Repeat-Chain entry) stays inspectable
+  // even while the active search/filter hides it — the inspector then offers
+  // the jump. Without one, the inspector only follows the current results: an
+  // empty result set has nothing to inspect (never the unrelated newest row).
+  const explicitRow = selectedDrawNo == null ? null : (rowByNo.get(selectedDrawNo) || null);
+  const selectedRow = explicitRow || filteredRows[0] || null;
 
   // Window of the selected draw: drawNo -> lag offset badge.
   const selectedWindow = useMemo(() => {
@@ -741,7 +744,7 @@ export default function SnakesLaddersTimeline({
   const selectedVisible = selectedRow
     ? (viewMode === 'snakes' ? renderedRows : pairRows).some((row) => row.draw.drawNo === selectedRow.draw.drawNo)
     : false;
-  const canJumpToSelected = selectedRow != null;
+  const canJumpToSelected = explicitRow != null;
 
   // Empty-state guards.
   if (!rows.length) {
@@ -759,7 +762,7 @@ export default function SnakesLaddersTimeline({
   const renderInspector = () => {
     const inspector = (
       <aside data-sl-inspector="true" className={`${isDesktop ? 'bg-slate-950/70 lg:sticky lg:top-4' : 'relative z-[4] bg-slate-950'} border border-slate-800 rounded-xl p-3.5 space-y-3 min-w-0`}>
-        {!selectedVisible && (
+        {explicitRow && !selectedVisible && (
           <div className="text-[12px] text-amber-300 leading-snug">
             Selected draw is outside the current page or filter.
             {canJumpToSelected && (

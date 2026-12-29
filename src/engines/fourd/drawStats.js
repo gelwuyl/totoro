@@ -1017,10 +1017,16 @@ export function deriveLinkedFocusSummary(selection, analysis) {
   };
 
   if (!selection) {
+    // Window Overview: the hero card still describes one subject — the top
+    // exact number together with ITS OWN family (the independent family leader
+    // is a different card's subject, never a label on this exact number).
+    const overviewFamily = topExact?.familyKey
+      ? (analysis.byFamily?.[topExact.familyKey] || emptyFamilyRecord(topExact.familyKey))
+      : topFamily;
     return makeFocus({
       isFocused: false,
       exact: topExact,
-      family: topFamily,
+      family: overviewFamily,
       roll: topRoll,
       structure: topStructure,
     });

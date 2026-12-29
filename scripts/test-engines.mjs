@@ -6,7 +6,7 @@ import {
   ORDINARY_PRIZES, IBET_PRIZES, PATTERN_MIX, NUMBER_SPACE, NUMBERS_PER_DRAW,
 } from '../src/engines/fourd/constants.js';
 import {
-  permCount, permutationsOf, ibetGroup, slipCost, rollNumbers, payoutFor,
+  permCount, permutationsOf, ibetGroup, slipCost, rollNumbers, payoutFor, rollPosition,
   prizeTier, tiersWon, expectedValue, variance, standardDeviation, pAnyPrize, pAnyPrizeMixed,
   nextDrawProbabilities, portfolioStats,
 } from '../src/engines/fourd/betMath.js';
@@ -257,6 +257,28 @@ check('replay: invalid Roll position 4 is priced 0 like portfolioStats (no stake
   rpBadRoll.perEntry[0].staked === 0 && rpBadRoll.perEntry[0].costPerDraw === 0 && rpBadRoll.perEntry[0].won === 0
   && rpGoodRoll.perEntry[0].staked === 10 && rpGoodRoll.perEntry[0].costPerDraw === 10,
   JSON.stringify({ bad: rpBadRoll.perEntry[0], good: { staked: rpGoodRoll.perEntry[0].staked } }));
+// Round-37: one Roll position validator (betMath.rollPosition) is shared by
+// payoutFor, slipCost, portfolioStats, coveredNumbers and replay. A bad index
+// (4, -1, 1.5, "2") used to duplicate the number 10 times and pay the 1st prize
+// 10x in payoutFor while slipCost still charged $10; absent/null mean slot 0.
+const rollBadPositions = [-1, 4, 1.5, '2'];
+const rpNullRoll = replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position: null }], draws: [d5518] });
+check('roll position guard is shared: invalid positions price 0 everywhere, null/undefined mean slot 0 (payout $2000, cost $10)',
+  rollPosition(undefined) === 0 && rollPosition(null) === 0 && rollPosition(3) === 3
+  && rollBadPositions.every(p => rollPosition(p) === null)
+  && rollNumbers('0715', 4).length === 0 && rollNumbers('0715', null).length === 10
+  && rollBadPositions.every(p => payoutFor('0715', d5518, 'roll', 1, 'big', p) === 0
+    && slipCost({ betType: 'roll', number: '0715', stake: 1, drawDays: 1, position: p }) === 0
+    && portfolioStats([{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position: p }]).cost === 0
+    && replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position: p }], draws: [d5518] }).perEntry[0].staked === 0)
+  && payoutFor('0715', d5518, 'roll', 1, 'big', null) === 2000
+  && payoutFor('0715', d5518, 'roll', 1, 'big', undefined) === 2000
+  && payoutFor('0715', d5518, 'roll', 1, 'big', 3) === 2000
+  && slipCost({ betType: 'roll', number: '0715', stake: 1, drawDays: 1, position: null }) === 10
+  && slipCost({ betType: 'roll', number: '0715', stake: 1, drawDays: 1, position: 3 }) === 10
+  && portfolioStats([{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position: null }]).cost === 10
+  && rpNullRoll.perEntry[0].staked === 10 && rpNullRoll.perEntry[0].won === payoutFor('0715', d5518, 'roll', 1, 'big', null),
+  JSON.stringify({ bad: rollBadPositions.map(p => payoutFor('0715', d5518, 'roll', 1, 'big', p)), nullPay: payoutFor('0715', d5518, 'roll', 1, 'big', null) }));
 // Round-16: a number listed in two winning slots (real archive draws 5558/5543)
 // pays once per slot — Ordinary, System and iBet all keep the multiplicity.
 const dDup = {
@@ -429,6 +451,34 @@ const pEvLeft = plan({ budget: 5, candidates: [{ number: '1234', betType: 'ordin
 check('max_ev spends leftover budget as extra stake on the top entry ($5 on one $1 Ordinary)',
   pEvLeft.unspent === 0 && pEvLeft.cost === 5 && pEvLeft.allocation[0].stake === 5,
   JSON.stringify({ unspent: pEvLeft.unspent, cost: pEvLeft.cost, stake: pEvLeft.allocation[0].stake }));
+// Round-37: max_ev ranks by EV per $1 and buys stake units at the best rate
+// first — it must not split $2 into a $1 Big + $1 Small Ordinary just to cover
+// two numbers (two Big units: EV $1.318 beats the $1.239 split).
+const pEvTwoPool = plan({
+  budget: 2,
+  candidates: [
+    { number: '0715', betType: 'ordinary', pool: 'big' },
+    { number: '0901', betType: 'ordinary', pool: 'small' },
+  ],
+  mode: 'max_ev',
+});
+const pEvAllBig = plan({
+  budget: 21,
+  candidates: [
+    { number: '0437', betType: 'ordinary', pool: 'big' },
+    { number: '0437', betType: 'ibet', pool: 'small' },
+  ],
+  mode: 'max_ev',
+});
+check('max_ev puts the whole budget on the higher EV/$1 Big entry instead of splitting for coverage ($2 and $21)',
+  pEvTwoPool.allocation.length === 1 && pEvTwoPool.allocation[0].pool === 'big'
+  && pEvTwoPool.allocation[0].stake === 2 && pEvTwoPool.cost === 2 && pEvTwoPool.unspent === 0
+  && close(pEvTwoPool.ev, 2 * expectedValue('ordinary', 'big'), 1e-12)
+  && pEvTwoPool.honestLine.startsWith('This allocation returns 65.9¢ per $1')
+  && pEvAllBig.allocation.length === 1 && pEvAllBig.allocation[0].pool === 'big'
+  && pEvAllBig.allocation[0].stake === 21 && pEvAllBig.cost === 21 && pEvAllBig.unspent === 0
+  && close(pEvAllBig.ev, 21 * expectedValue('ordinary', 'big'), 1e-12),
+  JSON.stringify({ two: pEvTwoPool.allocation.map(a => `${a.pool} x${a.stake}`), ev2: pEvTwoPool.ev, big21: pEvAllBig.allocation.map(a => `${a.pool} x${a.stake}`), ev21: pEvAllBig.ev }));
 // Round-16: budget validation and max_hit marginal-coverage objective.
 const pBadBudget = plan({ budget: 'abc', candidates: [{ number: '1234', betType: 'ordinary', pool: 'big' }], mode: 'max_hit' });
 check('non-numeric budget coerces to $0 with no allocation and finite unspent',
@@ -652,6 +702,15 @@ const timelineSrc = fs.readFileSync(new URL('../src/toto/SnakesLaddersTimeline.j
 check('timeline focused-ball echoCount counts that ball\'s echo occurrences',
   /row\.links\.filter\(\(lk\) => lk\.num === focusedBall\)\.length/.test(timelineSrc)
   && !/new Set\(row\.links\.filter/.test(timelineSrc),
+  'source check');
+// Round-37: the inspector never auto-selects a draw outside the current results;
+// the "Clear filter & jump" affordance belongs to an explicit selection only.
+check('timeline inspector only follows current results; explicit selection alone drives the jump affordance',
+  timelineSrc.includes('const explicitRow = selectedDrawNo == null ? null : (rowByNo.get(selectedDrawNo) || null);')
+  && timelineSrc.includes('const selectedRow = explicitRow || filteredRows[0] || null;')
+  && timelineSrc.includes('const canJumpToSelected = explicitRow != null;')
+  && timelineSrc.includes('{explicitRow && !selectedVisible && (')
+  && !timelineSrc.includes('filteredRows[0] || viewRows[0]'),
   'source check');
 // Regression (critic finding 2): min_variance ranks by SD PER DOLLAR — a $24
 // System entry (exact SD ≈ 118.83 → 4.95/$) must outscore a $1 Ordinary (SD 24.28/$).
@@ -2217,8 +2276,10 @@ let lfChecked = 0;
 const lfProbe = (sel, analysis) => {
   const f = deriveLinkedFocusSummary(sel, analysis);
   lfChecked++;
-  if (!focusCoherent(f)) lfBad.push(`${sel.kind}:${sel.key} exact=${f.exact?.number}/${f.exact?.familyKey} family=${f.family?.familyKey} structure=${f.structure?.id} match=${f.matchingStructureId}`);
+  if (!focusCoherent(f)) lfBad.push(`${sel ? `${sel.kind}:${sel.key}` : 'overview'} exact=${f.exact?.number}/${f.exact?.familyKey} family=${f.family?.familyKey} structure=${f.structure?.id} match=${f.matchingStructureId}`);
 };
+lfProbe(null, hosted30);
+lfProbe(null, hostedAll);
 for (const r of hosted30.rollAnchors) lfProbe({ kind: 'rollAnchor', key: r.rollKey }, hosted30);
 for (const r of hostedAll.rollAnchors) lfProbe({ kind: 'rollAnchor', key: r.rollKey }, hostedAll);
 for (const st of hosted30.structures) lfProbe({ kind: 'structure', key: st.id }, hosted30);
@@ -2258,6 +2319,14 @@ const hostedTopStructure = hosted30.structures.reduce((b, s) => (s.hits > b.hits
 check('deriveLinkedFocusSummary overview "Top structure" = most observed structure, not positional first',
   fakeLinkOverview.structure.id === '2-pairs' && fakeLinkOverview.structure.hits === 7
   && linkOverview.structure.id === hostedTopStructure.id && linkOverview.structure.hits === hostedTopStructure.hits);
+// Round-37: the Window Overview hero card pairs the top exact number with ITS
+// OWN family — the independent family leader (a different family in the live
+// 30-draw window) must never be shown as the exact number's family.
+check('overview hero pairs the top exact with its own family, not the independent top family',
+  linkOverview.exact.number === hosted30.exactNumbers[0].number
+  && linkOverview.family.familyKey === linkOverview.exact.familyKey
+  && hosted30.families[0].familyKey !== linkOverview.exact.familyKey,
+  JSON.stringify({ exact: linkOverview.exact.number, exactFam: linkOverview.exact.familyKey, heroFam: linkOverview.family.familyKey, topFam: hosted30.families[0].familyKey }));
 
 // ===========================================================================
 // TOTO engine (src/engines/toto/lookback.js) — ticket #9 / T1

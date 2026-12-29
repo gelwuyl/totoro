@@ -91,6 +91,15 @@ export function tiersForNumber(number, draw) {
   return permutationsOf(number).flatMap(p => tiersWon(p, draw));
 }
 
+// Normalise a 4D Roll digit position: absent/null mean the default slot 0;
+// anything else must be an integer 0..3, otherwise the Roll is not priced
+// (null). Payout, cost, coverage, portfolio stats and replay all share this
+// one validator so they can never disagree.
+export function rollPosition(position) {
+  if (position === undefined || position === null) return 0;
+  return Number.isInteger(position) && position >= 0 && position <= 3 ? position : null;
+}
+
 // Total winnings of one number in one draw (one payment per winning slot).
 // - ordinary: the number itself, at the Ordinary table
 // - system: every permutation, each at the Ordinary table
@@ -113,7 +122,9 @@ export function payoutFor(number, draw, betType, stake, pool, position = 0) {
     return tiersForNumber(number, draw).reduce((sum, t) => sum + (table[t] || 0) * s, 0);
   }
   if (betType === 'roll') {
-    return rollNumbers(String(number).padStart(4, '0'), position)
+    const pos = rollPosition(position);
+    if (pos === null) return 0;
+    return rollNumbers(String(number).padStart(4, '0'), pos)
       .reduce((sum, n) => sum + tiersWon(n, draw).reduce((acc, t) => acc + tierPayout(t, pool, s), 0), 0);
   }
   return 0;
@@ -129,7 +140,7 @@ function tierPayout(tier, pool, stake) {
 
 // Total cost of a slip. `drawDays` counts the draws the slip enters (System
 // and Roll repeat the stake per draw; Ordinary/iBet stakes repeat per draw too).
-export function slipCost({ betType, number, stake = 1, drawDays = 1 }) {
+export function slipCost({ betType, number, stake = 1, drawDays = 1, position }) {
   const s = Number(stake);
   const days = Math.max(1, Math.round(drawDays));
   switch (betType) {
@@ -140,19 +151,21 @@ export function slipCost({ betType, number, stake = 1, drawDays = 1 }) {
     case 'ibet':
       if (ibetGroup(number) === null) return null; // not offered
       return s * days;
-    case 'roll': return 10 * s * days; // 10 numbers at the chosen position
+    case 'roll': return rollPosition(position) === null ? 0 : 10 * s * days; // 10 numbers at the chosen position; invalid position prices 0
     default: return null;
   }
 }
 
 // The 10 concrete numbers a 4D Roll covers: any digit at `position` (0-3),
 // the rest fixed.
-export function rollNumbers(number, position) {
+export function rollNumbers(number, position = 0) {
+  const pos = rollPosition(position);
+  if (pos === null) return [];
   const digits = String(number).padStart(4, '0').split('');
   const out = [];
   for (let d = 0; d <= 9; d++) {
     const copy = digits.slice();
-    copy[position] = String(d);
+    copy[pos] = String(d);
     out.push(copy.join(''));
   }
   return out;
@@ -311,7 +324,7 @@ export function standardDeviation(betType, pool = 'big', permGroup = null) {
 // coverage definition exists in exactly one place.
 export function coveredNumbers(entry) {
   const n = String(entry.number).padStart(4, '0');
-  if (entry.betType === 'roll') return rollNumbers(n, entry.position ?? 0);
+  if (entry.betType === 'roll') return rollNumbers(n, entry.position);
   if (entry.betType === 'ordinary') return [n];
   return permutationsOf(n);
 }
@@ -334,8 +347,9 @@ export function portfolioStats(entries) {
     if (!Number.isFinite(stake) || stake <= 0) continue;
     const number = String(e.number).padStart(4, '0');
     if ((e.betType === 'ibet' || e.betType === 'system') && ibetGroup(number) === null) continue;
-    const position = e.position ?? 0;
-    if (e.betType === 'roll' && (!Number.isInteger(position) || position < 0 || position > 3)) continue;
+    const rollPos = e.betType === 'roll' ? rollPosition(e.position) : null;
+    if (e.betType === 'roll' && rollPos === null) continue;
+    const position = e.betType === 'roll' ? rollPos : (e.position ?? 0);
     // Cost is summed per validated original entry (not per merged entry) so
     // entries differing only in drawDays combine order-independently.
     cost += slipCost(e) ?? 0;

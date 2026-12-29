@@ -19,7 +19,7 @@ export const MODES = {
   max_ev: {
     id: 'max_ev',
     label: 'Max expected value',
-    blurb: 'Ranks entries by expected value per $1. In 4D every bet type within the same pool lands within ±0.7% of that pool\'s EV per $1 (whole-dollar rounding in the published tables), so this mode mostly confirms same-pool parity — and puts leftover budget into extra stake on the top-ranked entries.',
+    blurb: 'Puts the whole budget on the highest expected-value-per-$1 entry first — as whole stake units in rank order, then the next-best rate that still fits. In 4D every bet type within the same pool lands within ±0.7% of that pool\'s EV per $1 (whole-dollar rounding in the published tables), so the choice reduces to the Big pool\'s 65.9¢ vs the Small pool\'s 58.0¢ per $1; the mode never splits the budget across numbers to chase coverage.',
   },
   max_hit: {
     id: 'max_hit',
@@ -81,24 +81,43 @@ export function plan({ budget, candidates, mode = 'max_hit' }) {
   const allocation = [];
   const taken = [];
   let left = b;
-  // Big covers all 23 prize slots for its numbers; Small covers only the top 3.
-  // So a Small ticket on a number Big already covers adds no any-prize chance,
-  // while a Big ticket after Small still adds the 20 starter/consolation slots.
-  // Buy an entry only when some covered number lacks at least that coverage.
-  const seenBig = new Set();
-  const seenSmall = new Set();
-  for (const c of scored) {
-    if (left < c.cost) continue;
-    const covered = covOf(c);
-    const isSmall = c.pool === 'small';
-    const addsCoverage = covered.some(n => (isSmall ? !seenBig.has(n) && !seenSmall.has(n) : !seenBig.has(n)));
-    if (!addsCoverage) continue;
-    if (isSmall) covered.forEach(n => seenSmall.add(n));
-    else covered.forEach(n => seenBig.add(n));
-    allocation.push(toAlloc(c));
-    taken.push(c);
-    left -= c.cost;
-    if (left === 0) break;
+  if (safeMode === 'max_ev') {
+    // EV is linear in stake at each entry's own rate, so the best EV puts whole
+    // stake units at the top-ranked rate first and only then descends to the
+    // next-best rate that still fits — never a coverage-driven split across
+    // numbers (two $1 entries at different pool rates lose to two units at the
+    // better rate).
+    for (const c of scored) {
+      if (c.cost <= 0 || left < c.cost) continue;
+      const take = Math.floor(left / c.cost);
+      const a = toAlloc(c);
+      a.stake = take;
+      a.cost = take * c.cost;
+      allocation.push(a);
+      taken.push(c);
+      left -= a.cost;
+      if (left === 0) break;
+    }
+  } else {
+    // Big covers all 23 prize slots for its numbers; Small covers only the top 3.
+    // So a Small ticket on a number Big already covers adds no any-prize chance,
+    // while a Big ticket after Small still adds the 20 starter/consolation slots.
+    // Buy an entry only when some covered number lacks at least that coverage.
+    const seenBig = new Set();
+    const seenSmall = new Set();
+    for (const c of scored) {
+      if (left < c.cost) continue;
+      const covered = covOf(c);
+      const isSmall = c.pool === 'small';
+      const addsCoverage = covered.some(n => (isSmall ? !seenBig.has(n) && !seenSmall.has(n) : !seenBig.has(n)));
+      if (!addsCoverage) continue;
+      if (isSmall) covered.forEach(n => seenSmall.add(n));
+      else covered.forEach(n => seenBig.add(n));
+      allocation.push(toAlloc(c));
+      taken.push(c);
+      left -= c.cost;
+      if (left === 0) break;
+    }
   }
 
   // max_hit budget fit: density-greedy can strand budget on a cheap entry
@@ -260,20 +279,6 @@ export function plan({ budget, candidates, mode = 'max_hit' }) {
           break;
         }
       }
-    }
-  }
-
-  // max_ev promises to steer leftover dollars to the top of the ranking: add
-  // whole extra stake units to the allocated entries in rank order.
-  if (safeMode === 'max_ev' && left > 0) {
-    for (const a of allocation) {
-      const unit = a.cost / a.stake;
-      if (unit <= 0 || left < unit) continue;
-      const extra = Math.floor(left / unit);
-      a.stake += extra;
-      a.cost += extra * unit;
-      left -= extra * unit;
-      if (left === 0) break;
     }
   }
 
