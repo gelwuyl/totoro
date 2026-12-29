@@ -18,6 +18,7 @@ import {
 import fs from 'node:fs';
 import { plan, MODES } from '../src/engines/fourd/budgetPlanner.js';
 import { replay } from '../src/engines/fourd/testBench.js';
+import { timelineInspectorState } from '../src/toto/timelineInspector.js';
 import {
   legNotOffered, legEmpty, legEntries, legCostPerDraw, legCoveredNumbers,
   legUpTo, legPayoutTable, slipSummary, slipReplay, slipFrontier,
@@ -257,6 +258,16 @@ check('replay: invalid Roll position 4 is priced 0 like portfolioStats (no stake
   rpBadRoll.perEntry[0].staked === 0 && rpBadRoll.perEntry[0].costPerDraw === 0 && rpBadRoll.perEntry[0].won === 0
   && rpGoodRoll.perEntry[0].staked === 10 && rpGoodRoll.perEntry[0].costPerDraw === 10,
   JSON.stringify({ bad: rpBadRoll.perEntry[0], good: { staked: rpGoodRoll.perEntry[0].staked } }));
+// Round-38 (R2 round-37): a rejected Roll row keeps its invalid position value
+// (never serialised as slot 0) so feeding the row back into the shared helpers
+// stays priced at 0.
+check('replay preserves an invalid Roll position as invalid (row re-feeds to 0 in payoutFor/slipCost/portfolioStats/replay)',
+  rpBadRoll.perEntry[0].position === 4
+  && payoutFor('0437', d5518, 'roll', 1, 'big', rpBadRoll.perEntry[0].position) === 0
+  && slipCost({ betType: 'roll', number: '0437', stake: 1, drawDays: 1, position: rpBadRoll.perEntry[0].position }) === 0
+  && portfolioStats([rpBadRoll.perEntry[0]]).cost === 0
+  && replay({ entries: [rpBadRoll.perEntry[0]], draws: [d5518] }).perEntry[0].staked === 0,
+  JSON.stringify({ rowPosition: rpBadRoll.perEntry[0].position }));
 // Round-37: one Roll position validator (betMath.rollPosition) is shared by
 // payoutFor, slipCost, portfolioStats, coveredNumbers and replay. A bad index
 // (4, -1, 1.5, "2") used to duplicate the number 10 times and pay the 1st prize
@@ -479,6 +490,23 @@ check('max_ev puts the whole budget on the higher EV/$1 Big entry instead of spl
   && pEvAllBig.allocation[0].stake === 21 && pEvAllBig.cost === 21 && pEvAllBig.unspent === 0
   && close(pEvAllBig.ev, 21 * expectedValue('ordinary', 'big'), 1e-12),
   JSON.stringify({ two: pEvTwoPool.allocation.map(a => `${a.pool} x${a.stake}`), ev2: pEvTwoPool.ev, big21: pEvAllBig.allocation.map(a => `${a.pool} x${a.stake}`), ev21: pEvAllBig.ev }));
+// Round-38 (R2 round-37): at $12 the whole-unit optimum is the 12-perm Big
+// System alone (EV $7.908) — the rate-first greedy took the $10 Big Roll at the
+// same 65.9¢/$1 rate plus two $1 Small Ordinaries (EV $7.750).
+const pEvSystem = plan({
+  budget: 12,
+  candidates: [
+    { number: '0437', betType: 'roll', pool: 'big' },
+    { number: '5219', betType: 'ordinary', pool: 'small' },
+    { number: '2021', betType: 'system', pool: 'big' },
+  ],
+  mode: 'max_ev',
+});
+check('max_ev $12 buys the 12-perm Big System 2021 alone (EV $7.908) over Roll 0437 + 2 Small Ordinaries (EV $7.750)',
+  pEvSystem.allocation.length === 1 && pEvSystem.allocation[0].betType === 'system'
+  && pEvSystem.allocation[0].number === '2021' && pEvSystem.cost === 12 && pEvSystem.unspent === 0
+  && close(pEvSystem.ev, 12 * expectedValue('ordinary', 'big'), 1e-12),
+  JSON.stringify({ alloc: pEvSystem.allocation.map(a => `${a.betType}:${a.number} x${a.stake} $${a.cost}`), ev: pEvSystem.ev }));
 // Round-16: budget validation and max_hit marginal-coverage objective.
 const pBadBudget = plan({ budget: 'abc', candidates: [{ number: '1234', betType: 'ordinary', pool: 'big' }], mode: 'max_hit' });
 check('non-numeric budget coerces to $0 with no allocation and finite unspent',
@@ -703,14 +731,55 @@ check('timeline focused-ball echoCount counts that ball\'s echo occurrences',
   /row\.links\.filter\(\(lk\) => lk\.num === focusedBall\)\.length/.test(timelineSrc)
   && !/new Set\(row\.links\.filter/.test(timelineSrc),
   'source check');
-// Round-37: the inspector never auto-selects a draw outside the current results;
-// the "Clear filter & jump" affordance belongs to an explicit selection only.
-check('timeline inspector only follows current results; explicit selection alone drives the jump affordance',
-  timelineSrc.includes('const explicitRow = selectedDrawNo == null ? null : (rowByNo.get(selectedDrawNo) || null);')
-  && timelineSrc.includes('const selectedRow = explicitRow || filteredRows[0] || null;')
-  && timelineSrc.includes('const canJumpToSelected = explicitRow != null;')
+// Round-37/38: the inspector never auto-selects a draw outside the current
+// results, an open Repeat-Chain trace renders and closes independently of draw
+// selection, and the jump affordance belongs to an explicit selection only.
+// The decisions live in a pure helper, so the interaction states are tested as
+// behaviour (R2 round-37: a source-string check passed while an open trace
+// vanished on an empty search).
+const row4241 = { draw: { drawNo: 4241 } };
+const row4240 = { draw: { drawNo: 4240 } };
+const row3892 = { draw: { drawNo: 3892 } };
+const tiMap = new Map([[4241, row4241], [4240, row4240], [3892, row3892]]);
+const tiEmptyReversed = timelineInspectorState({ selectedDrawNo: null, rowByNo: tiMap, filteredRows: [], renderedRows: [], visibleRows: [], viewMode: 'reversed', focusedBall: null });
+const tiEmptyTrace = timelineInspectorState({ selectedDrawNo: null, rowByNo: tiMap, filteredRows: [], renderedRows: [], visibleRows: [], viewMode: 'reversed', focusedBall: 48 });
+const tiTraceOnPage = timelineInspectorState({ selectedDrawNo: null, rowByNo: tiMap, filteredRows: [row4241], renderedRows: [row4241], visibleRows: [row4241], viewMode: 'snakes', focusedBall: 48 });
+const tiExplicitExcluded = timelineInspectorState({ selectedDrawNo: 4240, rowByNo: tiMap, filteredRows: [], renderedRows: [], visibleRows: [], viewMode: 'reversed', focusedBall: null });
+const tiOverview = timelineInspectorState({ selectedDrawNo: null, rowByNo: tiMap, filteredRows: [row4241], renderedRows: [row4241], visibleRows: [row4241], viewMode: 'snakes', focusedBall: null });
+const tiFloorSnakes = timelineInspectorState({ selectedDrawNo: null, rowByNo: tiMap, filteredRows: [row3892], renderedRows: [row3892], visibleRows: [row3892], viewMode: 'snakes', focusedBall: null });
+check('timeline inspector state: empty search selects nothing; an open trace still renders, can close and floats to the mobile top slot',
+  tiEmptyReversed.selectedRow === null && tiEmptyReversed.explicitRow === null && tiEmptyReversed.selectedVisible === false
+  && tiEmptyReversed.canJumpToSelected === false && tiEmptyReversed.chainActive === false && tiEmptyReversed.mobileTopSlot === false
+  && tiEmptyTrace.selectedRow === null && tiEmptyTrace.chainActive === true && tiEmptyTrace.mobileTopSlot === true
+  && tiEmptyTrace.closeTraceLabel === 'Close trace'
+  && tiTraceOnPage.selectedRow === row4241 && tiTraceOnPage.selectedVisible === true && tiTraceOnPage.chainActive === true
+  && tiTraceOnPage.mobileTopSlot === false && tiTraceOnPage.closeTraceLabel === 'Back to Draw #4241',
+  JSON.stringify({ empty: tiEmptyReversed.selectedRow, trace: [tiEmptyTrace.chainActive, tiEmptyTrace.mobileTopSlot, tiEmptyTrace.closeTraceLabel], onPage: [tiTraceOnPage.mobileTopSlot, tiTraceOnPage.closeTraceLabel] }));
+check('timeline inspector state: explicit selection outside the filter keeps the jump; normal overview and floor-row search follow results',
+  tiExplicitExcluded.explicitRow === row4240 && tiExplicitExcluded.selectedRow === row4240
+  && tiExplicitExcluded.selectedVisible === false && tiExplicitExcluded.canJumpToSelected === true
+  && tiExplicitExcluded.mobileTopSlot === true && tiExplicitExcluded.closeTraceLabel === 'Back to Draw #4240'
+  && tiOverview.selectedRow === row4241 && tiOverview.explicitRow === null && tiOverview.selectedVisible === true
+  && tiOverview.canJumpToSelected === false && tiOverview.mobileTopSlot === false
+  && tiFloorSnakes.selectedRow === row3892 && tiFloorSnakes.selectedVisible === true && tiFloorSnakes.canJumpToSelected === false,
+  JSON.stringify({ explicit: [tiExplicitExcluded.canJumpToSelected, tiExplicitExcluded.mobileTopSlot], overview: [tiOverview.selectedRow?.draw.drawNo, tiOverview.canJumpToSelected] }));
+check('timeline component wires the state helper: chain rendering is independent of selectedRow; top slot and close label come from the helper',
+  timelineSrc.includes("import { timelineInspectorState } from './timelineInspector.js';")
+  && timelineSrc.includes('timelineInspectorState({')
+  && timelineSrc.includes('{chainActive ? (() => {')
+  && timelineSrc.includes('{mobileTopSlot && !isDesktop ? <div ref={setMobileInspectorSlot} /> : null}')
+  && timelineSrc.includes('{closeTraceLabel}')
   && timelineSrc.includes('{explicitRow && !selectedVisible && (')
+  && !timelineSrc.includes('effectiveFocusedBall !== null && selectedRow')
   && !timelineSrc.includes('filteredRows[0] || viewRows[0]'),
+  'source check');
+// Round-38 (R2 round-37): the overview hero subtitle appends the tie count
+// independently of the family label (the corrected overview always supplies
+// the exact number's own family, which used to hide the "+N tied" disclosure).
+const insightsSrc = fs.readFileSync(new URL('../src/fourd/InsightsExplorer.jsx', import.meta.url), 'utf8');
+check('insights hero subtitle appends the overview tie count independently of the family label',
+  insightsSrc.includes("${heroFamily ? ` · Fam ${heroFamily.familyKey}` : ''}${!linkedFocus?.isFocused && topExactTied > 1 ? ` · +${topExactTied - 1} tied` : ''}")
+  && !insightsSrc.includes("${heroFamily ? ` · Fam ${heroFamily.familyKey}` : (!linkedFocus?.isFocused"),
   'source check');
 // Regression (critic finding 2): min_variance ranks by SD PER DOLLAR — a $24
 // System entry (exact SD ≈ 118.83 → 4.95/$) must outscore a $1 Ordinary (SD 24.28/$).

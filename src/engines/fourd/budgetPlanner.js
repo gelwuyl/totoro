@@ -82,21 +82,59 @@ export function plan({ budget, candidates, mode = 'max_hit' }) {
   const taken = [];
   let left = b;
   if (safeMode === 'max_ev') {
-    // EV is linear in stake at each entry's own rate, so the best EV puts whole
-    // stake units at the top-ranked rate first and only then descends to the
-    // next-best rate that still fits — never a coverage-driven split across
-    // numbers (two $1 entries at different pool rates lose to two units at the
-    // better rate).
-    for (const c of scored) {
-      if (c.cost <= 0 || left < c.cost) continue;
-      const take = Math.floor(left / c.cost);
-      const a = toAlloc(c);
-      a.stake = take;
-      a.cost = take * c.cost;
-      allocation.push(a);
-      taken.push(c);
-      left -= a.cost;
-      if (left === 0) break;
+    // EV is linear in stake at each entry's own rate, so the maximal allocation
+    // is an unbounded knapsack over whole stake units: choose non-negative
+    // integer units per ranked candidate to maximise total EV within the
+    // budget. Rate-first greedy misses better whole-unit fits (e.g. $12: a
+    // $12 Big System at 65.9¢/$1 alone beats a $10 Big Roll at the same rate
+    // plus two $1 Small units at 58.0¢/$1). DP over whole-dollar spend keeps
+    // ranked-candidate order for ties; budgets beyond MAX_DP_BUDGET fall back
+    // to the rate-first unit greedy.
+    const MAX_DP_BUDGET = 100000;
+    let solved = false;
+    if (b <= MAX_DP_BUDGET) {
+      const dp = new Array(b + 1).fill(-1);
+      const pick = new Array(b + 1).fill(-1);
+      dp[0] = 0;
+      const EPS = 1e-12;
+      for (let x = 1; x <= b; x++) {
+        for (let i = 0; i < scored.length; i++) {
+          const c = scored[i];
+          const unit = c.cost;
+          if (!(unit > 0) || unit > x || dp[x - unit] < 0) continue;
+          const cand = dp[x - unit] + c.score * unit;
+          if (cand > dp[x] + EPS) { dp[x] = cand; pick[x] = i; }
+        }
+      }
+      let bestX = 0;
+      for (let x = 1; x <= b; x++) if (dp[x] > dp[bestX] + EPS) bestX = x;
+      if (bestX > 0) {
+        const counts = new Array(scored.length).fill(0);
+        for (let x = bestX; x > 0; x -= scored[pick[x]].cost) counts[pick[x]]++;
+        for (let i = 0; i < scored.length; i++) {
+          if (!counts[i]) continue;
+          const a = toAlloc(scored[i]);
+          a.stake = counts[i];
+          a.cost = counts[i] * scored[i].cost;
+          allocation.push(a);
+          taken.push(scored[i]);
+        }
+        left = b - bestX;
+      }
+      solved = true;
+    }
+    if (!solved) {
+      for (const c of scored) {
+        if (c.cost <= 0 || left < c.cost) continue;
+        const take = Math.floor(left / c.cost);
+        const a = toAlloc(c);
+        a.stake = take;
+        a.cost = take * c.cost;
+        allocation.push(a);
+        taken.push(c);
+        left -= a.cost;
+        if (left === 0) break;
+      }
     }
   } else {
     // Big covers all 23 prize slots for its numbers; Small covers only the top 3.

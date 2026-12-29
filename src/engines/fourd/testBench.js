@@ -38,7 +38,9 @@ export function replay({ entries, draws, excludeSweep = false }) {
       stake: e.stake,
       // Carry the roll's position so consumers label/re-derive the covered
       // numbers from the row itself (same contract as plan() allocations).
-      ...(e.betType === 'roll' ? { position: rollPosition(e.position) } : {}),
+      // A rejected invalid position is preserved as-is (never normalised to
+      // slot 0), so re-feeding this row keeps it priced at 0 everywhere.
+      ...(e.betType === 'roll' ? { position: invalidRoll ? e.position : rollPosition(e.position) } : {}),
       notOffered,
       drawsPlayed: rows.length,
       costPerDraw: dead ? 0 : costPerDraw,

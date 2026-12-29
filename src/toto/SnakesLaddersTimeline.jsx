@@ -10,6 +10,7 @@
 import React, { useEffect, useMemo, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { computeLookbackRows, drawPool, MAX_K } from '../engines/toto/lookback.js';
+import { timelineInspectorState } from './timelineInspector.js';
 
 const PAGE_STEP = 25;
 
@@ -494,12 +495,18 @@ export default function SnakesLaddersTimeline({
   const ballOnPage = effectiveFocusedBall !== null
     && visibleRows.some((r) => drawPool(r.draw, includeBonus).includes(effectiveFocusedBall));
 
-  // An explicit selection (row click, Repeat-Chain entry) stays inspectable
-  // even while the active search/filter hides it — the inspector then offers
-  // the jump. Without one, the inspector only follows the current results: an
-  // empty result set has nothing to inspect (never the unrelated newest row).
-  const explicitRow = selectedDrawNo == null ? null : (rowByNo.get(selectedDrawNo) || null);
-  const selectedRow = explicitRow || filteredRows[0] || null;
+  // Selection, jump and Repeat-Chain visibility for the inspector come from
+  // one pure helper (tested in the engine harness): explicit selections stay
+  // inspectable outside the filter, an empty search selects nothing, and an
+  // open trace renders and closes independently of draw selection.
+  const {
+    explicitRow, selectedRow, selectedVisible, canJumpToSelected, chainActive, mobileTopSlot, closeTraceLabel,
+  } = useMemo(
+    () => timelineInspectorState({
+      selectedDrawNo, rowByNo, filteredRows, renderedRows, visibleRows, viewMode, focusedBall: effectiveFocusedBall,
+    }),
+    [selectedDrawNo, rowByNo, filteredRows, renderedRows, visibleRows, viewMode, effectiveFocusedBall],
+  );
 
   // Window of the selected draw: drawNo -> lag offset badge.
   const selectedWindow = useMemo(() => {
@@ -741,10 +748,6 @@ export default function SnakesLaddersTimeline({
   }, [activeLinks, renderedRows, rows, lookbackK, includeBonus, selectedRow, selectedDrawNo, effectiveFocusedBall, viewMode, effectivePageSize, pageSize]);
 
   const pairRows = viewMode === 'reversed' ? visibleRows : [];
-  const selectedVisible = selectedRow
-    ? (viewMode === 'snakes' ? renderedRows : pairRows).some((row) => row.draw.drawNo === selectedRow.draw.drawNo)
-    : false;
-  const canJumpToSelected = explicitRow != null;
 
   // Empty-state guards.
   if (!rows.length) {
@@ -780,7 +783,7 @@ export default function SnakesLaddersTimeline({
           </div>
         )}
 
-              {effectiveFocusedBall !== null && selectedRow ? (() => {
+              {chainActive ? (() => {
                 const ball = effectiveFocusedBall;
                 const hits = rows.filter((r) => drawPool(r.draw, includeBonus).includes(ball));
                 const rowPositions = new Map(rows.map((row, index) => [row.draw.drawNo, index]));
@@ -826,7 +829,7 @@ export default function SnakesLaddersTimeline({
                       onClick={() => { setFocusedBall(null); if (selectedRow) setFocusRowTarget(selectedRow.draw.drawNo); }}
                       className="w-full px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition"
                     >
-                      Back to Draw #{selectedRow.draw.drawNo}
+                      {closeTraceLabel}
                     </button>
                   </>
                 );
@@ -1030,7 +1033,7 @@ export default function SnakesLaddersTimeline({
         ) : viewMode === 'snakes' ? (
           <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px] gap-4 items-start min-w-0">
             <div className="min-w-0 space-y-3">
-              {selectedRow && !selectedVisible && !isDesktop ? <div ref={setMobileInspectorSlot} /> : null}
+              {mobileTopSlot && !isDesktop ? <div ref={setMobileInspectorSlot} /> : null}
               {/* Legend */}
               <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-[12px] text-slate-500 items-center min-w-0">
                 {[1, 2, 3, 4, 5].map((lag) => (
@@ -1130,7 +1133,7 @@ export default function SnakesLaddersTimeline({
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px] gap-4 items-start min-w-0">
             <div className="min-w-0 space-y-3">
-              {selectedRow && !selectedVisible && !isDesktop ? <div ref={setMobileInspectorSlot} /> : null}
+              {mobileTopSlot && !isDesktop ? <div ref={setMobileInspectorSlot} /> : null}
               {pairRows.length === 0 ? (
                 <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-8 text-center text-slate-400 text-sm">
                   No draws match this overlap filter / search.

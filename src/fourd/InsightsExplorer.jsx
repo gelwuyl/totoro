@@ -1867,7 +1867,7 @@ export default function InsightsExplorer({
               : heroExact
                 ? heroExact.hits === 0
                   ? `Not observed${heroFamily ? ` · Fam ${heroFamily.familyKey}` : ''}`
-                  : `${heroExact.hits} / ${analysis.observations} (${heroExact.drawCount}d)${heroFamily ? ` · Fam ${heroFamily.familyKey}` : (!linkedFocus?.isFocused && topExactTied > 1 ? ` · +${topExactTied - 1} tied` : '')}`
+                  : `${heroExact.hits} / ${analysis.observations} (${heroExact.drawCount}d)${heroFamily ? ` · Fam ${heroFamily.familyKey}` : ''}${!linkedFocus?.isFocused && topExactTied > 1 ? ` · +${topExactTied - 1} tied` : ''}`
                 : 'No hits in focus'}
           </div>
           {linkedFocus?.focusKind === 'family' && heroFamily ? (
