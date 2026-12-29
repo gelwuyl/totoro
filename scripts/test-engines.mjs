@@ -6,8 +6,8 @@ import {
   ORDINARY_PRIZES, IBET_PRIZES, PATTERN_MIX, NUMBER_SPACE, NUMBERS_PER_DRAW,
 } from '../src/engines/fourd/constants.js';
 import {
-  permCount, permutationsOf, ibetGroup, slipCost, rollNumbers, payoutFor,
-  prizeTier, expectedValue, variance, standardDeviation, pAnyPrize,
+  permCount, permutationsOf, ibetGroup, slipCost, rollNumbers, payoutFor, rollPosition,
+  prizeTier, tiersWon, expectedValue, variance, standardDeviation, pAnyPrize, pAnyPrizeMixed,
   nextDrawProbabilities, portfolioStats,
 } from '../src/engines/fourd/betMath.js';
 import {
@@ -18,19 +18,75 @@ import {
 import fs from 'node:fs';
 import { plan, MODES } from '../src/engines/fourd/budgetPlanner.js';
 import { replay } from '../src/engines/fourd/testBench.js';
+import { timelineInspectorState } from '../src/toto/timelineInspector.js';
 import {
   legNotOffered, legEmpty, legEntries, legCostPerDraw, legCoveredNumbers,
-  legUpTo, legPayoutTable, slipSummary, slipReplay, LEG_TYPES, ROLL_POSITION,
+  legUpTo, legPayoutTable, slipSummary, slipReplay, slipFrontier,
+  slipCombinedPayouts, slipReplayCurve, LEG_TYPES, ROLL_POSITION,
   MAX_STAKE, MAX_LEG_STAKE, normalizeStake,
   createBetGrid, toggleBetType, setBetStake, selectedLegsFromGrid,
   rebalanceBetGrid, applyAddIbet, serializeBetGrid, draftForValue, offerForSlip,
 } from '../src/engines/fourd/slip.js';
-import { validateReport } from '../src/engines/fourd/signalLab.js';
+import { validateReport, verdictCopy } from '../src/engines/fourd/signalLab.js';
 import { FOURD_SEED_DRAWS } from '../src/fourd/seedDraws.js';
 import {
-  isValidDraw as totoIsValidDraw, parseTotoCSV, drawPool, computeLookbackRows,
+  isValidDraw as totoIsValidDraw, parseTotoCSV, csvField, drawPool, computeLookbackRows,
   computeRollingBasket, buildSystemSuggestions, computeWalkForwardBaseline,
+  MAX_K as TOTO_MAX_K, BUILDER_MAX_K as TOTO_BUILDER_MAX_K,
 } from '../src/engines/toto/lookback.js';
+import {
+  countCombinations, maxSubsetsCoveredByLine, coveringLineCount, wheelCoverageCurves,
+  buildCoveringWheel, exactHitProbability,
+} from '../src/engines/toto/wheelMath.js';
+
+// Preview-only K=6 module is gitignored. Resolve it dynamically so a clean
+// checkout still runs all base engine checks instead of failing module loading.
+const previewLookbackPath = new URL('../.claude/references/toto-baseline/lookback.preview.js', import.meta.url);
+let previewLookback = null;
+let previewLookbackPresent = false;
+let previewLoadError = null;
+if (fs.existsSync(previewLookbackPath)) {
+  previewLookbackPresent = true;
+  try {
+    previewLookback = await import(previewLookbackPath.href);
+  } catch (err) {
+    previewLoadError = err;
+  }
+} else {
+  console.log('Preview lookback module not present; preview K=6 checks skipped (clean checkout).');
+}
+
+// The preview analyzer owns its strict CSV parser inline. When the gitignored
+// preview source is present, extract and test that exact parser so CSV checks
+// do not only cover the tracked engine parser.
+const previewAnalyzerPath = new URL('../.claude/references/toto-baseline/TotoAnalyzer.preview.jsx', import.meta.url);
+let previewCsvParser = null;
+let previewAnalyzerPresent = false;
+let previewCsvExtractError = null;
+if (fs.existsSync(previewAnalyzerPath)) {
+  previewAnalyzerPresent = true;
+  try {
+    const src = fs.readFileSync(previewAnalyzerPath, 'utf8');
+    const extractFunction = (name) => {
+      const start = src.indexOf(`function ${name}(`);
+      if (start < 0) throw new Error(`preview parser function ${name} not found`);
+      let i = src.indexOf('{', start);
+      let depth = 0;
+      for (; i < src.length; i++) {
+        if (src[i] === '{') depth++;
+        else if (src[i] === '}') {
+          depth--;
+          if (depth === 0) return src.slice(start, i + 1);
+        }
+      }
+      throw new Error(`preview parser function ${name} has no balanced body`);
+    };
+    const code = `${extractFunction('parsePreviewDecimalCell')}\n${extractFunction('parseTotoCSV')}\nreturn { parseTotoCSV };`;
+    previewCsvParser = new Function('isValidDraw', code)(totoIsValidDraw).parseTotoCSV;
+  } catch (err) {
+    previewCsvExtractError = err;
+  }
+}
 
 let passed = 0;
 let failed = 0;
@@ -45,6 +101,13 @@ function check(name, cond, detail = '') {
     failures.push(`${name}${detail ? ` — ${detail}` : ''}`);
     console.log(`FAIL  ${name}${detail ? ` — ${detail}` : ''}`);
   }
+}
+
+if (previewLoadError) {
+  check('preview K=6 module loads when present', false, previewLoadError?.message || String(previewLoadError));
+}
+if (previewCsvExtractError) {
+  check('preview analyzer CSV parser is extractable when present', false, previewCsvExtractError?.message || String(previewCsvExtractError));
 }
 
 const close = (x, target, tol) => Math.abs(x - target) <= tol;
@@ -100,10 +163,21 @@ check('SD Big = 24.28', close(standardDeviation('ordinary', 'big'), 24.2841, 0.0
   `got ${standardDeviation('ordinary', 'big').toFixed(4)}`);
 check('SD Small = 36.93', close(standardDeviation('ordinary', 'small'), 36.9279, 0.005),
   `got ${standardDeviation('ordinary', 'small').toFixed(4)}`);
-check('SD iBet-24 Big = 4.87', close(standardDeviation('ibet', 'big', 24), 4.8695, 0.005),
-  `got ${standardDeviation('ibet', 'big', 24).toFixed(4)}`);
+check('SD iBet-24 Big = 4.906168', close(standardDeviation('ibet', 'big', 24), 4.906168, 0.005),
+  `got ${standardDeviation('ibet', 'big', 24).toFixed(6)}`);
 check('Var Big = 589.6757', close(variance('ordinary', 'big'), 589.675719, 0.001),
   `got ${variance('ordinary', 'big').toFixed(6)}`);
+check('Var iBet-24 Big = 24.070486', close(variance('ibet', 'big', 24), 24.070486, 0.001),
+  `got ${variance('ibet', 'big', 24).toFixed(6)}`);
+for (const [group, pool, expectedVar] of [
+  [24, 'small', 56.502991], [12, 'big', 48.756136], [12, 'small', 113.540960],
+  [6, 'big', 99.463644], [6, 'small', 228.099428],
+  [4, 'big', 147.373529], [4, 'small', 340.813615],
+]) {
+  check(`Var iBet-${group} ${pool} = ${expectedVar.toFixed(3)}`,
+    close(variance('ibet', pool, group), expectedVar, 0.001),
+    `got ${variance('ibet', pool, group).toFixed(6)}`);
+}
 
 console.log('\n== P(any prize), exact hypergeometric (verified anchors) ==');
 check('P @10 distinct = 2.2800%', close(pAnyPrize(10), 0.0228, 0.0002),
@@ -116,6 +190,15 @@ check('P Small @1 = 3/10000', close(pAnyPrize(1, 'small'), 0.0003, 1e-9),
   `got ${pAnyPrize(1, 'small')}`);
 check('nextDraw P(top3) = 3/10000', nextDrawProbabilities().top3 === 0.0003);
 check('nextDraw P(any Big) = 23/10000', close(nextDrawProbabilities().anyBig, 0.0023, 1e-12));
+check('pAnyPrize(9998) = 1 finite (only 2 uncovered numbers cannot absorb 23 winners)',
+  pAnyPrize(9998) === 1 && Number.isFinite(pAnyPrize(9998)),
+  `got ${pAnyPrize(9998)}`);
+check('pAnyPrize(10000) = 1 finite (full coverage, impossible miss guard)',
+  pAnyPrize(10000) === 1 && Number.isFinite(pAnyPrize(10000)),
+  `got ${pAnyPrize(10000)}`);
+check('pAnyPrizeMixed(9990, 9991) = 1 finite (impossible miss guard, not NaN)',
+  pAnyPrizeMixed(9990, 9991) === 1 && Number.isFinite(pAnyPrizeMixed(9990, 9991)),
+  `got ${pAnyPrizeMixed(9990, 9991)}`);
 
 console.log('\n== Permutation counts (24/12/12/6/4/1) ==');
 check('1234 -> 24 perms', permCount('1234') === 24);
@@ -163,6 +246,66 @@ check('iBet Big 0715 $1 pays $83 (24-perm group, 1st)', payoutFor('0715', d5518,
 check('Ordinary Big 8903 $1 pays $250 (starter)', payoutFor('8903', d5518, 'ordinary', 1, 'big') === 250);
 check('iBet Small 8903 $1 pays $0 (Small has no starter tier)', payoutFor('8903', d5518, 'ibet', 1, 'small') === 0);
 check("iBet '0000' pays $0 (not offered)", payoutFor('0000', d5518, 'ibet', 1, 'big') === 0);
+check('Roll (position 3) covering 0715 pays Ordinary rates: Big $1 $2000, Small $1 $3000; non-covering Roll pays 0',
+  payoutFor('0710', d5518, 'roll', 1, 'big', 3) === 2000
+  && payoutFor('0710', d5518, 'roll', 1, 'small', 3) === 3000
+  && payoutFor('0710', d5518, 'roll', 1, 'big', 2) === 0
+  && payoutFor('0715', d5518, 'roll', 1, 'big', 0) === 2000);
+// Round-36 (R2 round-35): replay shares portfolioStats' Roll position guard.
+const rpBadRoll = replay({ entries: [{ number: '0437', betType: 'roll', pool: 'big', stake: 1, position: 4 }], draws: [d5518] });
+const rpGoodRoll = replay({ entries: [{ number: '0710', betType: 'roll', pool: 'big', stake: 1, position: 3 }], draws: [d5518] });
+check('replay: invalid Roll position 4 is priced 0 like portfolioStats (no stake/win); valid position 3 stakes $10 per draw',
+  rpBadRoll.perEntry[0].staked === 0 && rpBadRoll.perEntry[0].costPerDraw === 0 && rpBadRoll.perEntry[0].won === 0
+  && rpGoodRoll.perEntry[0].staked === 10 && rpGoodRoll.perEntry[0].costPerDraw === 10,
+  JSON.stringify({ bad: rpBadRoll.perEntry[0], good: { staked: rpGoodRoll.perEntry[0].staked } }));
+// Round-38 (R2 round-37): a rejected Roll row keeps its invalid position value
+// (never serialised as slot 0) so feeding the row back into the shared helpers
+// stays priced at 0.
+check('replay preserves an invalid Roll position as invalid (row re-feeds to 0 in payoutFor/slipCost/portfolioStats/replay)',
+  rpBadRoll.perEntry[0].position === 4
+  && payoutFor('0437', d5518, 'roll', 1, 'big', rpBadRoll.perEntry[0].position) === 0
+  && slipCost({ betType: 'roll', number: '0437', stake: 1, drawDays: 1, position: rpBadRoll.perEntry[0].position }) === 0
+  && portfolioStats([rpBadRoll.perEntry[0]]).cost === 0
+  && replay({ entries: [rpBadRoll.perEntry[0]], draws: [d5518] }).perEntry[0].staked === 0,
+  JSON.stringify({ rowPosition: rpBadRoll.perEntry[0].position }));
+// Round-37: one Roll position validator (betMath.rollPosition) is shared by
+// payoutFor, slipCost, portfolioStats, coveredNumbers and replay. A bad index
+// (4, -1, 1.5, "2") used to duplicate the number 10 times and pay the 1st prize
+// 10x in payoutFor while slipCost still charged $10; absent/null mean slot 0.
+const rollBadPositions = [-1, 4, 1.5, '2'];
+const rpNullRoll = replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position: null }], draws: [d5518] });
+check('roll position guard is shared: invalid positions price 0 everywhere, null/undefined mean slot 0 (payout $2000, cost $10)',
+  rollPosition(undefined) === 0 && rollPosition(null) === 0 && rollPosition(3) === 3
+  && rollBadPositions.every(p => rollPosition(p) === null)
+  && rollNumbers('0715', 4).length === 0 && rollNumbers('0715', null).length === 10
+  && rollBadPositions.every(p => payoutFor('0715', d5518, 'roll', 1, 'big', p) === 0
+    && slipCost({ betType: 'roll', number: '0715', stake: 1, drawDays: 1, position: p }) === 0
+    && portfolioStats([{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position: p }]).cost === 0
+    && replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position: p }], draws: [d5518] }).perEntry[0].staked === 0)
+  && payoutFor('0715', d5518, 'roll', 1, 'big', null) === 2000
+  && payoutFor('0715', d5518, 'roll', 1, 'big', undefined) === 2000
+  && payoutFor('0715', d5518, 'roll', 1, 'big', 3) === 2000
+  && slipCost({ betType: 'roll', number: '0715', stake: 1, drawDays: 1, position: null }) === 10
+  && slipCost({ betType: 'roll', number: '0715', stake: 1, drawDays: 1, position: 3 }) === 10
+  && portfolioStats([{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position: null }]).cost === 10
+  && rpNullRoll.perEntry[0].staked === 10 && rpNullRoll.perEntry[0].won === payoutFor('0715', d5518, 'roll', 1, 'big', null),
+  JSON.stringify({ bad: rollBadPositions.map(p => payoutFor('0715', d5518, 'roll', 1, 'big', p)), nullPay: payoutFor('0715', d5518, 'roll', 1, 'big', null) }));
+// Round-16: a number listed in two winning slots (real archive draws 5558/5543)
+// pays once per slot — Ordinary, System and iBet all keep the multiplicity.
+const dDup = {
+  '1st': '1111', '2nd': '2222', '3rd': '3333',
+  starter: ['4418', '4418', '0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008'],
+  consolation: ['0009', '0010', '0011', '0012', '0013', '0014', '0015', '0016', '0017', '0018'],
+};
+check("tiersWon('4418', duplicate-starter draw) = [starter, starter]",
+  JSON.stringify(tiersWon('4418', dDup)) === JSON.stringify(['starter', 'starter']));
+check("prizeTier still returns the single highest-priority tier", prizeTier('4418', dDup) === 'starter');
+check('Ordinary Big 4418 pays 2 × $250 = $500 on twice-listed starter',
+  payoutFor('4418', dDup, 'ordinary', 1, 'big') === 500);
+check('Ordinary Small 4418 pays $0 for starter slots', payoutFor('4418', dDup, 'ordinary', 1, 'small') === 0);
+check('System 4418 pays both starter occurrences ($500)', payoutFor('4418', dDup, 'system', 1, 'big') === 500);
+check('iBet Big 4418 (12-perm group) pays 2 × $21 = $42', payoutFor('4418', dDup, 'ibet', 1, 'big') === 42);
+
 
 console.log('\n== testBench replay over the 6 seed draws ==');
 const rep = replay({
@@ -298,8 +441,348 @@ check('spread rejects zero-fresh duplicate: 1 allocation, unspent $4',
   pDupSpread.allocation.length === 1 && pDupSpread.cost === 1 && pDupSpread.unspent === 4,
   JSON.stringify({ n: pDupSpread.allocation.length, cost: pDupSpread.cost, unspent: pDupSpread.unspent }));
 
+// Round-15: coverage dedupe is per pool (Big adds starter/consolation slots to the
+// same number) and max_ev puts leftover budget into extra stake on top entries.
+// Round-27: max_hit ranks by covered prize slots per dollar (Big 23 vs Small 3
+// per number), so Big outranks Small on the same number whichever is listed first.
+const pCrossPool = plan({
+  budget: 2,
+  candidates: [
+    { number: '1234', betType: 'ordinary', pool: 'small' },
+    { number: '1234', betType: 'ordinary', pool: 'big' },
+  ],
+  mode: 'max_hit',
+});
+check('max_hit Small-first: Big outranks Small on the same number → Big only, $1 unspent, P = Big-only',
+  pCrossPool.allocation.length === 1 && pCrossPool.allocation[0].pool === 'big'
+  && pCrossPool.cost === 1 && pCrossPool.unspent === 1
+  && close(pCrossPool.pAnyPrize, pAnyPrize(1, 'big'), 1e-12),
+  JSON.stringify({ alloc: pCrossPool.allocation.map(a => `${a.pool}:${a.number}`), unspent: pCrossPool.unspent, p: pCrossPool.pAnyPrize }));
+const pEvLeft = plan({ budget: 5, candidates: [{ number: '1234', betType: 'ordinary', pool: 'big' }], mode: 'max_ev' });
+check('max_ev spends leftover budget as extra stake on the top entry ($5 on one $1 Ordinary)',
+  pEvLeft.unspent === 0 && pEvLeft.cost === 5 && pEvLeft.allocation[0].stake === 5,
+  JSON.stringify({ unspent: pEvLeft.unspent, cost: pEvLeft.cost, stake: pEvLeft.allocation[0].stake }));
+// Round-37: max_ev ranks by EV per $1 and buys stake units at the best rate
+// first — it must not split $2 into a $1 Big + $1 Small Ordinary just to cover
+// two numbers (two Big units: EV $1.318 beats the $1.239 split).
+const pEvTwoPool = plan({
+  budget: 2,
+  candidates: [
+    { number: '0715', betType: 'ordinary', pool: 'big' },
+    { number: '0901', betType: 'ordinary', pool: 'small' },
+  ],
+  mode: 'max_ev',
+});
+const pEvAllBig = plan({
+  budget: 21,
+  candidates: [
+    { number: '0437', betType: 'ordinary', pool: 'big' },
+    { number: '0437', betType: 'ibet', pool: 'small' },
+  ],
+  mode: 'max_ev',
+});
+check('max_ev puts the whole budget on the higher EV/$1 Big entry instead of splitting for coverage ($2 and $21)',
+  pEvTwoPool.allocation.length === 1 && pEvTwoPool.allocation[0].pool === 'big'
+  && pEvTwoPool.allocation[0].stake === 2 && pEvTwoPool.cost === 2 && pEvTwoPool.unspent === 0
+  && close(pEvTwoPool.ev, 2 * expectedValue('ordinary', 'big'), 1e-12)
+  && pEvTwoPool.honestLine.startsWith('This allocation returns 65.9¢ per $1')
+  && pEvAllBig.allocation.length === 1 && pEvAllBig.allocation[0].pool === 'big'
+  && pEvAllBig.allocation[0].stake === 21 && pEvAllBig.cost === 21 && pEvAllBig.unspent === 0
+  && close(pEvAllBig.ev, 21 * expectedValue('ordinary', 'big'), 1e-12),
+  JSON.stringify({ two: pEvTwoPool.allocation.map(a => `${a.pool} x${a.stake}`), ev2: pEvTwoPool.ev, big21: pEvAllBig.allocation.map(a => `${a.pool} x${a.stake}`), ev21: pEvAllBig.ev }));
+// Round-38 (R2 round-37): at $12 the whole-unit optimum is the 12-perm Big
+// System alone (EV $7.908) — the rate-first greedy took the $10 Big Roll at the
+// same 65.9¢/$1 rate plus two $1 Small Ordinaries (EV $7.750).
+const pEvSystem = plan({
+  budget: 12,
+  candidates: [
+    { number: '0437', betType: 'roll', pool: 'big' },
+    { number: '5219', betType: 'ordinary', pool: 'small' },
+    { number: '2021', betType: 'system', pool: 'big' },
+  ],
+  mode: 'max_ev',
+});
+check('max_ev $12 buys the 12-perm Big System 2021 alone (EV $7.908) over Roll 0437 + 2 Small Ordinaries (EV $7.750)',
+  pEvSystem.allocation.length === 1 && pEvSystem.allocation[0].betType === 'system'
+  && pEvSystem.allocation[0].number === '2021' && pEvSystem.cost === 12 && pEvSystem.unspent === 0
+  && close(pEvSystem.ev, 12 * expectedValue('ordinary', 'big'), 1e-12),
+  JSON.stringify({ alloc: pEvSystem.allocation.map(a => `${a.betType}:${a.number} x${a.stake} $${a.cost}`), ev: pEvSystem.ev }));
+// Round-16: budget validation and max_hit marginal-coverage objective.
+const pBadBudget = plan({ budget: 'abc', candidates: [{ number: '1234', betType: 'ordinary', pool: 'big' }], mode: 'max_hit' });
+check('non-numeric budget coerces to $0 with no allocation and finite unspent',
+  pBadBudget.budget === 0 && pBadBudget.allocation.length === 0 && pBadBudget.unspent === 0);
+const pInfBudget = plan({ budget: Infinity, candidates: [{ number: '1234', betType: 'ordinary', pool: 'big' }], mode: 'max_hit' });
+check('Infinity budget coerces to $0 with no allocation',
+  pInfBudget.budget === 0 && pInfBudget.allocation.length === 0 && pInfBudget.unspent === 0);
+const pBigFirst = plan({
+  budget: 2,
+  candidates: [
+    { number: '1234', betType: 'ordinary', pool: 'big' },
+    { number: '1234', betType: 'ordinary', pool: 'small' },
+  ],
+  mode: 'max_hit',
+});
+check('max_hit Big-first skips the zero-gain Small repeat: 1 allocation, $1 unspent, P = Big-only',
+  pBigFirst.allocation.length === 1 && pBigFirst.allocation[0].pool === 'big'
+  && pBigFirst.unspent === 1 && close(pBigFirst.pAnyPrize, pAnyPrize(1, 'big'), 1e-12),
+  JSON.stringify({ n: pBigFirst.allocation.length, pools: pBigFirst.allocation.map(a => a.pool), unspent: pBigFirst.unspent, p: pBigFirst.pAnyPrize }));
+const pCrossPoolRev = plan({
+  budget: 2,
+  candidates: [
+    { number: '1234', betType: 'ordinary', pool: 'big' },
+    { number: '1234', betType: 'ordinary', pool: 'small' },
+  ],
+  mode: 'max_hit',
+});
+check('max_hit cross-pool allocation is candidate-order independent (Big-only both ways)',
+  pCrossPoolRev.allocation.length === 1 && pCrossPoolRev.allocation[0].pool === 'big'
+  && pCrossPoolRev.cost === 1 && pCrossPoolRev.unspent === 1
+  && close(pCrossPoolRev.pAnyPrize, pCrossPool.pAnyPrize, 1e-12),
+  JSON.stringify({ alloc: pCrossPoolRev.allocation.map(a => `${a.pool}:${a.number}`), p: pCrossPoolRev.pAnyPrize }));
+const pSmallFirst1 = plan({
+  budget: 1,
+  candidates: [
+    { number: '1234', betType: 'ordinary', pool: 'small' },
+    { number: '1234', betType: 'ordinary', pool: 'big' },
+  ],
+  mode: 'max_hit',
+});
+check('max_hit $1 Small-first buys Big (0.23%), not Small (0.03%)',
+  pSmallFirst1.allocation.length === 1 && pSmallFirst1.allocation[0].pool === 'big'
+  && pSmallFirst1.cost === 1 && pSmallFirst1.unspent === 0
+  && close(pSmallFirst1.pAnyPrize, 0.0023, 1e-8),
+  JSON.stringify({ alloc: pSmallFirst1.allocation.map(a => a.pool), p: pSmallFirst1.pAnyPrize }));
+const pMixedPool = plan({
+  budget: 2,
+  candidates: [
+    { number: '1234', betType: 'ordinary', pool: 'small' },
+    { number: '5678', betType: 'ordinary', pool: 'big' },
+  ],
+  mode: 'max_hit',
+});
+check('max_hit still adds a Small ticket for a number Big does not cover (order-independent)',
+  pMixedPool.allocation.length === 2 && pMixedPool.cost === 2 && pMixedPool.unspent === 0
+  && pMixedPool.allocation.some(a => a.pool === 'small' && a.number === '1234')
+  && pMixedPool.allocation.some(a => a.pool === 'big' && a.number === '5678'),
+  JSON.stringify(pMixedPool.allocation.map(a => `${a.pool}:${a.number}`)));
+// Round-28: max_hit budget fit — a $10 budget with a $1 Ordinary and a $10 Roll at
+// equal density must buy the Roll (230 slots) instead of stranding $9 on the Ordinary.
+const pRollFit = plan({
+  budget: 10,
+  candidates: [
+    { number: '1234', betType: 'ordinary', pool: 'big' },
+    { number: '1234', betType: 'roll', pool: 'big', position: 3 },
+  ],
+  mode: 'max_hit',
+});
+check('max_hit $10: Ordinary+Roll on the same number → Roll alone ($10, 10 numbers, $0 unspent)',
+  pRollFit.allocation.length === 1 && pRollFit.allocation[0].betType === 'roll'
+  && pRollFit.allocation[0].position === 3 && pRollFit.cost === 10 && pRollFit.unspent === 0
+  && pRollFit.distinctNumbers === 10 && pRollFit.pAnyPrize > pAnyPrize(1, 'big') * 5,
+  JSON.stringify({ alloc: pRollFit.allocation.map(a => `${a.betType}:${a.number}`), cost: pRollFit.cost, unspent: pRollFit.unspent, distinct: pRollFit.distinctNumbers, p: pRollFit.pAnyPrize }));
+const pRollFitRev = plan({
+  budget: 10,
+  candidates: [
+    { number: '1234', betType: 'roll', pool: 'big', position: 3 },
+    { number: '1234', betType: 'ordinary', pool: 'big' },
+  ],
+  mode: 'max_hit',
+});
+check('max_hit $10 Roll-first gives the same Roll-only allocation (order-independent)',
+  pRollFitRev.allocation.length === 1 && pRollFitRev.allocation[0].betType === 'roll'
+  && pRollFitRev.cost === 10 && pRollFitRev.unspent === 0
+  && close(pRollFitRev.pAnyPrize, pRollFit.pAnyPrize, 1e-12),
+  JSON.stringify({ alloc: pRollFitRev.allocation.map(a => `${a.betType}:${a.number}`), p: pRollFitRev.pAnyPrize }));
+// Round-28: candidates are validated the same way portfolioStats validates entries —
+// a Roll with an invalid position is dropped up front, never consuming budget then
+// vanishing from the totals.
+const pBadRoll = plan({
+  budget: 10,
+  candidates: [
+    { number: '8888', betType: 'roll', pool: 'big', position: 4 },
+    { number: '1234', betType: 'ordinary', pool: 'big' },
+  ],
+  mode: 'max_hit',
+});
+check('max_hit drops a Roll with invalid position 4 (allocation and totals agree: Ordinary $1, $9 unspent)',
+  pBadRoll.allocation.length === 1 && pBadRoll.allocation[0].betType === 'ordinary'
+  && pBadRoll.cost === 1 && pBadRoll.unspent === 9 && pBadRoll.distinctNumbers === 1,
+  JSON.stringify({ alloc: pBadRoll.allocation.map(a => `${a.betType}:${a.number}`), cost: pBadRoll.cost, unspent: pBadRoll.unspent }));
+// Round-29: max_hit multi-drop — dropping two $1 Ordinaries frees the $10 Roll (4.96× the P(any prize)).
+const pRollFund = plan({
+  budget: 10,
+  candidates: [
+    { number: '0001', betType: 'ordinary', pool: 'big' },
+    { number: '0002', betType: 'ordinary', pool: 'big' },
+    { number: '1234', betType: 'roll', pool: 'big', position: 3 },
+  ],
+  mode: 'max_hit',
+});
+check('max_hit $10: two $1 Ordinaries + $10 Roll → Roll alone (drops both), $0 unspent, p 2.28%',
+  pRollFund.allocation.length === 1 && pRollFund.allocation[0].betType === 'roll'
+  && pRollFund.cost === 10 && pRollFund.unspent === 0 && pRollFund.distinctNumbers === 10
+  && close(pRollFund.pAnyPrize, pRollFit.pAnyPrize, 1e-12),
+  JSON.stringify({ alloc: pRollFund.allocation.map(a => `${a.betType}:${a.number}`), cost: pRollFund.cost, unspent: pRollFund.unspent, p: pRollFund.pAnyPrize }));
+const pRollFundRev = plan({
+  budget: 10,
+  candidates: [
+    { number: '1234', betType: 'roll', pool: 'big', position: 3 },
+    { number: '0002', betType: 'ordinary', pool: 'big' },
+    { number: '0001', betType: 'ordinary', pool: 'big' },
+  ],
+  mode: 'max_hit',
+});
+check('max_hit $10 two-Ordinary+Roll allocation is candidate-order independent',
+  pRollFundRev.allocation.length === 1 && pRollFundRev.allocation[0].betType === 'roll'
+  && pRollFundRev.unspent === 0 && close(pRollFundRev.pAnyPrize, pRollFund.pAnyPrize, 1e-12),
+  JSON.stringify({ alloc: pRollFundRev.allocation.map(a => `${a.betType}:${a.number}`), p: pRollFundRev.pAnyPrize }));
+// Round-30: an unknown objective mode falls back to max_hit instead of throwing.
+const pBogusMode = plan({ budget: 5, candidates: [{ number: '1234', betType: 'ordinary', pool: 'big' }], mode: 'bogus' });
+check('unknown mode falls back to max_hit (no throw, mode/note consistent)',
+  pBogusMode.mode === 'max_hit' && pBogusMode.allocation.length === 1 && pBogusMode.cost === 1
+  && pBogusMode.note === MODES.max_hit.blurb,
+  JSON.stringify({ mode: pBogusMode.mode, n: pBogusMode.allocation.length }));
+// Round-36 (R2 round-35): the planner is a bounded heuristic (never claims a
+// proven maximum) and its disclaimer reports the allocation's actual expected
+// return per $1 with parity scoped to a pool (Big 65.9¢ vs Small 58.0¢).
+const oPlanner = { number: '0437', betType: 'ordinary', pool: 'big' };
+const iPlannerSmall = { number: '0437', betType: 'ibet', pool: 'small' };
+const pHonestEv = plan({ budget: 1, candidates: [oPlanner, iPlannerSmall], mode: 'max_ev' });
+const pHonestHit = plan({ budget: 1, candidates: [oPlanner, iPlannerSmall], mode: 'max_hit' });
+const pHonestNone = plan({ budget: 0, candidates: [oPlanner, iPlannerSmall], mode: 'max_hit' });
+const pHeur21 = plan({ budget: 21, mode: 'max_hit', candidates: [
+  { number: '2748', betType: 'ordinary', pool: 'big' },
+  { number: '6195', betType: 'ibet', pool: 'big' },
+  { number: '1138', betType: 'roll', pool: 'big', position: 3 },
+  { number: '3185', betType: 'roll', pool: 'big', position: 2 },
+  { number: '6244', betType: 'system', pool: 'big' },
+  { number: '1604', betType: 'ordinary', pool: 'small' },
+]});
+check('planner honesty: optimal=false, heuristic max_hit label/blurb, honestLine reports the allocation\'s own return per $1 (65.9¢ Big vs 57.8¢ Small) and scopes parity to a pool',
+  pHonestEv.mode === 'max_ev' && pHonestEv.allocation[0]?.pool === 'big' && pHonestEv.optimal === false
+  && pHonestEv.honestLine.startsWith('This allocation returns 65.9¢ per $1')
+  && pHonestHit.allocation[0]?.pool === 'small' && close(pHonestHit.ev / pHonestHit.cost, 0.5784, 1e-9)
+  && pHonestHit.honestLine.startsWith('This allocation returns 57.8¢ per $1')
+  && pHonestNone.honestLine.startsWith('Nothing is staked yet')
+  && [pHonestEv, pHonestHit, pHeur21].every((r) => r.honestLine.includes('Big-pool tickets return 65.9¢/$1 and Small-pool 58.0¢/$1'))
+  && /within a pool stays within ±0\.7%/.test(pHeur21.honestLine)
+  && MODES.max_hit.label.includes('heuristic') && /not a proven maximum/i.test(MODES.max_hit.blurb)
+  && pHeur21.optimal === false && pHeur21.note === MODES.max_hit.blurb,
+  JSON.stringify({ ev: pHonestEv.honestLine.slice(0, 62), hit: pHonestHit.honestLine.slice(0, 62), none: pHonestNone.honestLine.slice(0, 40), h21: pHeur21.honestLine.slice(0, 90) }));
+// Round-31: max_hit multi-drop must search victim subsets, not a nested prefix
+// chain ordered by descending loss/cost — dropping three $1 Ordinaries frees
+// the second $10 Roll and doubles coverage at the same $20 budget.
+const pMultiDrop = plan({
+  budget: 20,
+  mode: 'max_hit',
+  candidates: [
+    { number: '1001', betType: 'ordinary', pool: 'big' },
+    { number: '2002', betType: 'ordinary', pool: 'big' },
+    { number: '5005', betType: 'ordinary', pool: 'big' },
+    { number: '3000', betType: 'roll', pool: 'big', position: 3 },
+    { number: '4000', betType: 'roll', pool: 'big', position: 3 },
+  ],
+});
+check('max_hit $20: 3 Ordinaries + 2 Rolls → both Rolls (20 distinct numbers, $0 unspent)',
+  pMultiDrop.allocation.length === 2 && pMultiDrop.allocation.every(a => a.betType === 'roll')
+  && pMultiDrop.cost === 20 && pMultiDrop.unspent === 0 && pMultiDrop.distinctNumbers === 20
+  && close(pMultiDrop.pAnyPrize, 0.04505, 0.0001),
+  JSON.stringify({ alloc: pMultiDrop.allocation.map(a => `${a.betType}:${a.number}`), cost: pMultiDrop.cost, unspent: pMultiDrop.unspent, distinct: pMultiDrop.distinctNumbers, p: pMultiDrop.pAnyPrize }));
+// Round-31: spread ties (same score, cost, number) break deterministically by
+// bet type and pool (Big before Small), so candidate order no longer flips results.
+const pSpreadS1 = plan({ budget: 1, mode: 'spread', candidates: [{ number: '1234', betType: 'ordinary', pool: 'small' }, { number: '1234', betType: 'ordinary', pool: 'big' }] });
+const pSpreadS2 = plan({ budget: 1, mode: 'spread', candidates: [{ number: '1234', betType: 'ordinary', pool: 'big' }, { number: '1234', betType: 'ordinary', pool: 'small' }] });
+const pSpreadI1 = plan({ budget: 2, mode: 'spread', candidates: [{ number: '1234', betType: 'ibet', pool: 'small' }, { number: '1234', betType: 'ibet', pool: 'big' }] });
+const pSpreadI2 = plan({ budget: 2, mode: 'spread', candidates: [{ number: '1234', betType: 'ibet', pool: 'big' }, { number: '1234', betType: 'ibet', pool: 'small' }] });
+check('spread tie-break is candidate-order independent (Big before Small at equal score/cost/number)',
+  pSpreadS1.allocation.length === 1 && pSpreadS1.allocation[0].pool === 'big'
+  && JSON.stringify(pSpreadS1.allocation) === JSON.stringify(pSpreadS2.allocation)
+  && close(pSpreadS1.pAnyPrize, pSpreadS2.pAnyPrize, 1e-12)
+  && JSON.stringify(pSpreadI1.allocation) === JSON.stringify(pSpreadI2.allocation)
+  && pSpreadI1.cost === pSpreadI2.cost && close(pSpreadI1.pAnyPrize, pSpreadI2.pAnyPrize, 1e-12),
+  JSON.stringify({ s: pSpreadS1.allocation, i: pSpreadI1.allocation }));
+// Round-32: the improvement search must stay fast on a realistic candidate
+// pool (cached coverage splits); the pre-fix subset loop took 2.8-7.6s on this
+// pool, so 2s is a regression guard, not a benchmark.
+const perfNums = Array.from({ length: 60 }, (_, i) => String(1023 + i * 37).padStart(4, '0').slice(0, 4));
+const perfCands = [];
+for (const number of perfNums) {
+  const distinct = new Set(number.split('')).size === 4;
+  for (const pool of ['big', 'small']) {
+    perfCands.push({ number, betType: 'ordinary', pool });
+    if (distinct) perfCands.push({ number, betType: 'ibet', pool });
+    perfCands.push({ number, betType: 'roll', pool, position: 3 });
+    if (distinct) perfCands.push({ number, betType: 'system', pool });
+  }
+}
+const tPerf0 = performance.now();
+const pPerf10 = plan({ budget: 10, candidates: perfCands, mode: 'max_hit' });
+const pPerf50 = plan({ budget: 50, candidates: perfCands, mode: 'max_hit' });
+const perfMs = Math.round(performance.now() - tPerf0);
+check('max_hit 380-candidate pool stays fast (budget 10 + 50 under 2s, cost invariants hold)',
+  perfCands.length === 380 && perfMs < 2000
+  && pPerf10.cost + pPerf10.unspent === pPerf10.budget && pPerf50.cost + pPerf50.unspent === pPerf50.budget
+  && pPerf50.allocation.length > 0,
+  JSON.stringify({ ms: perfMs, b10: [pPerf10.cost, pPerf10.unspent, pPerf10.allocation.length], b50: [pPerf50.cost, pPerf50.unspent, pPerf50.allocation.length] }));
+// Round-32: focused-ball pill counts that ball's echo occurrences (one per
+// lag), matching the chips listed beside it instead of collapsing to 1.
+const timelineSrc = fs.readFileSync(new URL('../src/toto/SnakesLaddersTimeline.jsx', import.meta.url), 'utf8');
+check('timeline focused-ball echoCount counts that ball\'s echo occurrences',
+  /row\.links\.filter\(\(lk\) => lk\.num === focusedBall\)\.length/.test(timelineSrc)
+  && !/new Set\(row\.links\.filter/.test(timelineSrc),
+  'source check');
+// Round-37/38: the inspector never auto-selects a draw outside the current
+// results, an open Repeat-Chain trace renders and closes independently of draw
+// selection, and the jump affordance belongs to an explicit selection only.
+// The decisions live in a pure helper, so the interaction states are tested as
+// behaviour (R2 round-37: a source-string check passed while an open trace
+// vanished on an empty search).
+const row4241 = { draw: { drawNo: 4241 } };
+const row4240 = { draw: { drawNo: 4240 } };
+const row3892 = { draw: { drawNo: 3892 } };
+const tiMap = new Map([[4241, row4241], [4240, row4240], [3892, row3892]]);
+const tiEmptyReversed = timelineInspectorState({ selectedDrawNo: null, rowByNo: tiMap, filteredRows: [], renderedRows: [], visibleRows: [], viewMode: 'reversed', focusedBall: null });
+const tiEmptyTrace = timelineInspectorState({ selectedDrawNo: null, rowByNo: tiMap, filteredRows: [], renderedRows: [], visibleRows: [], viewMode: 'reversed', focusedBall: 48 });
+const tiTraceOnPage = timelineInspectorState({ selectedDrawNo: null, rowByNo: tiMap, filteredRows: [row4241], renderedRows: [row4241], visibleRows: [row4241], viewMode: 'snakes', focusedBall: 48 });
+const tiExplicitExcluded = timelineInspectorState({ selectedDrawNo: 4240, rowByNo: tiMap, filteredRows: [], renderedRows: [], visibleRows: [], viewMode: 'reversed', focusedBall: null });
+const tiOverview = timelineInspectorState({ selectedDrawNo: null, rowByNo: tiMap, filteredRows: [row4241], renderedRows: [row4241], visibleRows: [row4241], viewMode: 'snakes', focusedBall: null });
+const tiFloorSnakes = timelineInspectorState({ selectedDrawNo: null, rowByNo: tiMap, filteredRows: [row3892], renderedRows: [row3892], visibleRows: [row3892], viewMode: 'snakes', focusedBall: null });
+check('timeline inspector state: empty search selects nothing; an open trace still renders, can close and floats to the mobile top slot',
+  tiEmptyReversed.selectedRow === null && tiEmptyReversed.explicitRow === null && tiEmptyReversed.selectedVisible === false
+  && tiEmptyReversed.canJumpToSelected === false && tiEmptyReversed.chainActive === false && tiEmptyReversed.mobileTopSlot === false
+  && tiEmptyTrace.selectedRow === null && tiEmptyTrace.chainActive === true && tiEmptyTrace.mobileTopSlot === true
+  && tiEmptyTrace.closeTraceLabel === 'Close trace'
+  && tiTraceOnPage.selectedRow === row4241 && tiTraceOnPage.selectedVisible === true && tiTraceOnPage.chainActive === true
+  && tiTraceOnPage.mobileTopSlot === false && tiTraceOnPage.closeTraceLabel === 'Back to Draw #4241',
+  JSON.stringify({ empty: tiEmptyReversed.selectedRow, trace: [tiEmptyTrace.chainActive, tiEmptyTrace.mobileTopSlot, tiEmptyTrace.closeTraceLabel], onPage: [tiTraceOnPage.mobileTopSlot, tiTraceOnPage.closeTraceLabel] }));
+check('timeline inspector state: explicit selection outside the filter keeps the jump; normal overview and floor-row search follow results',
+  tiExplicitExcluded.explicitRow === row4240 && tiExplicitExcluded.selectedRow === row4240
+  && tiExplicitExcluded.selectedVisible === false && tiExplicitExcluded.canJumpToSelected === true
+  && tiExplicitExcluded.mobileTopSlot === true && tiExplicitExcluded.closeTraceLabel === 'Back to Draw #4240'
+  && tiOverview.selectedRow === row4241 && tiOverview.explicitRow === null && tiOverview.selectedVisible === true
+  && tiOverview.canJumpToSelected === false && tiOverview.mobileTopSlot === false
+  && tiFloorSnakes.selectedRow === row3892 && tiFloorSnakes.selectedVisible === true && tiFloorSnakes.canJumpToSelected === false,
+  JSON.stringify({ explicit: [tiExplicitExcluded.canJumpToSelected, tiExplicitExcluded.mobileTopSlot], overview: [tiOverview.selectedRow?.draw.drawNo, tiOverview.canJumpToSelected] }));
+check('timeline component wires the state helper: chain rendering is independent of selectedRow; top slot and close label come from the helper',
+  timelineSrc.includes("import { timelineInspectorState } from './timelineInspector.js';")
+  && timelineSrc.includes('timelineInspectorState({')
+  && timelineSrc.includes('{chainActive ? (() => {')
+  && timelineSrc.includes('{mobileTopSlot && !isDesktop ? <div ref={setMobileInspectorSlot} /> : null}')
+  && timelineSrc.includes('{closeTraceLabel}')
+  && timelineSrc.includes('{explicitRow && !selectedVisible && (')
+  && !timelineSrc.includes('effectiveFocusedBall !== null && selectedRow')
+  && !timelineSrc.includes('filteredRows[0] || viewRows[0]'),
+  'source check');
+// Round-38 (R2 round-37): the overview hero subtitle appends the tie count
+// independently of the family label (the corrected overview always supplies
+// the exact number's own family, which used to hide the "+N tied" disclosure).
+const insightsSrc = fs.readFileSync(new URL('../src/fourd/InsightsExplorer.jsx', import.meta.url), 'utf8');
+check('insights hero subtitle appends the overview tie count independently of the family label',
+  insightsSrc.includes("${heroFamily ? ` · Fam ${heroFamily.familyKey}` : ''}${!linkedFocus?.isFocused && topExactTied > 1 ? ` · +${topExactTied - 1} tied` : ''}")
+  && !insightsSrc.includes("${heroFamily ? ` · Fam ${heroFamily.familyKey}` : (!linkedFocus?.isFocused"),
+  'source check');
 // Regression (critic finding 2): min_variance ranks by SD PER DOLLAR — a $24
-// System entry (SD ≈ 119 → 4.96/$) must outscore a $1 Ordinary (SD 24.28/$).
+// System entry (exact SD ≈ 118.83 → 4.95/$) must outscore a $1 Ordinary (SD 24.28/$).
 const pMinVar = plan({
   budget: 24,
   candidates: [
@@ -308,7 +791,7 @@ const pMinVar = plan({
   ],
   mode: 'min_variance',
 });
-check('min_variance: system entry ranks first (SD/$ 4.96 vs 24.28), spends exactly $24',
+check('min_variance: system entry ranks first (SD/$ 4.95 vs 24.28), spends exactly $24',
   pMinVar.allocation.length === 1 && pMinVar.allocation[0].betType === 'system'
   && pMinVar.cost === 24 && pMinVar.unspent === 0,
   JSON.stringify(pMinVar.allocation.map(a => a.betType)));
@@ -364,13 +847,36 @@ console.log('\n== portfolioStats ==');
 const ps = portfolioStats([{ number: '1234', betType: 'ordinary', pool: 'big', stake: 1 }]);
 check('single ordinary entry: EV 0.659, SD 24.2841, P 0.23%',
   ps.ev === 0.659 && close(ps.sd, 24.2841, 0.005) && close(ps.pAnyPrize, 0.0023, 1e-8));
+const duplicateBig = { number: '1234', betType: 'ordinary', pool: 'big', stake: 1 };
+const psDuplicates = portfolioStats([duplicateBig, duplicateBig]);
+const psDouble = portfolioStats([{ ...duplicateBig, stake: 2 }]);
+check('duplicate Ordinary Big stakes match one $2 entry (SD $48.57)',
+  close(psDuplicates.sd, 48.57, 0.005) && close(psDuplicates.sd, psDouble.sd, 1e-12)
+  && psDuplicates.cost === psDouble.cost && psDuplicates.ev === psDouble.ev,
+  `duplicate SD ${psDuplicates.sd}, single SD ${psDouble.sd}`);
+// One number in both pools shares its winning tier: top-3 payouts add to
+// 5000/3000/1290, while Big alone pays 250/60 on the remaining tiers.
+const psBigSmall = portfolioStats([duplicateBig, { ...duplicateBig, pool: 'small' }]);
+check('same-number Ordinary Big + Small: exact SD 60.2576 ($60.26)',
+  close(psBigSmall.sd, 60.257571, 0.000005) && psBigSmall.cost === 2
+  && close(psBigSmall.ev, 1.239, 1e-12) && psBigSmall.distinctNumbers === 1
+  && psBigSmall.pAnyPrize === ps.pAnyPrize,
+  `got SD ${psBigSmall.sd.toFixed(6)}, EV ${psBigSmall.ev}`);
 const psRoll = portfolioStats([{ number: '5730', betType: 'roll', pool: 'big', stake: 1, position: 3 }]);
-check('roll entry: EV = 10 × 0.659, cost $10, 10 distinct numbers',
-  close(psRoll.ev, 6.59, 1e-9) && psRoll.cost === 10 && psRoll.distinctNumbers === 10);
+check('roll entry: EV = 10 × 0.659, exact SD 76.755779, cost $10, 10 distinct numbers',
+  close(psRoll.ev, 6.59, 1e-9) && close(psRoll.sd, 76.755779, 0.001)
+  && psRoll.cost === 10 && psRoll.distinctNumbers === 10,
+  `got SD ${psRoll.sd.toFixed(6)}`);
+const psSystem = portfolioStats([{ number: '1234', betType: 'system', pool: 'big', stake: 1 }]);
+check('system 1234 Big $1: exact SD 118.826192 for 24 overlapping perms, cost $24',
+  close(psSystem.sd, 118.826192, 0.001) && close(psSystem.ev, 24 * 0.659, 1e-9)
+  && psSystem.cost === 24 && psSystem.distinctNumbers === 24,
+  `got SD ${psSystem.sd.toFixed(6)}`);
 const psIbet = portfolioStats([{ number: '1234', betType: 'ibet', pool: 'big', stake: 1 }]);
-check('ibet-24 entry: EV 0.6576, SD 4.8695, 24 distinct, cost $1',
-  close(psIbet.ev, 0.6576, 1e-9) && close(psIbet.sd, 4.8695, 0.005)
-  && psIbet.distinctNumbers === 24 && psIbet.cost === 1);
+check('ibet-24 entry: EV 0.6576, SD 4.906168, 24 distinct, cost $1',
+  close(psIbet.ev, 0.6576, 1e-9) && close(psIbet.sd, 4.906168, 0.005)
+  && psIbet.distinctNumbers === 24 && psIbet.cost === 1,
+  `got SD ${psIbet.sd.toFixed(6)}`);
 // Regression (critic finding 3): iBet on a one-perm number cannot be placed
 // (clause 2.5) — it must contribute zero cost, zero EV and no coverage, never
 // a free iBet-24 bet.
@@ -393,6 +899,37 @@ const psSys1 = portfolioStats([{ number: '7777', betType: 'system', pool: 'big',
 check("portfolioStats system '7777' (not offered): cost 0, EV 0, no coverage",
   psSys1.cost === 0 && psSys1.ev === 0 && psSys1.distinctNumbers === 0 && psSys1.pAnyPrize === 0,
   JSON.stringify(psSys1));
+const psInvalid = portfolioStats([
+  null,
+  { number: '1234', betType: 'bogus', pool: 'big', stake: 1 },
+  { number: '1234', betType: 'ordinary', pool: 'mega', stake: 1 },
+  { number: 'abcd', betType: 'ordinary', pool: 'big', stake: 1 },
+  { number: '1234', betType: 'ordinary', pool: 'big', stake: 0 },
+  { number: '1234', betType: 'ordinary', pool: 'big', stake: -5 },
+  { number: '1234', betType: 'roll', pool: 'big', stake: 1, position: 4 },
+]);
+check('portfolioStats silently drops malformed/invalid entries (cost 0, EV 0, coverage 0)',
+  psInvalid.cost === 0 && psInvalid.ev === 0 && psInvalid.sd === 0
+  && psInvalid.distinctNumbers === 0 && psInvalid.pAnyPrize === 0,
+  JSON.stringify(psInvalid));
+// Cost order-independence: identical entries differing only in drawDays sum
+// each original entry's cost ($1×1 + $1×3 = $4) regardless of order, while
+// EV/SD/pAnyPrize/distinctNumbers stay order-independent.
+const psDays13 = portfolioStats([
+  { ...duplicateBig, drawDays: 1 },
+  { ...duplicateBig, drawDays: 3 },
+]);
+const psDays31 = portfolioStats([
+  { ...duplicateBig, drawDays: 3 },
+  { ...duplicateBig, drawDays: 1 },
+]);
+check('portfolioStats cost order-independent for identical entries differing only in drawDays ($1×1 + $1×3 = $4)',
+  psDays13.cost === 4 && psDays31.cost === 4
+  && psDays13.ev === psDays31.ev && psDays13.sd === psDays31.sd
+  && psDays13.pAnyPrize === psDays31.pAnyPrize && psDays13.distinctNumbers === psDays31.distinctNumbers
+  && close(psDays13.ev, 1.318, 1e-12) && close(psDays13.sd, 48.57, 0.005)
+  && psDays13.distinctNumbers === 1 && psDays13.pAnyPrize === ps.pAnyPrize,
+  JSON.stringify({ a: psDays13, b: psDays31 }));
 const tbSys = replay({
   entries: [{ number: '7777', betType: 'system', pool: 'big', stake: 1 }],
   draws: FOURD_SEED_DRAWS,
@@ -495,6 +1032,26 @@ check('slipSummary ordinary+iBet on 1234: union coverage = 24 perms (NO double-c
   JSON.stringify({ d: ssDual.distinctNumbers, c: ssDual.cost }));
 check('slipSummary pAnyPrize = exact hypergeometric @ 24 distinct',
   close(ssDual.pAnyPrize, pAnyPrize(24), 1e-12));
+const ssMixed = slipSummary({ number: '1234', legs: [
+  { type: 'ordinary', big: 1, small: 0 }, { type: 'ibet', big: 0, small: 1 },
+] });
+check('mixed Ordinary Big + iBet Small: any-prize chance ≈ 0.9170%',
+  close(ssMixed.pAnyPrize, 0.009170, 0.0001), `got ${(ssMixed.pAnyPrize * 100).toFixed(4)}%`);
+check('pAnyPrizeMixed all-Big matches pAnyPrize(24, big)',
+  close(pAnyPrizeMixed(24, 24), pAnyPrize(24, 'big'), 1e-12));
+check('pAnyPrizeMixed all-Small matches pAnyPrize(24, small)',
+  close(pAnyPrizeMixed(0, 24), pAnyPrize(24, 'small'), 1e-12));
+const ssIdenticalPools = slipSummary({ number: '1234', legs: [{ type: 'ordinary', big: 1, small: 1 }] });
+check('identical Big & Small coverage matches pAnyPrize(1, big)',
+  close(ssIdenticalPools.pAnyPrize, pAnyPrize(1, 'big'), 1e-12));
+const ssSpendSplit = slipSummary({ number: '8885', legs: [
+  { type: 'system', big: 1, small: 0 }, { type: 'roll', big: 0, small: 1 },
+] });
+check('slipSummary bigSpend/smallSpend on System 8885 ($4 Big) + Roll ($10 Small)',
+  ssSpendSplit.bigSpend === 4 && ssSpendSplit.smallSpend === 10 && ssSpendSplit.costPerDraw === 14);
+const ssSys1234 = slipSummary({ number: '1234', legs: [{ type: 'system', big: 1, small: 0 }] });
+check('slipSummary bigSpend on System 1234 = $24, smallSpend = $0',
+  ssSys1234.bigSpend === 24 && ssSys1234.smallSpend === 0);
 const ssPools = slipSummary({ number: '1234', legs: [{ type: 'ordinary', big: 2, small: 1 }] });
 check('slipSummary dual-pool ordinary {2,1}: cost $3, upTo $7,000, EV = 2×0.659 + 0.580',
   ssPools.costPerDraw === 3 && ssPools.upTo === 7000
@@ -586,6 +1143,220 @@ check('unknown leg type lowers to NOTHING (no free coverage / phantom pricing)',
 check('legEmpty floors fractional stakes (agrees with legEntries)',
   legEmpty({ big: 0.5, small: 0 }) === true && legEmpty({ big: 0, small: 0.9 }) === true
   && legEmpty({ big: 1, small: 0 }) === false);
+
+console.log('\n== slip.js — deep slip projections (frontier / combined payouts / replay curve) ==');
+
+// -- slipFrontier: per-$1 reference-pool comparison across all bet types.
+const fBig = slipFrontier({ number: '1234', legs: [{ type: 'ordinary', big: 2, small: 0 }] });
+check('slipFrontier 1234 Big-only: reference big, not mixed, not empty',
+  fBig.referencePool === 'big' && fBig.isMixed === false && fBig.isEmpty === false
+  && fBig.number === '1234', JSON.stringify(fBig.referencePool));
+check('slipFrontier 1234 Big-only rows: ordinary on-slip $1/1 covered, system $24/24, ibet $1/24, roll $10/10',
+  fBig.rows.length === 4
+  && fBig.rows[0].unitCost === 1 && fBig.rows[0].distinctCovered === 1
+  && fBig.rows[1].unitCost === 24 && fBig.rows[1].distinctCovered === 24
+  && fBig.rows[2].unitCost === 1 && fBig.rows[2].distinctCovered === 24
+  && fBig.rows[3].unitCost === 10 && fBig.rows[3].distinctCovered === 10
+  && fBig.rows[0].activeOnSlip === true && fBig.rows[1].activeOnSlip === false,
+  JSON.stringify(fBig.rows.map(r => [r.type, r.unitCost, r.distinctCovered, r.activeOnSlip])));
+check('slipFrontier per-$1 stats agree with verified anchors (Ordinary Big p 0.23%, rtp 0.659, sd/$ 24.28)',
+  fBig.rows[0].offered === true
+  && close(fBig.rows[0].pAnyPrize, 0.0023, 1e-9) && close(fBig.rows[0].rtpPerDollar, 0.659, 1e-12)
+  && close(fBig.rows[0].sdPerDollar, 24.2832, 0.001) && fBig.rows[0].maxFirstPrize === 2000
+  && close(fBig.rows[1].sdPerDollar, 4.951091, 0.001) && fBig.rows[1].maxFirstPrize === 2000
+  && close(fBig.rows[2].sdPerDollar, 4.906168, 0.001) && fBig.rows[2].maxFirstPrize === 83
+  && fBig.rows[3].maxFirstPrize === 2000, JSON.stringify(fBig.rows.map(r => [
+    r.sdPerDollar, r.rtpPerDollar, r.pAnyPrize, r.maxFirstPrize])));
+
+const fSmall = slipFrontier({ number: '5678', legs: [{ type: 'ordinary', big: 0, small: 3 }] });
+check('slipFrontier Small-only slip: reference pool = small, rows priced on Small $1 unit',
+  fSmall.referencePool === 'small' && fSmall.isMixed === false && fSmall.isEmpty === false
+  && fSmall.rows[0].unitCost === 1 && fSmall.rows[0].maxFirstPrize === 3000
+  && fSmall.rows[0].activeOnSlip === true
+  && close(fSmall.rows[0].rtpPerDollar, 0.58, 1e-12)
+  && close(fSmall.rows[0].pAnyPrize, pAnyPrize(1, 'small'), 1e-12),
+  JSON.stringify({ ref: fSmall.referencePool, r0: fSmall.rows[0] }));
+
+const fMixed = slipFrontier({
+  number: '1234',
+  legs: [{ type: 'ordinary', big: 1, small: 0 }, { type: 'ibet', big: 0, small: 1 }],
+});
+check('slipFrontier mixed slip: isMixed=true, falls back to Big reference unit with mixed-pool note data',
+  fMixed.referencePool === 'big' && fMixed.isMixed === true && fMixed.isEmpty === false
+  && fMixed.rows.find(r => r.type === 'ordinary').activeOnSlip === true
+  && fMixed.rows.find(r => r.type === 'ibet').activeOnSlip === true,
+  JSON.stringify({ ref: fMixed.referencePool, mixed: fMixed.isMixed }));
+
+const fEmpty = slipFrontier({ number: '1234', legs: [{ type: 'ordinary', big: 0, small: 0 }] });
+check('slipFrontier empty slip: isEmpty=true, reference pool big, no leg active',
+  fEmpty.isEmpty === true && fEmpty.isMixed === false && fEmpty.referencePool === 'big'
+  && fEmpty.rows.every(r => r.activeOnSlip === false));
+
+const fRule25 = slipFrontier({ number: '1111', legs: [] });
+check('slipFrontier 1111: System and iBet flagged offered=false with Rule 2.5 nulls',
+  fRule25.rows.find(r => r.type === 'system').offered === false
+  && fRule25.rows.find(r => r.type === 'ibet').offered === false
+  && fRule25.rows.find(r => r.type === 'system').unitCost === null
+  && fRule25.rows.find(r => r.type === 'system').pAnyPrize === null
+  && fRule25.rows.find(r => r.type === 'system').sdPerDollar === null
+  && fRule25.rows.find(r => r.type === 'system').distinctCovered === 0
+  && fRule25.rows.find(r => r.type === 'ibet').maxFirstPrize === null
+  && fRule25.rows.find(r => r.type === 'ordinary').offered === true);
+
+// -- slipCombinedPayouts: per-winning-slot single-tier sums across active legs.
+const cpMix0 = slipCombinedPayouts({ number: '4418', legs: [{ type: 'ordinary', big: 1, small: 0 }] });
+check('slipCombinedPayouts: Starter/Consolation rows are labelled per slot and hold single-slot amounts ($250 / $60 Big Ordinary)',
+  cpMix0.tiers[3].label === 'Starter (per slot)' && cpMix0.tiers[3].big === 250
+  && cpMix0.tiers[4].label === 'Consolation (per slot)' && cpMix0.tiers[4].big === 60
+  && legPayoutTable({ type: 'ordinary' }, '1234').map(r => r.label).slice(3).join('|') === 'Starter (per slot)|Consolation (per slot)',
+  JSON.stringify(cpMix0.tiers.slice(3)));
+check('slipCombinedPayouts: 4418 Ordinary Big $1 Starter row stays single-slot $250 while payoutFor pays $500 on a twice-listed starter draw',
+  cpMix0.tiers[3].big === 250 && payoutFor('4418', dDup, 'ordinary', 1, 'big') === 500,
+  JSON.stringify({ row: cpMix0.tiers[3], paid: payoutFor('4418', dDup, 'ordinary', 1, 'big') }));
+const cpMix = slipCombinedPayouts({ number: '1234', legs: [{ type: 'ordinary', big: 1, small: 0 }, { type: 'ibet', big: 0, small: 1 }] });
+check('slipCombinedPayouts 1234 Ord Big $1 + iBet Small $1: 1st prize big 2000, small 125, total 2125',
+  cpMix.tiers[0].label === '1st prize' && cpMix.tiers[0].big === 2000
+  && cpMix.tiers[0].small === 125 && cpMix.tiers[0].total === 2125,
+  JSON.stringify(cpMix.tiers[0]));
+check('slipCombinedPayouts: maxCombined = 1st-prize total (one 1st-prize slot, not ×perms/×Roll numbers)',
+  cpMix.maxCombined === 2125 && cpMix.tiers.map(t => t.total).join(',') === '2125,1083,523,250,60',
+  JSON.stringify(cpMix.tiers));
+check('slipCombinedPayouts: never multiplies a System Big $1 by its 24 perms (1st prize = 2000)',
+  slipCombinedPayouts({ number: '1234', legs: [{ type: 'system', big: 1, small: 0 }] }).tiers[0].big === 2000,
+  JSON.stringify(slipCombinedPayouts({ number: '1234', legs: [{ type: 'system', big: 1, small: 0 }] }).tiers[0]));
+check('slipCombinedPayouts: byLeg carries cost, covered count and pool presence flags',
+  cpMix.byLeg.length === 2
+  && cpMix.byLeg[0].type === 'ordinary' && cpMix.byLeg[0].costPerDraw === 1
+  && cpMix.byLeg[0].perms === 1 && cpMix.byLeg[0].hasBig === true && cpMix.byLeg[0].hasSmall === false
+  && cpMix.byLeg[1].type === 'ibet' && cpMix.byLeg[1].perms === 24 && cpMix.byLeg[1].hasBig === false && cpMix.byLeg[1].hasSmall === true
+  && slipCombinedPayouts({ number: '1234', legs: [{ type: 'roll', big: 1, small: 0 }] }).byLeg[0].perms === 10,
+  JSON.stringify(cpMix.byLeg.map(l => [l.type, l.costPerDraw, l.perms, l.hasBig, l.hasSmall])));
+// Round-32: byLeg no longer carries per-leg sums across mutually exclusive tiers.
+check('slipCombinedPayouts: byLeg entries omit impossible multi-tier sums (big/small/total)',
+  cpMix.byLeg.every(l => !('big' in l) && !('small' in l) && !('total' in l))
+  && cpMix.byLeg[0].rows.length === 5,
+  JSON.stringify(cpMix.byLeg.map(l => Object.keys(l))));
+check('slipCombinedPayouts: null $0 pool cells and absent Small starter/consolation stay null',
+  cpMix.byLeg[0].rows.every(r => r.small === null)
+  && cpMix.byLeg[0].rows[3].big === 250 && cpMix.byLeg[1].rows[3].big === null
+  && cpMix.byLeg[1].rows[3].small === null,
+  JSON.stringify(cpMix.byLeg));
+const cpEmpty = slipCombinedPayouts({ number: '0000', legs: [
+  { type: 'ordinary', big: 2, small: 1 },         // offered, active
+  { type: 'system', big: 1, small: 0 },           // Rule 2.5 on 0000 -> filtered
+  { type: 'roll', big: 0, small: 0 },             // empty -> filtered
+] });
+check('slipCombinedPayouts: empty and not-offered legs filtered out (0000 System dropped, empty Roll dropped)',
+  cpEmpty.byLeg.length === 1 && cpEmpty.byLeg[0].type === 'ordinary'
+  && cpEmpty.maxCombined === (2 * 2000 + 1 * 3000)
+  && cpEmpty.tiers[0].total === 7000 && cpEmpty.tiers[3].total === 500,
+  JSON.stringify(cpEmpty.tiers));
+const cpFrac = slipCombinedPayouts({ number: '1234', legs: [{ type: 'ordinary', big: 1.7, small: 0 }] });
+check('slipCombinedPayouts: normalizes fractional stakes via legStakes (1.7 -> $1, 1st prize $2000)',
+  cpFrac.byLeg.length === 1 && cpFrac.byLeg[0].costPerDraw === 1
+  && cpFrac.tiers[0].big === 2000 && cpFrac.maxCombined === 2000,
+  JSON.stringify(cpFrac));
+
+const cpCover = slipCombinedPayouts({ number: '7340', legs: [{ type: 'ordinary', big: 1, small: 0 }, { type: 'system', big: 0, small: 1 }] });
+check('slipCombinedPayouts: 7340 Ord Big $1 + System Small $1 — 1st prize total $5000 is the exact-number maximum; the other 23 arrangements pay only the System $3000',
+  cpCover.tiers[0].total === 5000 && cpCover.tiers[0].totalMin === 3000
+  && cpCover.tiers[0].outcomes.length === 2
+  && cpCover.tiers[0].outcomes[0].numbers === 1 && cpCover.tiers[0].outcomes[0].total === 5000
+  && cpCover.tiers[0].outcomes[1].numbers === 23 && cpCover.tiers[0].outcomes[1].total === 3000,
+  JSON.stringify(cpCover.tiers[0]));
+check('slipCombinedPayouts: coverage outcomes — 1234 Ord Big $1 + iBet Small $1: 1st $2125 for the exact number, $125 for the other 23 permutations',
+  cpMix.tiers[0].total === 2125 && cpMix.tiers[0].totalMin === 125
+  && cpMix.tiers[0].outcomes.length === 2
+  && cpMix.tiers[0].outcomes[0].numbers === 1 && cpMix.tiers[0].outcomes[1].numbers === 23
+  && cpMix.tiers[0].outcomes[1].total === 125,
+  JSON.stringify(cpMix.tiers[0].outcomes));
+check('slipCombinedPayouts: a single-coverage slip has one outcome per tier and totalMin equals its total',
+  cpMix0.tiers.every(t => t.outcomes.length === 1 && t.totalMin === t.total && t.outcomes[0].numbers === 1),
+  JSON.stringify(cpMix0.tiers.map(t => [t.total, t.totalMin, t.outcomes.length])));
+
+const cpBogus = slipCombinedPayouts({ number: '1234', legs: [{ type: 'ordinary', big: 1, small: 0 }, { type: 'bogus', big: 1, small: 0 }] });
+check('slipCombinedPayouts: unknown leg types are ignored like the replay lowering (bogus Big $1 adds no tier amount or outcome)',
+  cpBogus.byLeg.length === 1 && cpBogus.maxCombined === 2000
+  && cpBogus.tiers.every(t => t.outcomes.length === 1 && t.totalMin === t.total && t.outcomes[0].numbers === 1)
+  && cpBogus.tiers[0].total === 2000,
+  JSON.stringify({ byLeg: cpBogus.byLeg.length, max: cpBogus.maxCombined, tiers: cpBogus.tiers.map(t => [t.total, t.totalMin]) }));
+check('slipCombinedPayouts: coveredCount equals the union of covered numbers (Ordinary 1, 24-perm slips 24)',
+  cpMix0.coveredCount === 1 && cpCover.coveredCount === 24 && cpMix.coveredCount === 24 && cpBogus.coveredCount === 1,
+  JSON.stringify({ cpMix0: cpMix0.coveredCount, cpCover: cpCover.coveredCount, cpMix: cpMix.coveredCount, cpBogus: cpBogus.coveredCount }));
+
+// -- slipReplayCurve: single-replay derivative with chronological P&L points.
+const curveDraws = [
+  { drawNo: 5518, date: '05 Aug 2026', isSweepDay: true, '1st': '0715', '2nd': '0901', '3rd': '5730',
+    starter: Array(10).fill('2093'), consolation: Array(10).fill('1833') },
+  { drawNo: 5517, date: '02 Aug 2026', isSweepDay: false, '1st': '0715', '2nd': '7038', '3rd': '2268',
+    starter: Array(10).fill('0051'), consolation: Array(10).fill('0179') },
+  { drawNo: 5516, date: '01 Aug 2026', isSweepDay: false, '1st': '3052', '2nd': '0462', '3rd': '0631',
+    starter: Array(10).fill('2182'), consolation: Array(10).fill('0267') },
+];
+const curve = slipReplayCurve({ number: '0715', legs: [{ type: 'ordinary', big: 1, small: 0 }], draws: curveDraws, excludeSweep: true });
+const curveReplayCtrl = slipReplay({ number: '0715', legs: [{ type: 'ordinary', big: 1, small: 0 }], draws: curveDraws, excludeSweep: true });
+check('slipReplayCurve: chronological ascending drawNo (oldest first), one point per eligible draw',
+  curve.points.length === curveReplayCtrl.drawsPlayed
+  && curve.points[0].drawNo === 5516 && curve.points[1].drawNo === 5517
+  && curve.points.every((p, i) => i === 0 || curve.points[i - 1].drawNo < p.drawNo),
+  JSON.stringify(curve.points.map(p => p.drawNo)));
+check('slipReplayCurve: cumulative running sum and sweep day excluded',
+  curve.points[0].netDelta === -1 && curve.points[0].cumulativeNet === -1
+  && curve.points[1].cumulativeNet === 1998 && curve.points[1].netDelta === 2000 - curve.points[1].costPerDraw
+  && !curve.points.some(p => p.drawNo === 5518),
+  JSON.stringify(curve.points));
+check('slipReplayCurve: finalNet parity with replayResult.net; min/max/peak drawn from points',
+  curve.finalNet === curveReplayCtrl.net && curve.maxNet === 1998 && curve.minNet === -1
+  && curve.peakDraw.drawNo === 5517 && curve.peakDraw.cumulativeNet === 1998,
+  JSON.stringify({ f: curve.finalNet, mx: curve.maxNet, mn: curve.minNet, pk: curve.peakDraw }));
+check('slipReplayCurve: hitRows newest-first, leg-tagged with pool and hit count',
+  curve.hitRows.length === 1 && curve.hitRows[0].drawNo === 5517
+  && curve.hitRows[0].legs.length === 1
+  && curve.hitRows[0].legs[0].type === 'ordinary' && curve.hitRows[0].legs[0].pool === 'big'
+  && curve.hitRows[0].legs[0].won === 2000 && curve.hitRows[0].legs[0].hits === 1,
+  JSON.stringify(curve.hitRows));
+check('slipReplayCurve: empty draws -> zero points, finalNet 0 matching replay, no peak',
+  (() => { const c0 = slipReplayCurve({ number: '0715', legs: [{ type: 'ordinary', big: 1, small: 0 }], draws: [] });
+    return c0.points.length === 0 && c0.finalNet === 0 && c0.peakDraw === null
+      && c0.minNet === 0 && c0.maxNet === 0 && c0.hitRows.length === 0; })());
+check('slipReplayCurve: all-miss slip returns peakDraw === null (never a losing draw)',
+  (() => { const cMiss = slipReplayCurve({ number: '1111', legs: [{ type: 'ordinary', big: 1, small: 0 }], draws: curveDraws, excludeSweep: true });
+    return cMiss.points.length === 2 && cMiss.hitRows.length === 0
+      && cMiss.finalNet === -2 && cMiss.maxNet === -1 && cMiss.peakDraw === null; })());
+// excludeSweep toggle: same fixture including the sweep draw.
+const curveAll = slipReplayCurve({ number: '0715', legs: [{ type: 'ordinary', big: 1, small: 0 }], draws: curveDraws, excludeSweep: false });
+const curveAllCtrl = slipReplay({ number: '0715', legs: [{ type: 'ordinary', big: 1, small: 0 }], draws: curveDraws, excludeSweep: false });
+check('slipReplayCurve excludeSweep=false: includes sweep draw 5518 ($2000 1st), finalNet matches replay',
+  curveAll.points.length === 3 && curveAll.points.some(p => p.drawNo === 5518)
+  && curveAll.finalNet === curveAllCtrl.net && curveAll.finalNet === 3997
+  && curveAll.peakDraw.drawNo === 5518 && curveAll.peakDraw.won === 2000
+  && curveAll.hitRows.some(r => r.drawNo === 5518),
+  JSON.stringify({ f: curveAll.finalNet, pts: curveAll.points.map(p => p.drawNo) }));
+// Multi-leg curve: two legs winning on the same draw merge into one curve point
+// and one hit row carrying both leg+pool entries.
+const curveMultiLegs = [{ type: 'ordinary', big: 1, small: 0 }, { type: 'ibet', big: 1, small: 0 }];
+const curveMulti = slipReplayCurve({ number: '0715', legs: curveMultiLegs, draws: curveDraws, excludeSweep: true });
+const curveMultiReplay = slipReplay({ number: '0715', legs: curveMultiLegs, draws: curveDraws, excludeSweep: true });
+check('slipReplayCurve multi-leg: draw 5517 merges Ordinary Big 1st $2000 + iBet-24 Big 1st $83 = $2083, costPerDraw 2',
+  curveMulti.points.length === 2
+  && curveMulti.points.every(p => p.costPerDraw === 2)
+  && curveMulti.points[0].drawNo === 5516 && curveMulti.points[0].cumulativeNet === -2
+  && curveMulti.points[1].drawNo === 5517 && curveMulti.points[1].won === 2083
+  && curveMulti.points[1].netDelta === 2081 && curveMulti.points[1].cumulativeNet === 2079,
+  JSON.stringify(curveMulti.points));
+check('slipReplayCurve multi-leg: cumulative/final net parity with slipReplay on the same legs',
+  curveMulti.finalNet === curveMultiReplay.net && curveMulti.net === curveMultiReplay.net
+  && curveMulti.staked === curveMultiReplay.staked && curveMulti.won === curveMultiReplay.won
+  && curveMulti.won === 2083 && curveMultiReplay.net === 2079
+  && curveMulti.points[curveMulti.points.length - 1].cumulativeNet === curveMultiReplay.net,
+  JSON.stringify({ finalNet: curveMulti.finalNet, replayNet: curveMultiReplay.net }));
+check('slipReplayCurve multi-leg: hitRows for 5517 contain both leg/pool entries with summed winnings',
+  curveMulti.hitRows.length === 1 && curveMulti.hitRows[0].drawNo === 5517
+  && curveMulti.hitRows[0].won === 2083 && curveMulti.hitRows[0].legs.length === 2
+  && curveMulti.hitRows[0].legs.some(l => l.type === 'ordinary' && l.pool === 'big' && l.won === 2000 && l.hits === 1)
+  && curveMulti.hitRows[0].legs.some(l => l.type === 'ibet' && l.pool === 'big' && l.won === 83 && l.hits === 1)
+  && curveMulti.hitRows[0].legs.reduce((s, l) => s + l.won, 0) === 2083,
+  JSON.stringify(curveMulti.hitRows));
 
 console.log('\n== slip.js — betGrid state transitions (button grid) ==');
 
@@ -690,9 +1461,11 @@ check("rebalance 'odds' on 8888 (iBet selected): 'not_offered' — ordinary stak
 check("rebalance 'odds' on 0000: also 'not_offered'",
   rebalanceBetGrid(g5, 'odds', '0000').status === 'not_offered');
 const g5OnlyIbet = setBetStake(toggleBetType(g0, 'ibet'), 'ibet', 'big', 5);
-check("rebalance 'odds' on 8888 with ONLY funded iBet: 'not_offered' takes precedence over 'empty'",
-  rebalanceBetGrid(g5OnlyIbet, 'odds', '8888').status === 'not_offered');
+check("rebalance 'odds' on 8888 with ONLY unpriced iBet (cost $0): 'empty' takes precedence over 'not_offered'",
+  rebalanceBetGrid(g5OnlyIbet, 'odds', '8888').status === 'empty');
 const rEmpty = rebalanceBetGrid(g0, 'odds', '8885');
+check("rebalance 'odds' with no active money on a one-perm number (1111) returns 'empty', not 'not_offered'",
+  rebalanceBetGrid(g0, 'odds', '1111').status === 'empty' && rebalanceBetGrid(g0, 'odds', '1111').total === 0);
 check("rebalance with no active money returns 'empty' / total 0, grid unchanged",
   rEmpty.status === 'empty' && rEmpty.total === 0 && rEmpty.grid === g0);
 
@@ -735,6 +1508,29 @@ const r10 = rebalanceBetGrid((() => {
 check("rebalance 'both' rounds Big at 2/3: $7 -> $5 Big / $2 Small",
   r10.status === 'rebalanced' && r10.total === 7
   && r10.grid.ordinary.big === 5 && r10.grid.ordinary.small === 2);
+const gBothTiny = (() => {
+  let g = toggleBetType(g0, 'ordinary');
+  g = setBetStake(g, 'ordinary', 'small', 1);
+  return g;
+})();
+const rBothTiny = rebalanceBetGrid(gBothTiny, 'both', '8885');
+check("rebalance 'both' with $1 stake rounds to all Big ($1 Big / $0 Small) — UI must report the real allocation",
+  rBothTiny.status === 'rebalanced' && rBothTiny.total === 1
+  && rBothTiny.grid.ordinary.big === 1 && rBothTiny.grid.ordinary.small === 0);
+// R2 round-11: UI allocation copy must use per-draw spend, not unit stakes:
+// System Entry is ×24 perms, so unit stakes $2/$1 spend $48/$24.
+const gBothSys = (() => {
+  let g = toggleBetType(g0, 'system');
+  g = setBetStake(g, 'system', 'small', 3);
+  return g;
+})();
+const rBothSys = rebalanceBetGrid(gBothSys, 'both', '1234');
+const sBothSys = slipSummary({ number: '1234', legs: selectedLegsFromGrid(rBothSys.grid) });
+check("R2 round-11: 'both' on System Entry Small $3 conserves $72 spend and reports $48 Big / $24 Small",
+  rBothSys.status === 'rebalanced' && rBothSys.total === 72
+  && rBothSys.grid.system.big === 2 && rBothSys.grid.system.small === 1
+  && sBothSys.bigSpend === 48 && sBothSys.smallSpend === 24 && sBothSys.costPerDraw === 72,
+  JSON.stringify({ big: sBothSys.bigSpend, small: sBothSys.smallSpend, cost: sBothSys.costPerDraw }));
 check('rebalance never mutates the input grid',
   g6.ordinary.big === 1 && g6.ordinary.small === 2 && g6.system.big === 9 && g6.roll.big === 7);
 
@@ -750,6 +1546,127 @@ check("rebalance 'odds' on 8885 with iBet unselected: 'offer_ibet' with total �
   r7.status === 'offer_ibet' && r7.total === 3 && r7.grid === g7
   && r7.grid.ordinary.big === 2 && r7.grid.ordinary.small === 1,
   JSON.stringify({ s: r7.status, t: r7.total }));
+check("offer_ibet comparison on 8885 ordinary $3: 1 number -> iBet-4 4 perms (pAnyPrize(1) -> pAnyPrize(4))",
+  r7.currentDistinct === 1 && r7.candidateDistinct === 4
+  && close(r7.currentP, pAnyPrize(1), 1e-12) && close(r7.candidateP, pAnyPrize(4), 1e-12)
+  && r7.candidateP > r7.currentP,
+  JSON.stringify({ cp: r7.currentP, np: r7.candidateP, cd: r7.currentDistinct, nd: r7.candidateDistinct }));
+
+// -- R2 regression: Quick "Best odds of a win" must NEVER lower any-prize
+//    chance. 1112 Roll Big $1 = $10/draw covers 10 numbers (pAnyPrize(10) ≈
+//    2.28%); an all-in iBet Big $10 covers only its 4 perms (≈ 0.92%).
+const gRoll1112 = (() => {
+  let g = toggleBetType(g0, 'roll');
+  g = setBetStake(g, 'roll', 'big', 1);
+  return g;
+})();
+const rRoll1112 = rebalanceBetGrid(gRoll1112, 'odds', '1112');
+check("R2: rebalance 'odds' on 1112 Roll Big $1 ($10, 10 numbers): 'worse_ibet', grid unchanged",
+  rRoll1112.status === 'worse_ibet' && rRoll1112.total === 10 && rRoll1112.grid === gRoll1112
+  && rRoll1112.grid.roll.big === 1
+  && rRoll1112.currentDistinct === 10 && rRoll1112.candidateDistinct === 4
+  && close(rRoll1112.currentP, pAnyPrize(10), 1e-12)
+  && close(rRoll1112.candidateP, pAnyPrize(4), 1e-12)
+  && rRoll1112.currentP > rRoll1112.candidateP,
+  JSON.stringify({ s: rRoll1112.status, t: rRoll1112.total, cp: rRoll1112.currentP, np: rRoll1112.candidateP }));
+const gRoll1112IbetSel = toggleBetType(gRoll1112, 'ibet');
+const rRoll1112IbetSel = rebalanceBetGrid(gRoll1112IbetSel, 'odds', '1112');
+check("R2: rebalance 'odds' on 1112 with iBet selected: still 'worse_ibet', never moves spend",
+  rRoll1112IbetSel.status === 'worse_ibet' && rRoll1112IbetSel.total === 10
+  && rRoll1112IbetSel.grid === gRoll1112IbetSel
+  && rRoll1112IbetSel.grid.roll.big === 1 && rRoll1112IbetSel.grid.ibet.big === 0);
+
+// -- R2 round-8: "Best odds of a win" compares the same-price all-Big
+//    reshape too. 1112 Roll Small $1 ($10) is the judge's case: iBet Big covers
+//    only 4 perms (0.92%) while moving the same $10 to Roll Big covers 10 Big
+//    numbers (2.28%) — the window must move to Big, not offer iBet.
+const gRollSmall1112 = (() => {
+  let g = toggleBetType(g0, 'roll');
+  g = setBetStake(g, 'roll', 'small', 1);
+  return g;
+})();
+const rRollSmall1112 = rebalanceBetGrid(gRollSmall1112, 'odds', '1112');
+const rRollSmall1112CostAfter = slipSummary({ number: '1112', legs: selectedLegsFromGrid(rRollSmall1112.grid) }).costPerDraw;
+check("R2 round-8: odds on 1112 Roll Small $1 ($10): all-Big beats iBet — 'moved_to_big', spend conserved",
+  rRollSmall1112.status === 'moved_to_big' && rRollSmall1112.total === 10
+  && rRollSmall1112.grid !== gRollSmall1112
+  && rRollSmall1112.grid.roll.selected === true && rRollSmall1112.grid.roll.big === 1 && rRollSmall1112.grid.roll.small === 0
+  && rRollSmall1112CostAfter === 10
+  && close(rRollSmall1112.currentP, pAnyPrize(10, 'small'), 1e-12)
+  && close(rRollSmall1112.candidateP, pAnyPrize(4), 1e-12)
+  && close(rRollSmall1112.bigP, pAnyPrize(10), 1e-12)
+  && rRollSmall1112.bigP > rRollSmall1112.candidateP && rRollSmall1112.bigP > rRollSmall1112.currentP
+  && rRollSmall1112.bigDistinct === 10,
+  JSON.stringify({ s: rRollSmall1112.status, cp: rRollSmall1112.currentP, np: rRollSmall1112.candidateP, bp: rRollSmall1112.bigP }));
+check('R2 round-8: remainder of rRollSmall1112 (unused stake elsewhere) untouched',
+  rRollSmall1112.grid.ordinary.selected === gRollSmall1112.ordinary.selected
+  && rRollSmall1112.grid.ordinary.big === gRollSmall1112.ordinary.big
+  && rRollSmall1112.grid.ordinary.small === gRollSmall1112.ordinary.small
+  && gRollSmall1112.roll.small === 1 && gRollSmall1112.roll.big === 0);
+
+// -- R2 round-9: on a one-perm number iBet is not offered (clause 2.5), but
+//    all-Big is still a valid same-price move and must be evaluated.
+const gRollSmall1111 = (() => {
+  let g = toggleBetType(g0, 'roll');
+  g = setBetStake(g, 'roll', 'small', 1);
+  return g;
+})();
+const rRollSmall1111 = rebalanceBetGrid(gRollSmall1111, 'odds', '1111');
+check("R2 round-9: odds on 1111 Roll Small $1 ($10, iBet not offered): all-Big still moves — 'moved_to_big'",
+  rRollSmall1111.status === 'moved_to_big' && rRollSmall1111.total === 10
+  && rRollSmall1111.grid.roll.big === 1 && rRollSmall1111.grid.roll.small === 0
+  && rRollSmall1111.candidateP === null && rRollSmall1111.candidateDistinct === null
+  && close(rRollSmall1111.bigP, pAnyPrize(10), 1e-12) && rRollSmall1111.bigDistinct === 10
+  && close(rRollSmall1111.currentP, pAnyPrize(10, 'small'), 1e-12)
+  && rRollSmall1111.bigP > rRollSmall1111.currentP,
+  JSON.stringify({ s: rRollSmall1111.status, bp: rRollSmall1111.bigP, cp: rRollSmall1111.currentP }));
+const gRollBig1111 = (() => {
+  let g = toggleBetType(g0, 'roll');
+  g = setBetStake(g, 'roll', 'big', 1);
+  return g;
+})();
+const rRollBig1111 = rebalanceBetGrid(gRollBig1111, 'odds', '1111');
+check("R2 round-9: odds on 1111 Roll Big $1 (already all-Big, iBet not offered): 'not_offered', untouched",
+  rRollBig1111.status === 'not_offered' && rRollBig1111.grid === gRollBig1111
+  && rRollBig1111.total === 10 && rRollBig1111.candidateP === null
+  && close(rRollBig1111.bigP, rRollBig1111.currentP, 1e-12));
+// The renamed chip ("iBet vs all-Big") compares only current, all-Big and
+// all-in iBet Big; mixed allocations are out of its stated scope. 1234 Roll
+// Big $1 + Ordinary Big $1 = $11: all-in iBet-24 = 5.38% > all-Big 10 numbers.
+const gRollPlusOrd1234 = (() => {
+  let g = toggleBetType(g0, 'ordinary');
+  g = setBetStake(g, 'ordinary', 'big', 1);
+  g = toggleBetType(g, 'roll');
+  g = setBetStake(g, 'roll', 'big', 1);
+  return g;
+})();
+const rRollPlusOrd1234 = rebalanceBetGrid(gRollPlusOrd1234, 'odds', '1234');
+check('R2 round-9: 1234 Roll Big $1 + Ordinary Big $1 ($11) compares current/all-Big vs all-in iBet; offer_ibet 24 perms',
+  rRollPlusOrd1234.status === 'offer_ibet' && rRollPlusOrd1234.total === 11
+  && close(rRollPlusOrd1234.candidateP, pAnyPrize(24), 1e-12)
+  && close(rRollPlusOrd1234.bigP, pAnyPrize(10), 1e-12)
+  && close(rRollPlusOrd1234.currentP, pAnyPrize(10), 1e-12)
+  && rRollPlusOrd1234.candidateP > rRollPlusOrd1234.bigP,
+  JSON.stringify({ s: rRollPlusOrd1234.status, c: rRollPlusOrd1234.candidateP, b: rRollPlusOrd1234.bigP }));
+
+// -- R2 round-10: an over-cap iBet candidate must not block a valid all-Big
+//    move: 1112 Roll Small with a $10,000,001 stake costs $100,000,010/draw
+//    (iBet all-in would exceed MAX_LEG_STAKE) while Roll Big stays within cap.
+const gRollSmallOver = (() => {
+  let g = toggleBetType(g0, 'roll');
+  g = setBetStake(g, 'roll', 'small', 10_000_001);
+  return g;
+})();
+const rRollSmallOver = rebalanceBetGrid(gRollSmallOver, 'odds', '1112');
+check("R2 round-10: over-cap iBet candidate is skipped, all-Big still moves ('moved_to_big', candidateP null)",
+  gRollSmallOver.roll.small === 10_000_001 && rRollSmallOver.status === 'moved_to_big'
+  && rRollSmallOver.total === 100_000_010
+  && rRollSmallOver.grid.roll.big === 10_000_001 && rRollSmallOver.grid.roll.small === 0
+  && rRollSmallOver.candidateP === null && rRollSmallOver.candidateDistinct === null
+  && close(rRollSmallOver.bigP, pAnyPrize(10), 1e-12)
+  && close(rRollSmallOver.currentP, pAnyPrize(10, 'small'), 1e-12)
+  && slipSummary({ number: '1112', legs: selectedLegsFromGrid(rRollSmallOver.grid) }).costPerDraw === 100_000_010,
+  JSON.stringify({ s: rRollSmallOver.status, t: rRollSmallOver.total }));
 
 const g8 = (() => {
   let g = toggleBetType(g0, 'ordinary');
@@ -763,21 +1680,33 @@ const g8 = (() => {
   g = toggleBetType(g, 'ibet'); // selected but EMPTY — receives the money
   return g;
 })();
-const g8BeforeCost = slipSummary({ number: '8885', legs: selectedLegsFromGrid(g8) }).costPerDraw;
-const r8 = rebalanceBetGrid(g8, 'odds', '8885');
-check("rebalance 'odds' on 8885 with iBet selected: priced total $43 ($3 + $40 Roll) moves into ibet.big",
+const g8BeforeCost = slipSummary({ number: '1234', legs: selectedLegsFromGrid(g8) }).costPerDraw;
+const r8 = rebalanceBetGrid(g8, 'odds', '1234');
+check("rebalance 'odds' on 1234 with iBet selected: priced total $43 ($3 + $40 Roll) moves into ibet.big",
   g8BeforeCost === 43 && r8.status === 'moved_to_ibet' && r8.total === 43
   && r8.grid.ibet.selected === true && r8.grid.ibet.big === 43 && r8.grid.ibet.small === 0);
+check('moved_to_ibet comparison on 1234: current union 10 numbers -> iBet-24 24 perms (keeps/improves chance)',
+  r8.currentDistinct === 10 && r8.candidateDistinct === 24
+  && close(r8.currentP, pAnyPrize(10), 1e-12) && close(r8.candidateP, pAnyPrize(24), 1e-12)
+  && r8.candidateP > r8.currentP,
+  JSON.stringify({ cp: r8.currentP, np: r8.candidateP, cd: r8.currentDistinct, nd: r8.candidateDistinct }));
 check('moved_to_ibet: other SELECTED rows zero out but stay selected; deselected system keeps remembered $9',
   r8.grid.ordinary.selected === true && r8.grid.ordinary.big === 0 && r8.grid.ordinary.small === 0
   && r8.grid.roll.selected === true && r8.grid.roll.big === 0 && r8.grid.roll.small === 0
   && r8.grid.system.selected === false && r8.grid.system.big === 9);
 check('moved_to_ibet conserves priced spend: before === after ($43/draw)',
-  slipSummary({ number: '8885', legs: selectedLegsFromGrid(r8.grid) }).costPerDraw === g8BeforeCost);
+  slipSummary({ number: '1234', legs: selectedLegsFromGrid(r8.grid) }).costPerDraw === g8BeforeCost);
 check('rebalance leaves the input grid unmutated',
   g8.ordinary.big === 2 && g8.ordinary.small === 1 && g8.ibet.big === 0 && g8.system.big === 9);
+check('R2 round-8: odds iBet offer/move is never weaker than the same-price all-Big option',
+  r7.bigP != null && r7.bigDistinct === 1 && close(r7.bigP, pAnyPrize(1), 1e-12)
+  && r7.candidateP >= r7.bigP - 1e-12 && r7.candidateP >= r7.currentP - 1e-12
+  && r8.bigP != null && r8.bigDistinct === 10 && close(r8.bigP, pAnyPrize(10), 1e-12)
+  && r8.candidateP >= r8.bigP - 1e-12,
+  JSON.stringify({ r7big: r7.bigP, r8big: r8.bigP }));
 
-// -- System Entry + 4D Roll spend conservation across offer_ibet -> applyAddIbet
+// -- System Entry + 4D Roll on 1234: System already covers 24 perms and Roll
+//    adds 9 more numbers (union 33), so all-in iBet-24 would LOWER the chance.
 const gSysRoll = (() => {
   let g = toggleBetType(g0, 'system');
   g = setBetStake(g, 'system', 'big', 1); // 24 perms on 1234 = $24/draw
@@ -787,15 +1716,45 @@ const gSysRoll = (() => {
 })();
 const gSysRollBefore = slipSummary({ number: '1234', legs: selectedLegsFromGrid(gSysRoll), days: 3 });
 const rSysRoll = rebalanceBetGrid(gSysRoll, 'odds', '1234');
-const gSysRollAfter = applyAddIbet(gSysRoll, '1234', rSysRoll.total);
-const gSysRollAfterSummary = slipSummary({ number: '1234', legs: selectedLegsFromGrid(gSysRollAfter), days: 3 });
-check('offer_ibet + applyAddIbet on System Entry ($24) + 4D Roll ($50): total $74/draw, 3-day $222 conserved',
-  gSysRollBefore.costPerDraw === 74 && rSysRoll.status === 'offer_ibet' && rSysRoll.total === 74
-  && gSysRollAfterSummary.costPerDraw === gSysRollBefore.costPerDraw
-  && gSysRollAfterSummary.cost === gSysRollBefore.cost
-  && gSysRollAfter.ibet.selected === true && gSysRollAfter.ibet.big === 74
-  && gSysRollAfter.system.big === 0 && gSysRollAfter.roll.big === 0,
-  JSON.stringify({ before: gSysRollBefore.cost, after: gSysRollAfterSummary.cost, total: rSysRoll.total }));
+check('System Entry ($24) + 4D Roll ($50) on 1234: worse_ibet keeps $74/draw grid untouched (33 vs 24 numbers)',
+  gSysRollBefore.costPerDraw === 74 && rSysRoll.status === 'worse_ibet' && rSysRoll.total === 74
+  && rSysRoll.grid === gSysRoll
+  && rSysRoll.currentDistinct === 33 && rSysRoll.candidateDistinct === 24
+  && close(rSysRoll.currentP, pAnyPrize(33), 1e-12)
+  && close(rSysRoll.candidateP, pAnyPrize(24), 1e-12)
+  && rSysRoll.currentP > rSysRoll.candidateP,
+  JSON.stringify({ before: gSysRollBefore.costPerDraw, s: rSysRoll.status, t: rSysRoll.total, d: rSysRoll.currentDistinct }));
+
+// -- Compatible System-only slip on 1234: current = iBet-24 coverage (same 24
+//    perms, pAnyPrize(24)) so the odds comparison is a TIE — R2 round-10: a
+//    tie must keep the existing slip (no offer, no auto-move).
+const gSysOnly = (() => {
+  let g = toggleBetType(g0, 'system');
+  g = setBetStake(g, 'system', 'big', 1); // 24 perms on 1234 = $24/draw
+  return g;
+})();
+const gSysOnlyBefore = slipSummary({ number: '1234', legs: selectedLegsFromGrid(gSysOnly), days: 3 });
+const rSysOnly = rebalanceBetGrid(gSysOnly, 'odds', '1234');
+check('odds on System-only 1234 ($24, 24 perms): tie_ibet leaves slip untouched (same 24-number coverage, pAnyPrize(24))',
+  gSysOnlyBefore.costPerDraw === 24 && rSysOnly.status === 'tie_ibet' && rSysOnly.total === 24
+  && rSysOnly.grid === gSysOnly
+  && rSysOnly.currentDistinct === 24 && rSysOnly.candidateDistinct === 24
+  && close(rSysOnly.currentP, pAnyPrize(24), 1e-12) && close(rSysOnly.candidateP, pAnyPrize(24), 1e-12),
+  JSON.stringify({ s: rSysOnly.status }));
+check('odds on System-only 1234 with iBet selected at $0: still tie_ibet, never auto-moves $24',
+  (() => {
+    const gSel = toggleBetType(gSysOnly, 'ibet');
+    const r = rebalanceBetGrid(gSel, 'odds', '1234');
+    return r.status === 'tie_ibet' && r.grid === gSel && r.grid.ibet.big === 0
+      && r.grid.system.big === 1 && r.grid.system.selected === true;
+  })());
+check('applyAddIbet still applies a valid offer (8885 ordinary $3 offer -> $3 iBet Big, spend conserved)',
+  (() => {
+    const applied = applyAddIbet(g7, '8885', r7.total);
+    return r7.status === 'offer_ibet' && applied.ibet.selected === true && applied.ibet.big === 3
+      && applied.ordinary.selected === true && applied.ordinary.big === 0 && applied.ordinary.small === 0
+      && slipSummary({ number: '8885', legs: selectedLegsFromGrid(applied) }).costPerDraw === 3;
+  })());
 
 // -- Finite bounded stake normalization (prevents $Infinity / $NaN displays)
 check('normalizeStake rejects non-finite and bounds large finite values',
@@ -816,34 +1775,47 @@ check('slipSummary ignores rejected Infinity Big stake when computing pAnyPrize 
   JSON.stringify({ cost: ssInfBig.costPerDraw, p: ssInfBig.pAnyPrize, small: pAnyPrize(1, 'small') }));
 
 // -- Cumulative multi-round rebalance at the $100M MAX_LEG_STAKE boundary
-//    Round 1: System ($48M) + Roll ($20M) + Ordinary ($2M) = $70M -> offer_ibet -> applyAddIbet ($70M)
-//    Round 2: add System ($24M) -> $94M <= $100M -> moved_to_ibet conserves $94M
-//    Round 3: add System ($24M) -> $118M > $100M -> exceeds_cap, grid untouched ($118M conserved)
+//    (R2 round-10: a tie no longer offers or moves — the existing slip stays.
+//    System + Ordinary on 1234 cover the same 24 perms as iBet-24, so the
+//    $70M odds comparison ties.)
+//    Round 1: System ($48M) + Ordinary ($22M) = $70M -> tie_ibet (no move)
+//    Round 2: Roll ($90M) + Ordinary ($4M) = $94M -> moved_to_ibet conserves $94M
+//    Round 3: add System ($24M) -> $118M > $100M -> exceeds_cap, untouched
 const ONE_M = 1_000_000;
 const gCum1 = (() => {
   let g = toggleBetType(g0, 'ordinary');
-  g = setBetStake(g, 'ordinary', 'big', ONE_M);
-  g = setBetStake(g, 'ordinary', 'small', ONE_M); // $2M
+  g = setBetStake(g, 'ordinary', 'big', 11 * ONE_M);
+  g = setBetStake(g, 'ordinary', 'small', 11 * ONE_M); // $22M
   g = toggleBetType(g, 'system');
   g = setBetStake(g, 'system', 'big', ONE_M);
   g = setBetStake(g, 'system', 'small', ONE_M); // $48M on 1234
-  g = toggleBetType(g, 'roll');
-  g = setBetStake(g, 'roll', 'big', ONE_M);
-  g = setBetStake(g, 'roll', 'small', ONE_M); // $20M
   return g;
 })();
 const rCum1 = rebalanceBetGrid(gCum1, 'odds', '1234');
-const gCum2 = applyAddIbet(gCum1, '1234', rCum1.total);
-check('cumulative round 1 ($70M <= $100M): offer_ibet -> applyAddIbet conserves $70M',
-  rCum1.status === 'offer_ibet' && rCum1.total === 70_000_000
-  && slipSummary({ number: '1234', legs: selectedLegsFromGrid(gCum2) }).costPerDraw === 70_000_000);
+check('cumulative round 1 ($70M tie with iBet-24): tie_ibet leaves the slip untouched (no auto-move)',
+  rCum1.status === 'tie_ibet' && rCum1.total === 70_000_000 && rCum1.grid === gCum1
+  && close(rCum1.currentP, pAnyPrize(24), 1e-12) && close(rCum1.candidateP, pAnyPrize(24), 1e-12),
+  JSON.stringify({ s: rCum1.status, t: rCum1.total }));
 
-const gCum2b = setBetStake(gCum2, 'system', 'big', ONE_M); // +$24M = $94M
-const rCum2 = rebalanceBetGrid(gCum2b, 'odds', '1234');
-check('cumulative round 2 ($94M <= $100M): moved_to_ibet conserves $94M',
+const gCum2 = (() => {
+  let g = toggleBetType(gCum1, 'roll');
+  g = setBetStake(g, 'roll', 'big', 9 * ONE_M); // $90M/draw (×10 numbers)
+  g = setBetStake(g, 'roll', 'small', 0);
+  g = toggleBetType(g, 'ibet'); // selected but empty — receives the money
+  g = setBetStake(g, 'system', 'big', 0);
+  g = setBetStake(g, 'system', 'small', 0);
+  g = setBetStake(g, 'ordinary', 'big', 4 * ONE_M);
+  g = setBetStake(g, 'ordinary', 'small', 0); // $4M — total $94M
+  return g;
+})();
+const rCum2 = rebalanceBetGrid(gCum2, 'odds', '1234');
+check('cumulative round 2 ($94M <= $100M, Roll+Ordinary 10 numbers -> iBet-24): moved_to_ibet conserves $94M',
   rCum2.status === 'moved_to_ibet' && rCum2.total === 94_000_000
   && rCum2.grid.ibet.big === 94_000_000 && rCum2.grid.system.big === 0
-  && slipSummary({ number: '1234', legs: selectedLegsFromGrid(rCum2.grid) }).costPerDraw === 94_000_000);
+  && rCum2.grid.roll.big === 0 && rCum2.grid.ordinary.big === 0
+  && close(rCum2.currentP, pAnyPrize(10), 1e-12) && close(rCum2.candidateP, pAnyPrize(24), 1e-12)
+  && slipSummary({ number: '1234', legs: selectedLegsFromGrid(rCum2.grid) }).costPerDraw === 94_000_000,
+  JSON.stringify({ s: rCum2.status, t: rCum2.total }));
 
 const gCum3 = setBetStake(rCum2.grid, 'system', 'big', ONE_M); // $94M + $24M = $118M > $100M
 const rCum3 = rebalanceBetGrid(gCum3, 'odds', '1234');
@@ -889,7 +1861,7 @@ check('offerForSlip hides pending offer immediately when number or gridKey chang
 // offer_ibet path also refuses > MAX_LEG_STAKE without offering or mutating
 const gCumOfferOver = {
   ...gCum1,
-  ordinary: { selected: true, big: 40_000_000, small: 0 }, // $40M + $48M + $20M = $108M
+  ordinary: { selected: true, big: 60_000_000, small: 0 }, // $60M + $48M System = $108M
 };
 const rCumOfferOver = rebalanceBetGrid(gCumOfferOver, 'odds', '1234');
 check('odds with iBet unselected and total $108M > $100M returns exceeds_cap (never offer_ibet)',
@@ -954,21 +1926,229 @@ check('applyAddIbet leaves the input grid unmutated',
   && g9.ordinary.big === 5 && g9.ordinary.small === 2);
 
 console.log('\n== signalLab report contract ==');
+const goodEntry = (name) => ({
+  name, walkForward: true, baseline: 'uniform',
+  metric: { model: 2.30259, baseline: 2.30259, metricName: 'log-loss' },
+  liftPct: 0, calibration: { ece: 0.001, bins: [] }, fdrQ: 1, verdict: 'no-edge',
+});
 const goodReport = {
-  generatedAt: '2026-08-28T00:00:00Z', drawsAnalyzed: 470, sweepDaysExcluded: 12,
-  battery: [{
-    name: 'frequency', walkForward: true, baseline: 'uniform',
-    metric: { model: 4.6052, baseline: 4.6052, metricName: 'log-loss' },
-    liftPct: 0, calibration: { ece: 0.001, bins: [] }, fdrQ: 1, verdict: 'no-edge',
-  }],
+  generatedAt: '2026-08-28T00:00:00Z', drawsAnalyzed: 470, sweepDaysExcluded: 12, testSteps: 414,
+  battery: [goodEntry('frequency'), goodEntry('markov'), goodEntry('mlp')],
   overall: { verdict: 'no-edge', note: '' },
 };
 check('valid report passes', validateReport(goodReport).ok);
+const objectBattery = validateReport({ ...goodReport, battery: {} });
+check('non-array battery rejected with errors', !objectBattery.ok && objectBattery.errors.length > 0);
+const nullBatteryEntry = validateReport({ ...goodReport, battery: [null] });
+check('null battery entry rejected with errors', !nullBatteryEntry.ok && nullBatteryEntry.errors.length > 0);
+for (const entry of [42, 'invalid', false, []]) {
+  const result = validateReport({ ...goodReport, battery: [entry] });
+  check(`invalid battery entry ${JSON.stringify(entry)} rejected`, !result.ok && result.errors.length > 0);
+}
 const badReport = { ...goodReport, battery: [{ ...goodReport.battery[0], walkForward: false }] };
 check('non-walk-forward battery rejected', !validateReport(badReport).ok
   && validateReport(badReport).errors.some(e => e.includes('walk-forward')));
 const noBaseline = { ...goodReport, battery: [{ ...goodReport.battery[0], baseline: 'magic' }] };
 check('non-uniform baseline rejected', !validateReport(noBaseline).ok);
+for (const [name, label] of [
+  [{ label: 'frequency' }, 'object'],
+  [['frequency'], 'array'],
+  [42, 'number'],
+  [null, 'null'],
+  ['', 'empty string'],
+  ['   ', 'whitespace-only string'],
+  [undefined, 'missing'],
+]) {
+  const result = validateReport({ ...goodReport, battery: [{ ...goodReport.battery[0], name }] });
+  check(`battery entry with ${label} name rejected with error mentioning name`,
+    !result.ok && result.errors.some(e => e.toLowerCase().includes('name')),
+    JSON.stringify(result.errors));
+}
+check('valid goodReport still passes (string name accepted)', validateReport(goodReport).ok);
+for (const [ts, label] of [
+  [{ toString: null }, 'object with throwing toString'],
+  ['414', 'string'],
+  [-1, 'negative'],
+  [1.5, 'fractional'],
+  [NaN, 'NaN'],
+]) {
+  const result = validateReport({ ...goodReport, testSteps: ts });
+  check(`testSteps ${label} rejected`, !result.ok && result.errors.some(e => e.includes('testSteps')), JSON.stringify(result.errors));
+}
+check('valid positive testSteps accepted; missing testSteps rejected while battery results are present',
+  validateReport({ ...goodReport, testSteps: 414 }).ok && validateReport(goodReport).ok
+  && !validateReport({ ...goodReport, testSteps: undefined }).ok
+  && validateReport({ ...goodReport, testSteps: undefined }).errors.some(e => e.includes('testSteps')));
+for (const [draws, label] of [[-4, 'negative'], [1.5, 'fractional'], ['470', 'string'], [null, 'null']]) {
+  const result = validateReport({ ...goodReport, drawsAnalyzed: draws });
+  check(`drawsAnalyzed ${label} rejected`, !result.ok && result.errors.some(e => e.includes('drawsAnalyzed')), JSON.stringify(result.errors));
+}
+for (const [fdrQ, label] of [[9, 'above 1'], [-0.1, 'below 0'], [Infinity, 'Infinity']]) {
+  const result = validateReport({ ...goodReport, battery: [{ ...goodReport.battery[0], fdrQ }] });
+  check(`fdrQ ${label} rejected`, !result.ok && result.errors.some(e => e.includes('FDR')), JSON.stringify(result.errors));
+}
+for (const [ece, label] of [[-2, 'negative'], [1.5, 'above 1'], [NaN, 'NaN']]) {
+  const result = validateReport({ ...goodReport, battery: [{ ...goodReport.battery[0], calibration: { ece, bins: [] } }] });
+  check(`calibration ece ${label} rejected`, !result.ok && result.errors.some(e => e.includes('ECE')), JSON.stringify(result.errors));
+}
+check('no-edge verdict copy avoids equivalence claim', verdictCopy('no-edge') === 'No tested model demonstrated an advantage over the uniform baseline.');
+for (const [patch, label] of [
+  [{ metric: { ...goodReport.battery[0].metric, metricName: 'accuracy' } }, 'unsupported metricName'],
+  [{ metric: { ...goodReport.battery[0].metric, model: -1 } }, 'negative log-loss'],
+  [{ metric: { ...goodReport.battery[0].metric, baseline: -0.5 } }, 'negative baseline log-loss'],
+  [{ liftPct: 'oops' }, 'non-finite liftPct'],
+]) {
+  const result = validateReport({ ...goodReport, battery: [{ ...goodReport.battery[0], ...patch }] });
+  check(`battery ${label} rejected`, !result.ok, JSON.stringify(result.errors));
+}
+const badLift = validateReport({ ...goodReport, battery: [{ ...goodReport.battery[0], liftPct: 99 }] });
+check('liftPct contradicting model/baseline log-loss rejected', !badLift.ok && badLift.errors.some(e => e.includes('liftPct')),
+  JSON.stringify(badLift.errors));
+const zeroBaseline = validateReport({
+  ...goodReport,
+  battery: [{ ...goodReport.battery[0], metric: { metricName: 'log-loss', model: 10, baseline: 0 }, liftPct: 99 }],
+});
+check('zero uniform baseline log-loss rejected (lift undefined against baseline 0)',
+  !zeroBaseline.ok && zeroBaseline.errors.some(e => e.includes('metric.model/baseline')),
+  JSON.stringify(zeroBaseline.errors));
+const baselineLogLoss = 2.30259;
+const modelForLift = (liftPct, baseline = baselineLogLoss) => baseline * (1 - liftPct / 100);
+const skewLift = validateReport({
+  ...goodReport,
+  battery: [{
+    ...goodReport.battery[0],
+    metric: { metricName: 'log-loss', model: modelForLift(-0.02), baseline: baselineLogLoss },
+    liftPct: 0.02, fdrQ: 1, verdict: 'no-edge',
+  }],
+});
+check('liftPct +0.02 contradicting model/baseline log-loss (true -0.02) rejected under 0.001 tolerance',
+  !skewLift.ok && skewLift.errors.some(e => e.includes('liftPct')) && !skewLift.errors.some(e => e.toLowerCase().includes('baseline')),
+  JSON.stringify(skewLift.errors));
+const nonUniformBaseline = validateReport({
+  ...goodReport,
+  battery: [{
+    ...goodReport.battery[0],
+    metric: { metricName: 'log-loss', model: 2.3, baseline: 4.6052 },
+    liftPct: ((4.6052 - 2.3) / 4.6052) * 100, fdrQ: 1, verdict: 'inconclusive',
+  }],
+  overall: { verdict: 'inconclusive', note: '' },
+});
+check('uniform baseline log-loss other than ln(10) rejected',
+  !nonUniformBaseline.ok && nonUniformBaseline.errors.some(e => e.includes('ln(10)')),
+  JSON.stringify(nonUniformBaseline.errors));
+const missingLift = validateReport({
+  ...goodReport,
+  battery: [{
+    ...goodReport.battery[0],
+    metric: { metricName: 'log-loss', model: 3, baseline: baselineLogLoss },
+    fdrQ: 0.99, verdict: 'suspicious',
+  }],
+  overall: { verdict: 'suspicious', note: '' },
+});
+check('report with liftPct omitted rejected (worse-than-chance suspicious no longer passes)',
+  !missingLift.ok && missingLift.errors.some(e => e.includes('liftPct'))
+  && missingLift.errors.some(e => e.includes('contradicts')),
+  JSON.stringify(missingLift.errors));
+const stepsBeyondDraws = validateReport({ ...goodReport, drawsAnalyzed: 0, testSteps: 400 });
+check('testSteps greater than drawsAnalyzed rejected',
+  !stepsBeyondDraws.ok && stepsBeyondDraws.errors.some(e => e.includes('testSteps')), JSON.stringify(stepsBeyondDraws.errors));
+const roundedReport = validateReport({
+  ...goodReport,
+  battery: [
+    {
+      ...goodReport.battery[0], name: 'mlp',
+      metric: { metricName: 'log-loss', model: 5.57046, baseline: 2.30259 },
+      liftPct: -141.922, fdrQ: 0, verdict: 'no-edge',
+    },
+    { ...goodReport.battery[0], name: 'markov' },
+    goodReport.battery[0],
+  ],
+});
+check('publisher-rounded liftPct (-141.922 from 5 decimal log-loss) accepted', roundedReport.ok,
+  JSON.stringify(roundedReport.errors));
+const entryVerdictPatch = (liftPct, fdrQ, verdict, model, overallVerdict) => validateReport({
+  ...goodReport,
+  battery: ['frequency', 'markov', 'mlp'].map((name) => ({
+    ...goodReport.battery[0], name,
+    metric: { metricName: 'log-loss', model, baseline: baselineLogLoss },
+    liftPct, fdrQ, verdict,
+  })),
+  overall: { verdict: overallVerdict, note: '' },
+});
+check('battery verdict suspicious with positive lift and q>0.05 rejected',
+  !entryVerdictPatch(0.1, 0.5, 'suspicious', modelForLift(0.1), 'suspicious').ok);
+check('battery verdict inconclusive with positive lift and q<0.05 rejected',
+  !entryVerdictPatch(0.1, 0.04, 'inconclusive', modelForLift(0.1), 'inconclusive').ok);
+check('battery verdict suspicious with negative lift rejected',
+  !entryVerdictPatch(-0.1, 0.01, 'suspicious', modelForLift(-0.1), 'suspicious').ok);
+check('battery verdict inconsistent with liftPct=0 rejected',
+  !entryVerdictPatch(0, 0.01, 'inconclusive', modelForLift(0), 'inconclusive').ok);
+check('consistent battery verdicts (suspicious / inconclusive / no-edge) pass',
+  entryVerdictPatch(0.1, 0.04, 'suspicious', modelForLift(0.1), 'suspicious').ok
+  && entryVerdictPatch(0.1, 0.5, 'inconclusive', modelForLift(0.1), 'inconclusive').ok
+  && entryVerdictPatch(-0.1, 0.01, 'no-edge', modelForLift(-0.1), 'no-edge').ok);
+const allNoEdge = [
+  { ...goodReport.battery[0] },
+  { ...goodReport.battery[0], name: 'markov' },
+];
+check('overall suspicious with all no-edge battery rejected',
+  !validateReport({ ...goodReport, battery: allNoEdge, overall: { verdict: 'suspicious', note: '' } }).ok);
+const allInconclusive = entryVerdictPatch(0.1, 0.5, 'inconclusive', modelForLift(0.1), 'no-edge');
+check('overall no-edge with all inconclusive battery rejected', !allInconclusive.ok);
+const mixedVerdicts = validateReport({
+  ...goodReport,
+  battery: [
+    { ...goodReport.battery[0], metric: { metricName: 'log-loss', model: modelForLift(0.1), baseline: baselineLogLoss }, liftPct: 0.1, fdrQ: 0.5, verdict: 'inconclusive' },
+    { ...goodReport.battery[0], name: 'markov' },
+  ],
+  overall: { verdict: 'inconclusive', note: '' },
+});
+check('overall inconclusive with mixed inconclusive+no-edge battery rejected', !mixedVerdicts.ok);
+check('overall inconclusive with all inconclusive battery accepted',
+  validateReport({
+    ...goodReport,
+    battery: ['frequency', 'markov', 'mlp'].map((name) => ({ ...goodReport.battery[0], name, metric: { metricName: 'log-loss', model: modelForLift(0.1), baseline: baselineLogLoss }, liftPct: 0.1, fdrQ: 0.5, verdict: 'inconclusive' })),
+    overall: { verdict: 'inconclusive', note: '' },
+  }).ok);
+check('overall suspicious with one suspicious + one no-edge battery accepted',
+  validateReport({
+    ...goodReport,
+    battery: [
+      { ...goodReport.battery[0], metric: { metricName: 'log-loss', model: modelForLift(0.1), baseline: baselineLogLoss }, liftPct: 0.1, fdrQ: 0.01, verdict: 'suspicious' },
+      { ...goodReport.battery[0], name: 'markov' },
+      { ...goodReport.battery[0], name: 'mlp' },
+    ],
+    overall: { verdict: 'suspicious', note: '' },
+  }).ok);
+const lowDataReport = {
+  generatedAt: '2026-08-28T00:00:00Z', drawsAnalyzed: 10, sweepDaysExcluded: 'schema flag; excluded by loader',
+  trainWindow: 60, testSteps: 0, battery: [],
+  overall: { verdict: 'inconclusive', note: 'Only 10 draws in the archive — at least 90 are needed for a walk-forward test.' },
+};
+const lowDataCheck = validateReport(lowDataReport);
+check('publisher low-data inconclusive report with empty battery accepted', lowDataCheck.ok, JSON.stringify(lowDataCheck.errors));
+check('empty battery with overall no-edge rejected',
+  !validateReport({ ...lowDataReport, overall: { verdict: 'no-edge', note: '' } }).ok);
+check('empty battery with overall suspicious rejected',
+  !validateReport({ ...lowDataReport, overall: { verdict: 'suspicious', note: 'x' } }).ok);
+check('low-data inconclusive report without a note rejected',
+  !validateReport({ ...lowDataReport, overall: { verdict: 'inconclusive', note: '  ' } }).ok);
+const publishedReport = JSON.parse(fs.readFileSync(new URL('../public/4d_signal_report.json', import.meta.url), 'utf8'));
+const publishedCheck = validateReport(publishedReport);
+check('published public/4d_signal_report.json passes validateReport', publishedCheck.ok, JSON.stringify(publishedCheck.errors));
+// Round-28: a report that keeps only one model, or zeroes testSteps while keeping results, must not validate.
+const oneModel = validateReport({ ...goodReport, battery: [goodReport.battery[0]] });
+check('single-model battery rejected (audit copy assumes 3 models x 4 positions)',
+  !oneModel.ok && oneModel.errors.some(e => e.includes('each model exactly once')),
+  JSON.stringify(oneModel.errors));
+const dupModel = validateReport({ ...goodReport, battery: [goodReport.battery[0], { ...goodReport.battery[0], name: 'markov' }, { ...goodReport.battery[0], name: 'markov' }] });
+check('battery with a duplicated model and one missing model rejected',
+  !dupModel.ok && dupModel.errors.some(e => e.includes('each model exactly once')),
+  JSON.stringify(dupModel.errors));
+const zeroSteps = validateReport({ ...goodReport, testSteps: 0 });
+check('testSteps 0 with battery results present rejected',
+  !zeroSteps.ok && zeroSteps.errors.some(e => e.includes('testSteps')),
+  JSON.stringify(zeroSteps.errors));
 
 console.log('\n== drawStats v2 — validation, analyzeDraws & numberContext ==');
 const mkDraw = (drawNo, date, isSweepDay, overrides = {}) => {
@@ -1110,9 +2290,17 @@ check('betTradeoffsFor exposes 4-row shape with bigFirst/smallFirst/shortNote an
   && ctxZero.betTradeoffs.system.bigFirst === null && ctxZero.betTradeoffs.ibet.smallFirst === null);
 
 const baseline10 = Array.from({ length: 10 }, (_, i) => mkDraw(8200 + i, '01 Nov 2026', false));
-check('shouldAcceptHostedArchive accepts >=80% payloads and rejects empty or truncated payloads',
-  shouldAcceptHostedArchive(baseline10.slice(0, 8), baseline10).ok === true
+check('shouldAcceptHostedArchive rejects empty, truncated, duplicate-heavy, regressed and draw-dropping payloads; accepts a superset with a new newest draw',
+  shouldAcceptHostedArchive(baseline10.slice(1), baseline10).reason === 'dropped'
+  && shouldAcceptHostedArchive([...baseline10.slice(0, 3), ...baseline10.slice(4)], baseline10).reason === 'dropped'
+  && shouldAcceptHostedArchive([...baseline10.slice(0, 3), ...baseline10.slice(4)], baseline10).droppedCount === 1
+  && shouldAcceptHostedArchive([...baseline10.slice(0, 3), ...baseline10.slice(4)], baseline10).sample === baseline10[3].drawNo
+  && shouldAcceptHostedArchive([...baseline10, { ...baseline10[9], drawNo: 8299 }], baseline10).ok === true
+  && shouldAcceptHostedArchive(baseline10.slice(1), baseline10).ok === false
   && shouldAcceptHostedArchive(baseline10.slice(0, 7), baseline10).reason === 'truncated'
+  && shouldAcceptHostedArchive(baseline10.slice(0, 8), baseline10).reason === 'regressed'
+  && shouldAcceptHostedArchive([...baseline10.slice(0, 4), ...Array(6).fill(baseline10[4])], baseline10).reason === 'duplicates'
+  && shouldAcceptHostedArchive(Array(514).fill(baseline10[9]), Array(514).fill(baseline10[9])).reason === 'duplicates'
   && shouldAcceptHostedArchive([], baseline10).reason === 'empty');
 
 const linkOverview = deriveLinkedFocusSummary(null, hosted30);
@@ -1145,6 +2333,70 @@ check('deriveLinkedFocusSummary links overview and all 7 selection kinds with co
   && linkDigitPos.matchingNumbersSet.has('0012') && !linkDigitPos.matchingNumbersSet.has('0102')
   && linkDigitPosZero.digitPos.hits === 0 && linkDigitPosZero.exact === null && linkDigitPosZero.matchingNumbersSet.size === 0);
 
+// Round-30: every focus selection must describe one subject — the exact number's
+// own family (never a different family that merely shares a roll/digit/pair) and a
+// structure id that matches the highlighted structure.
+const focusCoherent = (f) => !f || (
+  (!f.exact || !f.family || f.exact.familyKey === f.family.familyKey)
+  && (!f.structure || f.matchingStructureId == null || f.structure.id === f.matchingStructureId)
+);
+const lfBad = [];
+let lfChecked = 0;
+const lfProbe = (sel, analysis) => {
+  const f = deriveLinkedFocusSummary(sel, analysis);
+  lfChecked++;
+  if (!focusCoherent(f)) lfBad.push(`${sel ? `${sel.kind}:${sel.key}` : 'overview'} exact=${f.exact?.number}/${f.exact?.familyKey} family=${f.family?.familyKey} structure=${f.structure?.id} match=${f.matchingStructureId}`);
+};
+lfProbe(null, hosted30);
+lfProbe(null, hostedAll);
+for (const r of hosted30.rollAnchors) lfProbe({ kind: 'rollAnchor', key: r.rollKey }, hosted30);
+for (const r of hostedAll.rollAnchors) lfProbe({ kind: 'rollAnchor', key: r.rollKey }, hostedAll);
+for (const st of hosted30.structures) lfProbe({ kind: 'structure', key: st.id }, hosted30);
+for (const p of Object.keys(hosted30.byPair)) lfProbe({ kind: 'pair', key: p }, hosted30);
+for (const d of hosted30.digits.items) {
+  lfProbe({ kind: 'digit', key: String(d.digit) }, hosted30);
+  for (let pos = 0; pos < 4; pos++) lfProbe({ kind: 'digitPos', key: `${pos}:${d.digit}` }, hosted30);
+}
+for (const e of hosted30.exactNumbers) lfProbe({ kind: 'exact', key: e.number }, hosted30);
+for (const fk of Object.keys(hosted30.byFamily)) lfProbe({ kind: 'family', key: fk }, hosted30);
+check('linked focus coherence: exact, family, structure and matchingStructureId stay one subject across all selection kinds on the live archive',
+  lfChecked > 500 && lfBad.length === 0,
+  `${lfBad.length} incoherent of ${lfChecked}: ${lfBad.slice(0, 4).join(' | ')}`);
+// Round-31: a digit-position focus must badge the structure its hero card shows.
+const dpFocus30 = deriveLinkedFocusSummary({ kind: 'digitPos', key: '0:5' }, hosted30);
+const dpFocusAll = deriveLinkedFocusSummary({ kind: 'digitPos', key: '0:5' }, hostedAll);
+check('digitPos focus reports matchingStructureId = shown structure id (window 30 and all)',
+  !!dpFocus30.structure && dpFocus30.matchingStructureId === dpFocus30.structure.id
+  && !!dpFocusAll.structure && dpFocusAll.matchingStructureId === dpFocusAll.structure.id
+  && (!dpFocus30.exact || dpFocus30.matchingStructureId === dpFocus30.exact.structure)
+  && (!dpFocusAll.exact || dpFocusAll.matchingStructureId === dpFocusAll.exact.structure),
+  JSON.stringify({ w30: [dpFocus30.structure?.id, dpFocus30.matchingStructureId, dpFocus30.exact?.structure], all: [dpFocusAll.structure?.id, dpFocusAll.matchingStructureId, dpFocusAll.exact?.structure] }));
+
+const fakeStructureAnalysis = {
+  drawsAnalyzed: 1,
+  observations: 10,
+  exactNumbers: [],
+  families: [],
+  rollAnchors: [],
+  structures: [
+    { id: '4-distinct', label: '4 distinct', hits: 2, share: 0.2, spaceShare: 0.504, permCount: 24, spaceCount: 5040 },
+    { id: '2-pairs', label: '2 pairs', hits: 7, share: 0.7, spaceShare: 0.27, permCount: 6, spaceCount: 270 },
+  ],
+};
+const fakeLinkOverview = deriveLinkedFocusSummary(null, fakeStructureAnalysis);
+const hostedTopStructure = hosted30.structures.reduce((b, s) => (s.hits > b.hits ? s : b), hosted30.structures[0]);
+check('deriveLinkedFocusSummary overview "Top structure" = most observed structure, not positional first',
+  fakeLinkOverview.structure.id === '2-pairs' && fakeLinkOverview.structure.hits === 7
+  && linkOverview.structure.id === hostedTopStructure.id && linkOverview.structure.hits === hostedTopStructure.hits);
+// Round-37: the Window Overview hero card pairs the top exact number with ITS
+// OWN family — the independent family leader (a different family in the live
+// 30-draw window) must never be shown as the exact number's family.
+check('overview hero pairs the top exact with its own family, not the independent top family',
+  linkOverview.exact.number === hosted30.exactNumbers[0].number
+  && linkOverview.family.familyKey === linkOverview.exact.familyKey
+  && hosted30.families[0].familyKey !== linkOverview.exact.familyKey,
+  JSON.stringify({ exact: linkOverview.exact.number, exactFam: linkOverview.exact.familyKey, heroFam: linkOverview.family.familyKey, topFam: hosted30.families[0].familyKey }));
+
 // ===========================================================================
 // TOTO engine (src/engines/toto/lookback.js) — ticket #9 / T1
 // ===========================================================================
@@ -1168,6 +2420,12 @@ check('isValidDraw rejects out-of-range, duplicate mains, additional==main, wron
   && !totoIsValidDraw(mkT(1, [1, 2, 3, 4, 5], 7)) && !totoIsValidDraw(mkT(1, [1, 2, 3, 4, 5, 6.5], 7))
   && !totoIsValidDraw(mkT(1, [1, 2, 3, 4, 5, 6], 0)) && !totoIsValidDraw(mkT(1, [1, 2, 3, 4, 5, 6], NaN))
   && !totoIsValidDraw(null) && !totoIsValidDraw({}));
+check('isValidDraw rejects drawNo 0/negative and a missing or blank date',
+  !totoIsValidDraw({ ...mkT(1, [1, 2, 3, 4, 5, 6], 7), drawNo: 0 })
+  && !totoIsValidDraw({ ...mkT(1, [1, 2, 3, 4, 5, 6], 7), drawNo: -3 })
+  && !totoIsValidDraw({ ...mkT(1, [1, 2, 3, 4, 5, 6], 7), date: '   ' })
+  && !totoIsValidDraw({ ...mkT(1, [1, 2, 3, 4, 5, 6], 7), date: undefined })
+  && totoIsValidDraw(mkT(1, [1, 2, 3, 4, 5, 6], 7)));
 
 const messyCsv = [
   'DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional',
@@ -1188,11 +2446,90 @@ check('parseTotoCSV keeps only valid rows, newest-first, numbers sorted, trimmed
   && sameArr(messy.draws[1].numbers, [1, 5, 12, 20, 30, 49]) && messy.draws[1].additional === 7
   && messy.draws[1].date === '2026-01-01');
 check('parseTotoCSV reports skipped rows in errors (never throws)',
-  messy.errors.length === 5 && messy.errors.every((e) => e.startsWith('Skipped row')));
+  messy.errors.length === 6 && messy.errors.every((e) => e.startsWith('Skipped row')));
+check('parseTotoCSV reports a short row instead of silently dropping it',
+  messy.errors.some((e) => e === 'Skipped row 8 (draw 4008): expected exactly 9 columns, found 5.'),
+  JSON.stringify(messy.errors));
+const strictNumericCsv = [
+  'DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional',
+  '4101,2026-01-01,1,2,3,4,5,6,7',
+  '4102,2026-01-02,12.5,2,3,4,5,6,7',
+  '4103,2026-01-03,12abc,2,3,4,5,6,7',
+  '4104,2026-01-04,1e1,2,3,4,5,6,7',
+  '4105,2026-01-05,9007199254740992,2,3,4,5,6,7',
+].join('\n');
+const strictNumeric = parseTotoCSV(strictNumericCsv);
+check('parseTotoCSV rejects fractional, partial, exponential, and unsafe numeric cells without truncating them',
+  sameArr(strictNumeric.draws.map((d) => d.drawNo), [4101]) && strictNumeric.errors.length === 4);
 const emptyish = ['', '   ', 'DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional', null, undefined, 42, 'garbage\nmore,garbage', '\n\n\n']
   .map((x) => parseTotoCSV(x));
 check('parseTotoCSV on empty/header-only/non-string/garbage input returns no draws, at least one error, never throws',
   emptyish.every((r) => Array.isArray(r.draws) && r.draws.length === 0 && r.errors.length >= 1));
+// Round-27: the shipped parser enforces the same header contract as the preview parser.
+const TRK_H = 'DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional';
+const trkNoHeader = parseTotoCSV(['5002,2026-02-03,4,9,17,23,31,44,12', '5001,2026-02-01,1,2,3,4,5,6,7'].join('\n'));
+check('tracked parseTotoCSV rejects a missing header instead of dropping the first draw',
+  trkNoHeader.draws.length === 0 && trkNoHeader.errors.length === 1
+  && trkNoHeader.errors[0] === 'CSV header must be DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional.',
+  JSON.stringify(trkNoHeader));
+const trkReordered = parseTotoCSV(['DrawNo,Date,N1,N2,N3,N4,N5,Additional,N6', '5002,2026-02-03,4,9,17,23,31,44,12,10'].join('\n'));
+check('tracked parseTotoCSV rejects a reordered header (Additional cannot be read as N6)',
+  trkReordered.draws.length === 0 && trkReordered.errors.length === 1
+  && /header must be/.test(trkReordered.errors[0]),
+  JSON.stringify(trkReordered));
+const trkBom = parseTotoCSV(['\uFEFF"drawno",DATE,n1,N2,N3,N4,N5,N6,additional', '5002,2026-02-03,4,9,17,23,31,44,12'].join('\n'));
+check('tracked parseTotoCSV accepts a BOM/quoted/case-varied canonical header and the canonical header',
+  trkBom.draws.length === 1 && trkBom.errors.length === 0
+  && trkBom.draws[0].drawNo === 5002 && trkBom.draws[0].additional === 12, JSON.stringify(trkBom));
+const trkDup = parseTotoCSV([TRK_H, '5002,2026-02-03,4,9,17,23,31,44,12', '5002,2026-02-01,1,2,3,4,5,6,7'].join('\n'));
+check('tracked parseTotoCSV reports a duplicate draw number instead of silently dropping it',
+  trkDup.draws.length === 1 && trkDup.errors.length === 1
+  && /^Skipped row 2 \(draw 5002\): duplicate draw number\.$/.test(trkDup.errors[0]),
+  JSON.stringify(trkDup));
+// Round-28: quoted fields may contain commas; a naive split would shift every later column.
+const trkQuoted = parseTotoCSV([TRK_H, '1234,"January, 8",9,10,11,12,13,14,15'].join('\n'));
+const trkHeaderExtra = parseTotoCSV(['DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional,Notes', '5000,2026-01-01,1,2,3,4,5,6,7,note'].join('\n'));
+check('tracked parseTotoCSV rejects a header with extra trailing columns (must be exactly 9 names)',
+  trkHeaderExtra.draws.length === 0 && trkHeaderExtra.errors.length === 1
+  && trkHeaderExtra.errors[0] === 'CSV header must be DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional.',
+  JSON.stringify(trkHeaderExtra));
+check('tracked parseTotoCSV keeps a quoted date with a comma as one cell (no column shift)',
+  trkQuoted.errors.length === 0 && trkQuoted.draws.length === 1
+  && trkQuoted.draws[0].date === 'January, 8' && trkQuoted.draws[0].additional === 15
+  && sameArr(trkQuoted.draws[0].numbers, [9, 10, 11, 12, 13, 14]),
+  JSON.stringify(trkQuoted));
+const trkQuotedEsc = parseTotoCSV([TRK_H, '1234,"Jan ""8""",9,10,11,12,13,14,15', '1235,2026-01-09,1,2,3,4,5,6,7'].join('\n'));
+check('tracked parseTotoCSV honors "" escapes inside quoted cells',
+  trkQuotedEsc.errors.length === 0 && trkQuotedEsc.draws.length === 2
+  && trkQuotedEsc.draws.some((d) => d.drawNo === 1234 && d.date === 'Jan "8"' && d.additional === 15)
+  && trkQuotedEsc.draws.some((d) => d.drawNo === 1235 && d.additional === 7),
+  JSON.stringify(trkQuotedEsc));
+// Round-29: exactly 9 columns (an unquoted comma cannot be absorbed into the balls),
+// malformed quoting is rejected, and exported fields always re-import unchanged.
+const trkExtraCol = parseTotoCSV([TRK_H, '5000,January, 8,1,2,3,4,5,6,7'].join('\n'));
+check('tracked parseTotoCSV rejects an unquoted comma date (10 columns) instead of shifting balls',
+  trkExtraCol.draws.length === 0
+  && trkExtraCol.errors.some((e) => e.includes('expected exactly 9 columns, found 10')),
+  JSON.stringify(trkExtraCol));
+const trkBadQuote = parseTotoCSV([TRK_H, '1234,"1"2,2,3,4,5,6,7', '1235,2026-01-09,1,2,3,4,5,6,7'].join('\n'));
+check('tracked parseTotoCSV rejects text after a closing quote and keeps parsing other rows',
+  trkBadQuote.draws.length === 1 && trkBadQuote.draws[0].drawNo === 1235
+  && trkBadQuote.errors.length === 1 && /malformed quoting/.test(trkBadQuote.errors[0]),
+  JSON.stringify(trkBadQuote));
+const trkUnterminated = parseTotoCSV([TRK_H, '1234,"Jan 8,9,10,11,12,13,14,15'].join('\n'));
+check('tracked parseTotoCSV rejects an unterminated quote',
+  trkUnterminated.draws.length === 0 && trkUnterminated.errors.some((e) => /malformed quoting/.test(e)),
+  JSON.stringify(trkUnterminated));
+check('csvField quotes comma/quote/newline fields and leaves plain fields bare',
+  csvField('January, 8') === '"January, 8"' && csvField('a"b') === '"a""b"'
+  && csvField('line\nbreak') === '"line\nbreak"' && csvField('2026-12-07') === '2026-12-07' && csvField(42) === '42');
+const exportedCsv = [TRK_H, [5000, csvField('January, 8'), 1, 2, 3, 4, 5, 6, 7].join(',')].join('\n');
+const trkRoundtrip = parseTotoCSV(exportedCsv);
+check('export→re-import roundtrip keeps a comma date and the exact main/Additional balls',
+  trkRoundtrip.errors.length === 0 && trkRoundtrip.draws.length === 1
+  && trkRoundtrip.draws[0].date === 'January, 8' && trkRoundtrip.draws[0].additional === 7
+  && sameArr(trkRoundtrip.draws[0].numbers, [1, 2, 3, 4, 5, 6]),
+  JSON.stringify(trkRoundtrip));
 const totoParsed = parseTotoCSV(totoCsvText);
 const D = totoParsed.draws;
 check('parseTotoCSV(toto_official.csv): zero errors and strictly descending draw numbers (refresh-safe invariants)',
@@ -1219,6 +2556,56 @@ const FX = [
   mkT(102, [1, 2, 3, 4, 5, 6], 7),
   mkT(101, [10, 11, 12, 13, 14, 15], 16),
 ];
+// Newest-first K=6 fixture: only the sixth prior draw (101) repeats target ball 1.
+const K6_FIXTURE = [
+  mkT(107, [1, 2, 3, 4, 5, 6], 7),
+  mkT(106, [8, 9, 10, 11, 12, 13], 14),
+  mkT(105, [15, 16, 17, 18, 19, 20], 21),
+  mkT(104, [22, 23, 24, 25, 26, 27], 28),
+  mkT(103, [29, 30, 31, 32, 33, 34], 35),
+  mkT(102, [36, 37, 38, 39, 40, 41], 42),
+  mkT(101, [1, 43, 44, 45, 46, 47], 48),
+];
+if (previewLookback) {
+  const { MAX_K: PREVIEW_MAX_K, computeLookbackRows: computePreviewLookbackRows } = previewLookback;
+  const previewK5Lookback = computePreviewLookbackRows(K6_FIXTURE, 5, true)[0];
+  const previewK6Lookback = computePreviewLookbackRows(K6_FIXTURE, 6, true)[0];
+  check('preview K=6 lookback includes the sixth source draw; K=5 control has no echo',
+    PREVIEW_MAX_K === 6 && previewK5Lookback.priorDraws.length === 5 && previewK5Lookback.matchCount === 0
+    && previewK6Lookback.priorDraws.length === 6 && previewK6Lookback.hasWindow === true
+    && sameArr(previewK6Lookback.matched, [1]) && previewK6Lookback.nearestLag === 6
+    && previewK6Lookback.links.length === 1 && previewK6Lookback.links[0].num === 1
+    && previewK6Lookback.links[0].lag === 6 && previewK6Lookback.links[0].drawNo === 101,
+    JSON.stringify({ k5: previewK5Lookback.matched, k6: previewK6Lookback.links }));
+} else if (!previewLookbackPresent) {
+  console.log('  skip  preview K=6 lookback check — lookback.preview.js not present');
+}
+if (previewCsvParser) {
+  const h = 'DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional';
+  const pMixed = previewCsvParser([h, '5002,2026-02-03,4,9,17,23,31,44,12', '5001,2026-02-01,1,2,3'].join('\n'));
+  check('preview CSV parser reports short rows and returns only complete valid rows',
+    pMixed.draws.length === 1 && pMixed.draws[0].drawNo === 5002 && pMixed.errors.length === 1
+    && /expected at least 9 columns/.test(pMixed.errors[0]),
+    JSON.stringify({ draws: pMixed.draws.map((d) => d.drawNo), errors: pMixed.errors }));
+  const pNoHeader = previewCsvParser(['5002,2026-02-03,4,9,17,23,31,44,12', '5001,2026-02-01,1,2,3,4,5,6,7'].join('\n'));
+  check('preview CSV parser rejects a missing header instead of dropping the first draw',
+    pNoHeader.draws.length === 0 && pNoHeader.errors.some((e) => /header must be/.test(e)),
+    JSON.stringify(pNoHeader));
+  const pReversed = previewCsvParser(['DrawNo,Date,N1,N2,N3,N4,N5,Additional,N6', '5002,2026-02-03,4,9,17,23,31,44,12,10'].join('\n'));
+  check('preview CSV parser rejects a reordered header',
+    pReversed.draws.length === 0 && pReversed.errors.some((e) => /header must be/.test(e)),
+    JSON.stringify(pReversed));
+  const pValid = previewCsvParser([h, '5002,2026-02-03,4,9,17,23,31,44,12', '5001,2026-02-01,1,2,3,4,5,6,7'].join('\n'));
+  check('preview CSV parser accepts the canonical header and valid rows',
+    pValid.draws.length === 2 && pValid.errors.length === 0 && pValid.draws[0].drawNo === 5002
+    && sameArr(pValid.draws[1].numbers, [1, 2, 3, 4, 5, 6]));
+  const pDuplicate = previewCsvParser([h, '5002,2026-02-03,4,9,17,23,31,44,12', '5002,2026-02-01,1,2,3,4,5,6,7'].join('\n'));
+  check('preview CSV parser reports duplicate draw numbers',
+    pDuplicate.errors.some((e) => /duplicate draw number/.test(e)),
+    JSON.stringify(pDuplicate.errors));
+} else if (!previewAnalyzerPresent) {
+  console.log('  skip  preview CSV parser checks — TotoAnalyzer.preview.jsx not present');
+}
 const fxRows3 = computeLookbackRows(FX, 3, true);
 const r105 = fxRows3[0];
 const r104 = fxRows3[1];
@@ -1394,11 +2781,53 @@ check('suggestions on live TOTO archive: 3 pairwise-distinct builders per system
   sgDistinctOk, sgDetail.join(' '));
 check('suggestions: every System 7/8 line has exactly 7/8 unique sorted integers in 1..49', sgShapeOk);
 check('suggestions: archiveDerivedNums are exactly the picked balls absent from the K-draw window (all K x 6/7 balls)', sgArchiveOk);
+// Round-36 (R2 round-35): a zero-window filler backed by no archive co-occurrence
+// (single-draw import) is not labelled Archive-supported.
+const sgSingle = buildSystemSuggestions([D[0]], 6, true);
+const sgFullK3c = buildSystemSuggestions(D, 3, true);
+check('archiveSupportedNums: single-draw import yields none (coWithWin 0); full-archive Cluster companions are supported and subset of archiveDerivedNums',
+  [...sgSingle.sys7, ...sgSingle.sys8].every((s) => s.archiveSupportedNums.length === 0)
+  && sgSingle.sys7.every((s) => s.archiveSupportedNums.every((n) => s.archiveDerivedNums.includes(n)))
+  && sgFullK3c.sys7[2].archiveSupportedNums.length > 0
+  && sgFullK3c.sys7[2].archiveSupportedNums.every((n) => sgFullK3c.sys7[2].archiveDerivedNums.includes(n)),
+  JSON.stringify({ single: sgSingle.sys7.map((s) => s.archiveSupportedNums), full: sgFullK3c.sys7[2].archiveSupportedNums }));
 check('suggestions: ids/labels/strategy order, lines 7/28, cost, clusterHits, window and activeCount are consistent', sgMetaOk);
 check('suggestions are independent of input order and of duplicate rows',
   JSON.stringify(buildSystemSuggestions([...D].reverse().concat([D[0]]), 3, true).sys8.map((s) => s.nums))
   === JSON.stringify(buildSystemSuggestions(D, 3, true).sys8.map((s) => s.nums))
   && buildSystemSuggestions([], 3, true).sys7.length === 0);
+// Round-27: a suggestion records every draw its computation read — the archive
+// co-occurrence matrix feeds Cluster always, Band's tie-break, and Recency when
+// the window cannot fill the system; a within-window Recency pick stays window-only.
+const sgProv = buildSystemSuggestions(D, 1, true);
+const allDrawNos = D.map((d) => d.drawNo);
+check('suggestion provenance: Cluster/Band and window-overflowing Recency record the full archive; filled Recency records only the window',
+  sameArr(sgProv.sys7[2].sourceDrawNos, allDrawNos) && sameArr(sgProv.sys7[1].sourceDrawNos, allDrawNos)
+  && sameArr(sgProv.sys8[2].sourceDrawNos, allDrawNos) && sameArr(sgProv.sys8[1].sourceDrawNos, allDrawNos)
+  && sameArr(sgProv.sys7[0].sourceDrawNos, [D[0].drawNo])
+  && sameArr(sgProv.sys8[0].sourceDrawNos, allDrawNos),
+  JSON.stringify({ r7: sgProv.sys7[0].sourceDrawNos.length, r8: sgProv.sys8[0].sourceDrawNos.length, b7: sgProv.sys7[1].sourceDrawNos.length, c7: sgProv.sys7[2].sourceDrawNos.length }));
+const sgProv6 = buildSystemSuggestions(D, 1, false);
+check('suggestion provenance: 6-ball K=1 Recency S7 needs an archive ball → records the archive',
+  sameArr(sgProv6.sys7[0].sourceDrawNos, allDrawNos) && sgProv6.sys7[0].archiveDerivedNums.length === 1,
+  JSON.stringify({ n: sgProv6.sys7[0].sourceDrawNos.length, arch: sgProv6.sys7[0].archiveDerivedNums }));
+// Synthetic fixture: the oldest draw (3, outside the K=1 window) is the only tie-break
+// that lets archive ball 40 beat archive ball 44 for the Cluster companion slot.
+const SG_PROV_FX = [
+  { drawNo: 5, date: 'd5', numbers: [1, 2, 3, 4, 5, 6], additional: 7 },
+  { drawNo: 4, date: 'd4', numbers: [1, 2, 3, 44, 45, 46], additional: 47 },
+  { drawNo: 3, date: 'd3', numbers: [1, 2, 3, 40, 41, 42], additional: 43 },
+];
+const sgProvBoth = buildSystemSuggestions(SG_PROV_FX, 1, true);
+const sgProvNoOld = buildSystemSuggestions(SG_PROV_FX.slice(0, 2), 1, true);
+const cBoth = sgProvBoth.sys7[2].nums;
+const cNoOld = sgProvNoOld.sys7[2].nums;
+check('suggestion provenance: an out-of-window draw shapes the Cluster pick and is recorded as its source',
+  cBoth.includes(40) && !cBoth.includes(44) && cNoOld.includes(44) && !cNoOld.includes(40) && !sameArr(cBoth, cNoOld)
+  && sameArr(sgProvBoth.sys7[2].sourceDrawNos, [5, 4, 3])
+  && sameArr(sgProvNoOld.sys7[2].sourceDrawNos, [5, 4])
+  && sameArr(sgProvBoth.sys7[0].sourceDrawNos, [5]),
+  JSON.stringify({ both: cBoth, noOld: cNoOld, prov: sgProvBoth.sys7[2].sourceDrawNos, recency: sgProvBoth.sys7[0].sourceDrawNos }));
 
 // Structural diversification fixture: raw strategies collide heavily on this 3-draw archive
 // (pre-merge probe), so distinctness must hold by construction, not by dataset luck.
@@ -1442,7 +2871,7 @@ check('collision fixture K=2 7-ball hand-derived: ping-pong guard - cluster drop
 console.log('\n== TOTO: computeWalkForwardBaseline ==');
 // Independent reference: every target is predicted by the *live* builder run on its own
 // prefix only (the archive older than the target), so it cannot see the target or the future.
-function referenceBaseline(draws, incl, k) {
+function referenceBaseline(draws, incl, k, builder = buildSystemSuggestions) {
   const chrono = [...draws].reverse();
   const acc = { n: 0, basket: 0, actual: 0, expected: 0, zero: 0, s7: 0, s8: 0,
     st: { recency: [0, 0], band: [0, 0], cluster: [0, 0] } };
@@ -1455,7 +2884,7 @@ function referenceBaseline(draws, incl, k) {
     acc.n++; acc.basket += basket.size; acc.actual += actual;
     acc.expected += (pool.length * basket.size) / 49;
     if (actual === 0) acc.zero++;
-    const sg = buildSystemSuggestions(prior, k, incl);
+    const sg = builder(prior, k, incl);
     const hits = (s) => s.nums.filter((n) => target.numbers.includes(n)).length;
     sg.sys7.forEach((s) => { acc.st[s.strategyKey][0] += hits(s); acc.s7 += hits(s) / 3; });
     sg.sys8.forEach((s) => { acc.st[s.strategyKey][1] += hits(s); acc.s8 += hits(s) / 3; });
@@ -1463,13 +2892,67 @@ function referenceBaseline(draws, incl, k) {
   return acc;
 }
 const wfClose = (a, b) => Math.abs(a - b) < 1e-9;
+
+// K=6 has one target (107) and six source draws. Their union is 42 balls;
+// only ball 1 repeats in the target's 7-ball pool, so expectedAvg = 7*42/49 = 6.
+if (previewLookback) {
+  const {
+    computeWalkForwardBaseline: computePreviewWalkForwardBaseline,
+    buildSystemSuggestions: buildPreviewSystemSuggestions,
+  } = previewLookback;
+  const previewK6WalkForward = computePreviewWalkForwardBaseline(K6_FIXTURE, true);
+  const previewK6BacktestRow = previewK6WalkForward.byK[5];
+  const previewK6Reference = referenceBaseline(K6_FIXTURE, true, 6, buildPreviewSystemSuggestions);
+  check('preview K=6 backtest has one interval and hand-derived sixth-window metrics',
+    previewK6WalkForward.totalDraws === 7 && previewK6WalkForward.byK.length === 6
+    && previewK6BacktestRow && previewK6BacktestRow.k === 6 && previewK6BacktestRow.intervals === 1
+    && wfClose(previewK6BacktestRow.avgBasket, 42) && wfClose(previewK6BacktestRow.actualAvg, 1)
+    && wfClose(previewK6BacktestRow.expectedAvg, 6) && wfClose(previewK6BacktestRow.zeroPct, 0),
+    JSON.stringify(previewK6BacktestRow));
+  check('preview K=6 backtest matches the independent per-prefix reference for every metric and strategy',
+    previewK6BacktestRow && previewK6BacktestRow.intervals === previewK6Reference.n
+    && wfClose(previewK6BacktestRow.avgBasket, previewK6Reference.basket / previewK6Reference.n)
+    && wfClose(previewK6BacktestRow.actualAvg, previewK6Reference.actual / previewK6Reference.n)
+    && wfClose(previewK6BacktestRow.expectedAvg, previewK6Reference.expected / previewK6Reference.n)
+    && wfClose(previewK6BacktestRow.zeroPct, (previewK6Reference.zero / previewK6Reference.n) * 100)
+    && wfClose(previewK6BacktestRow.sys7AvgHits, previewK6Reference.s7 / previewK6Reference.n)
+    && wfClose(previewK6BacktestRow.sys8AvgHits, previewK6Reference.s8 / previewK6Reference.n)
+    && ['recency', 'band', 'cluster'].every((key) => wfClose(previewK6BacktestRow.byStrategy[key].s7, previewK6Reference.st[key][0] / previewK6Reference.n)
+      && wfClose(previewK6BacktestRow.byStrategy[key].s8, previewK6Reference.st[key][1] / previewK6Reference.n)),
+    JSON.stringify({ row: previewK6BacktestRow, reference: previewK6Reference }));
+} else if (!previewLookbackPresent) {
+  console.log('  skip  preview K=6 walk-forward checks — lookback.preview.js not present');
+}
+// Round-35: the tracked Builders accept K=6 (suggestion window + causal baseline) while
+// History / Rolling Basket lookback rows keep the 1-5 clamp; sixth-source-draw fixture
+// mirrored on the tracked engine (no preview fork needed).
+const trkK6Sug = buildSystemSuggestions(K6_FIXTURE, 6, true);
+const trkK6Rows = computeLookbackRows(K6_FIXTURE, 6, true)[0];
+const trkK5Rows = computeLookbackRows(K6_FIXTURE, 5, true)[0];
+check('tracked K seam: Builders use 6 source draws at K=6; History lookback rows still clamp K=6 to 5 draws',
+  TOTO_MAX_K === 5 && TOTO_BUILDER_MAX_K === 6 && trkK6Sug.win.length === 6 && trkK6Sug.win[5].drawNo === 102 && buildSystemSuggestions(K6_FIXTURE, 5, true).win.length === 5
+  && trkK6Rows.priorDraws.length === 5 && trkK6Rows.matchCount === 0 && trkK6Rows.hasWindow === true
+  && trkK5Rows.priorDraws.length === 5 && trkK5Rows.matched.length === 0,
+  JSON.stringify({ win: trkK6Sug.win.map(d => d.drawNo), rows6: trkK6Rows.priorDraws.length, m: trkK6Rows.matchCount }));
+const trkWfK6 = computeWalkForwardBaseline(K6_FIXTURE, true);
+const trkWfK6Row = trkWfK6.byK[5];
+const trkWfK6Ref = referenceBaseline(K6_FIXTURE, true, 6);
+check('tracked K=6 walk-forward: six rows, one interval at K=6 with hand-derived metrics (basket 42, actual 1, expected 6) matching the independent per-prefix reference',
+  trkWfK6.totalDraws === 7 && trkWfK6.byK.length === 6
+  && trkWfK6Row && trkWfK6Row.k === 6 && trkWfK6Row.intervals === 1
+  && wfClose(trkWfK6Row.avgBasket, 42) && wfClose(trkWfK6Row.actualAvg, 1)
+  && wfClose(trkWfK6Row.expectedAvg, 6) && wfClose(trkWfK6Row.zeroPct, 0)
+  && wfClose(trkWfK6Row.sys7AvgHits, trkWfK6Ref.s7 / trkWfK6Ref.n) && wfClose(trkWfK6Row.sys8AvgHits, trkWfK6Ref.s8 / trkWfK6Ref.n)
+  && ['recency', 'band', 'cluster'].every((key) => wfClose(trkWfK6Row.byStrategy[key].s7, trkWfK6Ref.st[key][0] / trkWfK6Ref.n)
+    && wfClose(trkWfK6Row.byStrategy[key].s8, trkWfK6Ref.st[key][1] / trkWfK6Ref.n)),
+  JSON.stringify({ row: trkWfK6Row, ref: trkWfK6Ref }));
 const wfBonus = computeWalkForwardBaseline(D, true);
 const wfMain = computeWalkForwardBaseline(D, false);
 const pin = (x, v) => Math.abs(x - v) < 5.1e-4;
 let wfRefOk = true;
 const wfRefDetail = [];
 for (const [wf, incl] of [[wfBonus, true], [wfMain, false]]) {
-  for (let k = 1; k <= 5; k++) {
+  for (let k = 1; k <= 6; k++) {
     const row = wf.byK[k - 1];
     const ref = referenceBaseline(D, incl, k);
     const ok = row && row.k === k && row.intervals === ref.n && row.intervals === D.length - k
@@ -1481,24 +2964,25 @@ for (const [wf, incl] of [[wfBonus, true], [wfMain, false]]) {
     if (!ok) { wfRefOk = false; wfRefDetail.push(`k${k}/${incl}`); }
   }
 }
-check('walk-forward over public/toto_official.csv matches the independent per-prefix reference for K=1..5 x 6/7 balls (every metric, every strategy)',
+check('walk-forward over public/toto_official.csv matches the independent per-prefix reference for K=1..6 x 6/7 balls (every metric, every strategy)',
   wfRefOk, wfRefDetail.join(' '));
 const wfB = wfBonus.byK;
 check('live archive walk-forward: intervals use D.length and 6-ball K=1 basket is 6 with expected 36/49',
-  wfBonus.totalDraws === D.length && sameArr(wfB.map((r) => r.intervals), [1, 2, 3, 4, 5].map((k) => D.length - k))
+  wfBonus.totalDraws === D.length && sameArr(wfB.map((r) => r.intervals), [1, 2, 3, 4, 5, 6].map((k) => D.length - k))
   && wfClose(wfB[0].avgBasket, 7) && wfClose(wfB[0].expectedAvg, 1)
   && wfClose(wfMain.byK[0].avgBasket, 6) && wfClose(wfMain.byK[0].expectedAvg, 36 / 49));
 
 const smallDatasetOk = (n, nullFrom) => {
   const r = computeWalkForwardBaseline(D.slice(0, n), true);
-  return r.totalDraws === n && r.byK.length === 5
+  return r.totalDraws === n && r.byK.length === 6
     && r.byK.every((row, i) => (i + 1 >= nullFrom ? row === null : row !== null && row.intervals === n - (i + 1) && allFinite(row)));
 };
 check('small datasets: 0 and 1 draws -> every K row is null (no NaN/Infinity)',
   smallDatasetOk(0, 1) && smallDatasetOk(1, 1));
-check('small datasets: 5 draws -> K=1..4 present, K=5 null; 6 draws -> K=1..5 present with 1 interval at K=5; all numbers finite',
-  smallDatasetOk(5, 5) && smallDatasetOk(6, 6)
-  && computeWalkForwardBaseline(D.slice(0, 6), true).byK[4].intervals === 1);
+check('small datasets: 5 draws -> K=1..4 present, K=5..6 null; 6 draws -> K=1..5 present, K=6 null; 7 draws -> K=1..6 present with 1 interval at K=6',
+  smallDatasetOk(5, 5) && smallDatasetOk(6, 6) && smallDatasetOk(7, 7)
+  && computeWalkForwardBaseline(D.slice(0, 6), true).byK[4].intervals === 1
+  && computeWalkForwardBaseline(D.slice(0, 7), true).byK[5].intervals === 1);
 check('live archive walk-forward result contains no NaN/Infinity and handles malformed input',
   allFinite(wfBonus) && allFinite(wfMain) && computeWalkForwardBaseline(null, true).totalDraws === 0
   && computeWalkForwardBaseline([{ drawNo: 1 }], true).byK.every((r) => r === null));
@@ -1556,7 +3040,7 @@ check('no lookahead leakage: a second, different future block also telescopes ex
 const wfFrozen = computeWalkForwardBaseline(FD, true);
 const wfFB = wfFrozen.byK;
 check('frozen fixture numeric oracle: intervals 347..343; K=1 basket 7 and expected exactly 1.000; actual avg 0.965/1.789/2.522/3.215/3.758',
-  wfFrozen.totalDraws === 348 && sameArr(wfFB.map((r) => r.intervals), [347, 346, 345, 344, 343])
+  wfFrozen.totalDraws === 348 && sameArr(wfFB.map((r) => r.intervals), [347, 346, 345, 344, 343, 342])
   && wfClose(wfFB[0].avgBasket, 7) && wfClose(wfFB[0].expectedAvg, 1)
   && pin(wfFB[0].actualAvg, 0.965) && pin(wfFB[1].actualAvg, 1.789) && pin(wfFB[2].actualAvg, 2.522)
   && pin(wfFB[3].actualAvg, 3.215) && pin(wfFB[4].actualAvg, 3.758)
@@ -1580,6 +3064,149 @@ check('synthetic next-draw append updates every live archive shape (rows, interv
   && refreshedWf.totalDraws === D.length + 1 && refreshedWf.byK.every((r, i) => r.intervals === D.length - i)
   && refreshedBasket.anchor.drawNo === nextDrawNo && refreshedBasket.priorCount === 3
   && refreshedBasket.windowDraws.every((w, i) => w.lag === i + 1 && w.draw.drawNo === D[i].drawNo));
+
+console.log('\n== TOTO: shared wheelMath covering-wheel helpers ==');
+const wheelPool = (n) => Array.from({ length: n }, (_, i) => i + 1);
+const wheel12 = wheelPool(12);
+check('coveringLineCount 12-number pool: full 6-of-6 exceeds cap 300 (null); 5-of-6 is 46',
+  coveringLineCount(wheel12, 6, 6, 300) === null
+  && coveringLineCount(wheel12, 5, 6, 300) === 46);
+check('maxSubsetsCoveredByLine(12,6,6) === 1',
+  maxSubsetsCoveredByLine(12, 6, 6) === 1);
+const wheelCurves = wheelCoverageCurves(wheel12);
+const wheelT5 = wheelCurves.find(c => c.t === 5);
+const wheelT6 = wheelCurves.find(c => c.t === 6);
+check('wheelCoverageCurves(pool12): t=5 keeps m=6 stake 46 and omits over-cap m=5; t=6 empty',
+  wheelT5 && wheelT5.points.length === 1
+  && wheelT5.points[0].m === 6 && wheelT5.points[0].stake === 46
+  && !wheelT5.points.some(p => p.m === 5)
+  && wheelT6 && wheelT6.points.length === 0,
+  JSON.stringify(wheelCurves));
+check('feasible covering counts preserved: n=7 t=3 m=3 -> 4; n=9 t=4 m=4 -> 12; n=12 t=3 m=4 -> 8',
+  coveringLineCount(wheelPool(7), 3, 3) === 4
+  && coveringLineCount(wheelPool(9), 4, 4) === 12
+  && coveringLineCount(wheelPool(12), 3, 4) === 8);
+const wheelTotal = countCombinations(49, 6);
+const wheelProbOk = wheelCurves.every(curve => curve.points.every(point =>
+  Math.abs(point.exactHitProbability
+    - countCombinations(12, point.m) * countCombinations(37, 6 - point.m) / wheelTotal) < 1e-15));
+const wheelKnown = wheelT5.points[0];
+check('wheelCoverageCurves exact-hit probabilities match hypergeometric; known m=6 point 924/13983816 (<0.1%)',
+  wheelProbOk && close(wheelKnown.exactHitProbability, 924 / 13983816, 1e-15)
+  && wheelKnown.exactHitProbability < 0.001 && wheelKnown.exactHitProbability > 0);
+check('wheelCoverageCurves every point stake comes from coveringLineCount (shared helper)',
+  wheelCurves.every(curve => curve.points.every(point =>
+    point.stake === coveringLineCount(wheel12, curve.t, point.m, 120))));
+check('exactHitProbability helper matches hypergeometric and the curve points (shared by summary card + chart)',
+  close(exactHitProbability(12, 6), 924 / 13983816, 1e-15)
+  && exactHitProbability(12, 6) < 0.001 && exactHitProbability(6, 3) > 0
+  && wheelCurves.every(curve => curve.points.every(point =>
+    Math.abs(point.exactHitProbability - exactHitProbability(12, point.m)) < 1e-15))
+  && exactHitProbability(6, 7) === 0 && exactHitProbability(4, 5) === 0);
+
+// -- buildCoveringWheel: the single shared solver behind coveringLineCount
+const wheelT5Build = buildCoveringWheel(wheel12, 5, 6, 300);
+check('buildCoveringWheel(pool 12, 5, 6, 300): valid/verified ok, 46 lines, 924 cases all covered',
+  wheelT5Build.valid === true && wheelT5Build.verified === true && wheelT5Build.reason === 'ok'
+  && wheelT5Build.lineCount === 46 && wheelT5Build.lines.length === 46
+  && wheelT5Build.cap === 300 && wheelT5Build.totalCases === 924
+  && wheelT5Build.uncoveredCount === 0,
+  JSON.stringify({ ...wheelT5Build, lines: undefined }));
+check('buildCoveringWheel(pool 12, 5, 6) every line: 6 distinct numbers all in pool 1..12',
+  wheelT5Build.lines.every(line =>
+    line.length === 6 && new Set(line).size === 6
+    && line.every(x => Number.isInteger(x) && x >= 1 && x <= 12)));
+// Independent coverage check: enumerate all 924 6-subsets of 1..12 and
+// require >=5 overlap with at least one returned line.
+const wheelSubsets6 = [];
+(function pickSubset(start, k, acc) {
+  if (k === 0) { wheelSubsets6.push(acc.slice()); return; }
+  for (let i = start; i <= 12 - k + 1; i++) {
+    acc.push(i);
+    pickSubset(i + 1, k - 1, acc);
+    acc.pop();
+  }
+})(1, 6, []);
+const wheelCoveredOk = wheelSubsets6.length === 924 && wheelSubsets6.every(subset =>
+  wheelT5Build.lines.some(line => {
+    const lineSet = new Set(line);
+    return subset.filter(x => lineSet.has(x)).length >= 5;
+  }));
+check('buildCoveringWheel(pool 12, 5, 6) independently covers all 924 6-subsets with >=5 overlap',
+  wheelCoveredOk, `subsets ${wheelSubsets6.length}`);
+
+const wheelT6Build = buildCoveringWheel(wheel12, 6, 6, 300);
+check('buildCoveringWheel(pool 12, 6, 6, 300): valid lower-bound refusal (verified false, 924 lines needed)',
+  wheelT6Build.valid === true && wheelT6Build.verified === false
+  && wheelT6Build.reason === 'lower-bound' && wheelT6Build.lines.length === 0
+  && wheelT6Build.lineCount === 0 && wheelT6Build.maxCover === 1
+  && wheelT6Build.totalCases === 924 && wheelT6Build.minLinesNeeded === 924
+  && wheelT6Build.uncoveredCount === 924 && wheelT6Build.cap === 300,
+  JSON.stringify(wheelT6Build));
+
+check('wheelCoverageCurves(pool12) every point stake === buildCoveringWheel(pool, t, m, 120).lineCount',
+  wheelCurves.every(curve => curve.points.every(point =>
+    point.stake === buildCoveringWheel(wheel12, curve.t, point.m, 120).lineCount)));
+
+check('buildCoveringWheel feasible counts match coveringLineCount (4 / 12 / 8)',
+  [[7, 3, 3, 4], [9, 4, 4, 12], [12, 3, 4, 8]].every(([n, t, m, expected]) => {
+    const pool = wheelPool(n);
+    const built = buildCoveringWheel(pool, t, m);
+    return built.valid === true && built.verified === true && built.reason === 'ok'
+      && built.lineCount === expected && built.lines.length === expected
+      && coveringLineCount(pool, t, m) === expected;
+  }));
+
+// R2 round-8: the shared solver boundary must reject a malformed pool so it
+// can never certify a ticket containing duplicate or out-of-range numbers.
+for (const [pool, label] of [
+  [[1, 1, 1, 1, 1, 1], 'duplicate numbers'],
+  [[0, 2, 3, 4, 5, 6], 'number below 1'],
+  [[1, 2, 3, 4, 5, 50], 'number above 49'],
+  [[1, 2, 3, 4, 5, 6.5], 'non-integer number'],
+  [null, 'non-array pool'],
+]) {
+  const built = buildCoveringWheel(pool, 3, 3);
+  check(`buildCoveringWheel rejects ${label}`, built.valid === false && built.verified === false
+    && built.reason === 'invalid' && built.lines.length === 0 && built.lineCount === 0,
+    JSON.stringify({ reason: built.reason, valid: built.valid, lines: built.lineCount }));
+}
+for (const [t, m, label] of [[3, 3.5, 'fractional m'], [2.5, 3, 'fractional t'], [NaN, 3, 'NaN t'], [3, NaN, 'NaN m']]) {
+  const built = buildCoveringWheel(wheelPool(8), t, m);
+  check(`buildCoveringWheel rejects ${label}`, built.valid === false && built.verified === false
+    && built.reason === 'invalid' && built.lines.length === 0,
+    JSON.stringify({ reason: built.reason, valid: built.valid }));
+}
+const sparsePool = [1, 2, 3, 4, 5, ,]; // eslint-disable-line no-sparse-arrays
+const sparseWheel = buildCoveringWheel(sparsePool, 3, 3);
+check('buildCoveringWheel rejects sparse pool (hole skipped by every())',
+  sparsePool.length === 6 && sparseWheel.valid === false && sparseWheel.verified === false
+  && sparseWheel.reason === 'invalid' && sparseWheel.lines.length === 0,
+  JSON.stringify({ reason: sparseWheel.reason, lines: sparseWheel.lineCount }));
+check('buildCoveringWheel verified output lines are all exactly 6 distinct numbers (12/5/6)',
+  wheelT5Build.lines.every(line => line.length === 6 && new Set(line).size === 6
+    && line.every(v => Number.isInteger(v) && v >= 1 && v <= 12)));
+const overMaskWheel = buildCoveringWheel(wheelPool(32), 3, 3);
+check('buildCoveringWheel rejects pool larger than 31-bit mask limit (n=32) without hanging',
+  overMaskWheel.valid === false && overMaskWheel.verified === false
+  && overMaskWheel.reason === 'invalid' && overMaskWheel.lines.length === 0,
+  JSON.stringify({ reason: overMaskWheel.reason }));
+const hugeWheel = buildCoveringWheel(wheelPool(31), 3, 6);
+check('buildCoveringWheel(n=31,t=3,m=6) refuses by workload (too-large, valid, nothing allocated)',
+  hugeWheel.valid === true && hugeWheel.verified === false && hugeWheel.reason === 'too-large'
+  && hugeWheel.lines.length === 0 && hugeWheel.lineCount === 0
+  && hugeWheel.candidateLines === countCombinations(31, 6)
+  && hugeWheel.incidencePairs > 1e11,
+  JSON.stringify({ reason: hugeWheel.reason, pairs: hugeWheel.incidencePairs }));
+const n20Wheel = buildCoveringWheel(wheelPool(20), 3, 6);
+check('buildCoveringWheel(n=20,t=3,m=6) refuses by workload instead of ~1.5B comparisons',
+  n20Wheel.valid === true && n20Wheel.verified === false && n20Wheel.reason === 'too-large'
+  && n20Wheel.lines.length === 0, JSON.stringify({ reason: n20Wheel.reason }));
+const n14Wheel = buildCoveringWheel(wheelPool(14), 3, 6, 300);
+check('buildCoveringWheel(n=14,t=3,m=6) under the workload limit still solves',
+  n14Wheel.valid === true && n14Wheel.verified === true && n14Wheel.reason === 'ok'
+  && n14Wheel.lineCount > 0 && n14Wheel.lineCount <= 300,
+  JSON.stringify({ reason: n14Wheel.reason, lines: n14Wheel.lineCount }));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {

@@ -58,47 +58,74 @@ export function permutationsOf(number) {
 
 // ---------- draw outcome (per draw, 23 distinct numbers) ----------
 
-// Which prize tier (if any) a single number won in a draw. `draw` uses the
-// app schema: { '1st', '2nd', '3rd', starter[10], consolation[10] } with
-// zero-padded strings. Returns 'first'|'second'|'third'|'starter'|
-// 'consolation'|null.
-export function prizeTier(number, draw) {
+// Every winning slot a single number occupies in a draw, in priority order.
+// `draw` uses the app schema: { '1st', '2nd', '3rd', starter[10],
+// consolation[10] } with zero-padded strings. Real official draws can list the
+// same number in several slots (e.g. draw 5558 has 4418 twice in starter), and
+// a ticket pays once per slot it matches — so this returns one entry per
+// occurrence (duplicates kept), [] when the number did not place. Priority
+// order remains first, second, third, starter, consolation.
+export function tiersWon(number, draw) {
   const n = String(number).padStart(4, '0');
-  if (n === String(draw['1st']).padStart(4, '0')) return 'first';
-  if (n === String(draw['2nd']).padStart(4, '0')) return 'second';
-  if (n === String(draw['3rd']).padStart(4, '0')) return 'third';
-  if ((draw.starter || []).some(s => String(s).padStart(4, '0') === n)) return 'starter';
-  if ((draw.consolation || []).some(c => String(c).padStart(4, '0') === n)) return 'consolation';
-  return null;
+  const norm = (v) => String(v).padStart(4, '0');
+  const tiers = [];
+  if (n === norm(draw['1st'])) tiers.push('first');
+  if (n === norm(draw['2nd'])) tiers.push('second');
+  if (n === norm(draw['3rd'])) tiers.push('third');
+  for (const s of draw.starter || []) if (norm(s) === n) tiers.push('starter');
+  for (const c of draw.consolation || []) if (norm(c) === n) tiers.push('consolation');
+  return tiers;
 }
 
-// All tiers a number's permutations won in a draw (for iBet/System payouts).
-// Returns an array of tiers, one per distinct permutation that placed; a
-// number cannot place twice in the same tier but its permutations can place
-// across tiers.
+// Highest-priority prize tier (if any) a single number won in a draw:
+// 'first'|'second'|'third'|'starter'|'consolation'|null.
+export function prizeTier(number, draw) {
+  const tiers = tiersWon(number, draw);
+  return tiers.length ? tiers[0] : null;
+}
+
+// All prize occurrences a number's permutations won in a draw (for iBet/System
+// payouts): one entry per winning slot placement, so a repeated starter number
+// counts twice.
 export function tiersForNumber(number, draw) {
-  return permutationsOf(number)
-    .map(p => prizeTier(p, draw))
-    .filter(t => t !== null);
+  return permutationsOf(number).flatMap(p => tiersWon(p, draw));
 }
 
-// Total winnings of one number in one draw.
+// Normalise a 4D Roll digit position: absent/null mean the default slot 0;
+// anything else must be an integer 0..3, otherwise the Roll is not priced
+// (null). Payout, cost, coverage, portfolio stats and replay all share this
+// one validator so they can never disagree.
+export function rollPosition(position) {
+  if (position === undefined || position === null) return 0;
+  return Number.isInteger(position) && position >= 0 && position <= 3 ? position : null;
+}
+
+// Total winnings of one number in one draw (one payment per winning slot).
 // - ordinary: the number itself, at the Ordinary table
 // - system: every permutation, each at the Ordinary table
 // - ibet: published iBet table for the number's perm group
-export function payoutFor(number, draw, betType, stake, pool) {
+// - roll: its 10 covered numbers (the digit slot `position` varies) as Ordinary entries
+export function payoutFor(number, draw, betType, stake, pool, position = 0) {
   const s = Number(stake);
-  if (betType === 'ordinary') return tierPayout(prizeTier(number, draw), pool, s);
+  if (betType === 'ordinary') {
+    return tiersWon(number, draw).reduce((sum, t) => sum + tierPayout(t, pool, s), 0);
+  }
   if (betType === 'system') {
     if (ibetGroup(number) === null) return 0; // clause 2.5: System not offered on one-perm numbers
     return permutationsOf(number)
-      .reduce((sum, p) => sum + tierPayout(prizeTier(p, draw), pool, s), 0);
+      .reduce((sum, p) => sum + tiersWon(p, draw).reduce((acc, t) => acc + tierPayout(t, pool, s), 0), 0);
   }
   if (betType === 'ibet') {
     const group = ibetGroup(number);
     if (group === null) return 0; // iBet not offered on one-perm numbers
     const table = IBET_PRIZES[group][pool];
     return tiersForNumber(number, draw).reduce((sum, t) => sum + (table[t] || 0) * s, 0);
+  }
+  if (betType === 'roll') {
+    const pos = rollPosition(position);
+    if (pos === null) return 0;
+    return rollNumbers(String(number).padStart(4, '0'), pos)
+      .reduce((sum, n) => sum + tiersWon(n, draw).reduce((acc, t) => acc + tierPayout(t, pool, s), 0), 0);
   }
   return 0;
 }
@@ -113,7 +140,7 @@ function tierPayout(tier, pool, stake) {
 
 // Total cost of a slip. `drawDays` counts the draws the slip enters (System
 // and Roll repeat the stake per draw; Ordinary/iBet stakes repeat per draw too).
-export function slipCost({ betType, number, stake = 1, drawDays = 1 }) {
+export function slipCost({ betType, number, stake = 1, drawDays = 1, position }) {
   const s = Number(stake);
   const days = Math.max(1, Math.round(drawDays));
   switch (betType) {
@@ -124,19 +151,21 @@ export function slipCost({ betType, number, stake = 1, drawDays = 1 }) {
     case 'ibet':
       if (ibetGroup(number) === null) return null; // not offered
       return s * days;
-    case 'roll': return 10 * s * days; // 10 numbers at the chosen position
+    case 'roll': return rollPosition(position) === null ? 0 : 10 * s * days; // 10 numbers at the chosen position; invalid position prices 0
     default: return null;
   }
 }
 
 // The 10 concrete numbers a 4D Roll covers: any digit at `position` (0-3),
 // the rest fixed.
-export function rollNumbers(number, position) {
+export function rollNumbers(number, position = 0) {
+  const pos = rollPosition(position);
+  if (pos === null) return [];
   const digits = String(number).padStart(4, '0').split('');
   const out = [];
   for (let d = 0; d <= 9; d++) {
     const copy = digits.slice();
-    copy[position] = String(d);
+    copy[pos] = String(d);
     out.push(copy.join(''));
   }
   return out;
@@ -156,8 +185,10 @@ export function nextDrawProbabilities() {
 }
 
 // P(a set of k DISTINCT numbers hits at least once among the 23 winning
-// numbers, next draw). EXACT hypergeometric: the 23 winners are distinct, so
-// P(miss) = C(10000-k, 23) / C(10000, 23), computed in log space.
+// slots, next draw). Distinct-slot hypergeometric estimate: it assumes the 23
+// slots hold distinct numbers (machine draws nearly always do; a draw that
+// repeats a number across slots pays every slot it fills in payoutFor/replay),
+// so P(miss) = C(10000-k, 23) / C(10000, 23), computed in log space.
 // Verified anchors: k=10 -> 2.2800%, k=24 -> 5.3822%, k=100 -> 20.65%.
 export function pAnyPrize(distinctCount, pool = 'big') {
   const k = Math.floor(Number(distinctCount));
@@ -170,10 +201,34 @@ export function pAnyPrize(distinctCount, pool = 'big') {
 }
 
 // ln( C(N-k, w) / C(N, w) ) = sum_{i=0}^{w-1} ln((N-k-i)/(N-i))
-function logChooseMiss(k, w) {
+// Impossible-miss guard: when fewer than w numbers remain uncovered, a miss
+// has probability 0 -> -Infinity (Math.exp(-Infinity) = 0, so P = 1) instead
+// of a NaN from log(negative). Zero uncovered numbers (or zero winners) means
+// the miss is certain -> 0.
+function logChooseMiss(k, w, total = NUMBER_SPACE) {
+  if (w <= 0) return 0;
+  if (k <= 0) return 0;
+  if (k >= total || total - k < w) return -Infinity;
   let logP = 0;
-  for (let i = 0; i < w; i++) logP += Math.log((NUMBER_SPACE - k - i) / (NUMBER_SPACE - i));
+  for (let i = 0; i < w; i++) logP += Math.log((total - k - i) / (total - i));
   return logP;
+}
+
+// Distinct-slot P(any prize) over one draw when Big entries cover `bigCount`
+// distinct numbers (eligible for all 23 slots) and the union of all entries
+// covers `unionCount` distinct numbers, with U = B ∪ S. Assumes the 23 slots
+// hold distinct numbers (estimate; repeats across slots are paid per slot by
+// the payout layer):
+// miss all = C(10000-|U|,3)/C(10000,3) [top-3 slots miss every entry's
+// numbers] × C(9997-|B|,20)/C(9997,20) [remaining 20 slots miss the Big-covered
+// numbers, which alone can pay starter/consolation].
+export function pAnyPrizeMixed(bigCount, unionCount) {
+  const b = Math.floor(Number(bigCount));
+  const u = Math.floor(Number(unionCount));
+  if (u <= 0) return 0;
+  if (b <= 0) return pAnyPrize(u, 'small');
+  if (b >= u) return pAnyPrize(b, 'big');
+  return 1 - Math.exp(logChooseMiss(u, 3, NUMBER_SPACE) + logChooseMiss(b, NUMBERS_PER_DRAW - 3, NUMBER_SPACE - 3));
 }
 
 // ---------- expected value & variance (per $1, per draw) ----------
@@ -198,27 +253,62 @@ export function expectedValue(betType, pool = 'big', permGroup = null) {
     : (table.first + table.second + table.third) / NUMBER_SPACE;
 }
 
-// Variance and SD of a single $1 entry's payout (per draw). Same ×10 rule
-// for Starter/Consolation.
-// Verified anchors: SD Big 24.28, Small 36.93, iBet-24 Big 4.87.
+// Payout vectors follow the five prize categories, with 23 distinct-slot
+// winners sampled without replacement from NUMBER_SPACE — the distinct-slot
+// estimate used for variance; payoutFor/replay pay every slot a repeated
+// number fills.
+const PRIZE_SLOTS = [['first', 1], ['second', 1], ['third', 1], ['starter', 10], ['consolation', 10]];
+
+function payoutVector(table, stake = 1) {
+  return PRIZE_SLOTS.map(([tier]) => (table[tier] || 0) * stake);
+}
+
+// Exact payout variance from one combined payout vector per covered number.
+// S_c = sum_n g_c(n), Q_cd = sum_n g_c(n)*g_d(n). For two distinct slots,
+// E[g_c(n)*g_d(n')] = (S_c*S_d - Q_cd) / (N*(N-1)); this accounts for both
+// shared-number payouts and multiple covered numbers winning in one draw.
+function drawVariance(payouts) {
+  const sums = PRIZE_SLOTS.map(() => 0);
+  const products = PRIZE_SLOTS.map(() => PRIZE_SLOTS.map(() => 0));
+  for (const payout of payouts) {
+    for (let c = 0; c < PRIZE_SLOTS.length; c++) {
+      sums[c] += payout[c];
+      for (let d = c; d < PRIZE_SLOTS.length; d++) {
+        products[c][d] += payout[c] * payout[d];
+      }
+    }
+  }
+  const slotPairs = NUMBER_SPACE * (NUMBER_SPACE - 1);
+  let mean = 0;
+  let secondMoment = 0;
+  for (let c = 0; c < PRIZE_SLOTS.length; c++) {
+    const slots = PRIZE_SLOTS[c][1];
+    mean += slots * sums[c] / NUMBER_SPACE;
+    secondMoment += slots * products[c][c] / NUMBER_SPACE
+      + slots * (slots - 1) * (sums[c] ** 2 - products[c][c]) / slotPairs;
+    for (let d = c + 1; d < PRIZE_SLOTS.length; d++) {
+      secondMoment += 2 * slots * PRIZE_SLOTS[d][1]
+        * (sums[c] * sums[d] - products[c][d]) / slotPairs;
+    }
+  }
+  // A deterministic payout can round slightly below zero when subtracting.
+  return Math.max(0, secondMoment - mean * mean);
+}
+
+// Variance and SD of a single $1 entry's payout (per draw). Ordinary is one
+// number; iBet covers every permutation of its number, and its group variance
+// comes from the exact slot-sampling model (not group × single-number
+// variance). System/Roll callers with no permutation group keep the per-unit
+// Ordinary variance; portfolioStats computes their whole-entry covariance.
+// Verified anchors: Big 589.675719 (SD 24.2841), Small 1363.6636 (SD 36.9279),
+// iBet-24 Big 24.070486 (SD 4.906168).
 export function variance(betType, pool = 'big', permGroup = null) {
   if (betType === 'ibet') {
     const perms = permGroup || 24;
-    const table = IBET_PRIZES[perms][pool];
-    const ex2 = pool === 'big'
-      ? perms * (table.first ** 2 + table.second ** 2 + table.third ** 2
-        + 10 * table.starter ** 2 + 10 * table.consolation ** 2) / NUMBER_SPACE
-      : perms * (table.first ** 2 + table.second ** 2 + table.third ** 2) / NUMBER_SPACE;
-    const ev = expectedValue('ibet', pool, perms);
-    return ex2 - ev * ev;
+    const payout = payoutVector(IBET_PRIZES[perms][pool]);
+    return drawVariance(Array.from({ length: perms }, () => payout));
   }
-  const table = ORDINARY_PRIZES[pool];
-  const ex2 = pool === 'big'
-    ? (table.first ** 2 + table.second ** 2 + table.third ** 2
-       + 10 * table.starter ** 2 + 10 * table.consolation ** 2) / NUMBER_SPACE
-    : (table.first ** 2 + table.second ** 2 + table.third ** 2) / NUMBER_SPACE;
-  const ev = expectedValue('ordinary', pool);
-  return ex2 - ev * ev;
+  return drawVariance([payoutVector(ORDINARY_PRIZES[pool])]);
 }
 
 export function standardDeviation(betType, pool = 'big', permGroup = null) {
@@ -234,28 +324,42 @@ export function standardDeviation(betType, pool = 'big', permGroup = null) {
 // coverage definition exists in exactly one place.
 export function coveredNumbers(entry) {
   const n = String(entry.number).padStart(4, '0');
-  if (entry.betType === 'roll') return rollNumbers(n, entry.position ?? 0);
+  if (entry.betType === 'roll') return rollNumbers(n, entry.position);
   if (entry.betType === 'ordinary') return [n];
   return permutationsOf(n);
 }
 
 // Aggregate stats for a list of entries: [{ betType, number, stake, pool }].
-// P(any prize) uses the distinct-number union; EV/variance add per entry
-// (entries are independent across positions within a draw).
+// P(any prize) uses distinct coverage. Variance combines every entry's payout
+// by number and category before applying the distinct-slot without-replacement
+// moments (an estimate; a repeated slot number is still paid per slot).
 export function portfolioStats(entries) {
   let ev = 0;
-  let varianceSum = 0;
   let cost = 0;
-  const numbers = new Set();
+  const bigNumbers = new Set();
+  const unionNumbers = new Set();
+  const payoutsByNumber = new Map();
+  const aggregated = new Map();
   for (const e of entries) {
+    if (!e || !['ordinary', 'system', 'ibet', 'roll'].includes(e.betType)
+      || !['big', 'small'].includes(e.pool) || !/^\d{1,4}$/.test(String(e.number))) continue;
     const stake = Number(e.stake);
+    if (!Number.isFinite(stake) || stake <= 0) continue;
+    const number = String(e.number).padStart(4, '0');
+    if ((e.betType === 'ibet' || e.betType === 'system') && ibetGroup(number) === null) continue;
+    const rollPos = e.betType === 'roll' ? rollPosition(e.position) : null;
+    if (e.betType === 'roll' && rollPos === null) continue;
+    const position = e.betType === 'roll' ? rollPos : (e.position ?? 0);
+    // Cost is summed per validated original entry (not per merged entry) so
+    // entries differing only in drawDays combine order-independently.
+    cost += slipCost(e) ?? 0;
+    const key = JSON.stringify([number, e.betType, e.pool, position]);
+    const previous = aggregated.get(key);
+    aggregated.set(key, { ...e, number, position, stake: stake + (previous?.stake || 0) });
+  }
+  for (const e of aggregated.values()) {
+    const stake = e.stake;
     const group = e.betType === 'ibet' ? ibetGroup(e.number) : null;
-    // Clause 2.5: iBet and System are not offered on one-permutation numbers
-    // (0000–9999). slipCost returns null for such entries — they cannot be
-    // placed, so they contribute zero cost, zero EV and no coverage (never
-    // default the group to 24, which would grant a free bet).
-    if ((e.betType === 'ibet' || e.betType === 'system')
-      && ibetGroup(e.number) === null) continue;
     // How many $1 units of the reference table this entry contributes:
     // ordinary = 1, system = one per permutation, ibet = its group EV already
     // includes the permutations, roll = 10 Ordinary entries.
@@ -264,16 +368,26 @@ export function portfolioStats(entries) {
       : 1;
     ev += expectedValue(e.betType === 'ibet' ? 'ibet' : 'ordinary', e.pool, group)
       * stake * (e.betType === 'ibet' ? 1 : units);
-    varianceSum += variance(e.betType === 'ibet' ? 'ibet' : 'ordinary', e.pool, group)
-      * stake * stake * units;
-    cost += slipCost(e) ?? 0;
-    coveredNumbers(e).forEach(n => numbers.add(n));
+    const table = e.betType === 'ibet'
+      ? IBET_PRIZES[group][e.pool]
+      : ORDINARY_PRIZES[e.pool];
+    const contribution = payoutVector(table, stake);
+    coveredNumbers(e).forEach(n => {
+      unionNumbers.add(n);
+      if (e.pool === 'big') bigNumbers.add(n);
+      let combined = payoutsByNumber.get(n);
+      if (!combined) {
+        combined = PRIZE_SLOTS.map(() => 0);
+        payoutsByNumber.set(n, combined);
+      }
+      for (let c = 0; c < PRIZE_SLOTS.length; c++) combined[c] += contribution[c];
+    });
   }
   return {
     cost,
     ev,
-    sd: Math.sqrt(varianceSum),
-    pAnyPrize: pAnyPrize(numbers.size),
-    distinctNumbers: numbers.size,
+    sd: Math.sqrt(drawVariance([...payoutsByNumber.values()])),
+    pAnyPrize: pAnyPrizeMixed(bigNumbers.size, unionNumbers.size),
+    distinctNumbers: unionNumbers.size,
   };
 }

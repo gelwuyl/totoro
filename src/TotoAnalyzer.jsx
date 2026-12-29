@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 
-import { isValidDraw, parseTotoCSV } from './engines/toto/lookback.js';
+import { isValidDraw, parseTotoCSV, csvField } from './engines/toto/lookback.js';
+import { countCombinations, buildCoveringWheel, wheelCoverageCurves, exactHitProbability } from './engines/toto/wheelMath.js';
 import PanelErrorBoundary from './toto/PanelErrorBoundary.jsx';
 import SnakesLaddersTimeline from './toto/SnakesLaddersTimeline.jsx';
 import RollingBasketHeatmap from './toto/RollingBasketHeatmap.jsx';
@@ -666,43 +667,12 @@ const BASE_HISTORICAL_DRAWS = [
 
 
 
-const THEORETICAL_6 = [
+// Exact overlap probability (%) between two independent draws from the 49-ball
+// pool for an s-ball set (6 main, or 7 with the bonus ball — both mechanisms
+// are hypergeometric(s, k)). Shared by the overview cards and the match chart.
+const overlapPct = (k, s) => (countCombinations(s, k) * countCombinations(49 - s, s - k) / countCombinations(49, s)) * 100;
 
-  { matches: 0, prob: 43.596, freq: '1 in 2.3' },
-
-  { matches: 1, prob: 41.302, freq: '1 in 2.4' },
-
-  { matches: 2, prob: 13.238, freq: '1 in 7.6' },
-
-  { matches: 3, prob: 1.765, freq: '1 in 56.6' },
-
-  { matches: 4, prob: 0.097, freq: '1 in 1,032' },
-
-  { matches: 5, prob: 0.002, freq: '1 in 54,200' },
-
-  { matches: 6, prob: 0.000007, freq: '1 in 14M' },
-
-];
-
-
-
-const THEORETICAL_7 = [
-
-  { matches: 0, prob: 31.41, freq: '1 in 3.2' },
-
-  { matches: 1, prob: 42.75, freq: '1 in 2.3' },
-
-  { matches: 2, prob: 20.80, freq: '1 in 4.8' },
-
-  { matches: 3, prob: 4.56, freq: '1 in 21.9' },
-
-  { matches: 4, prob: 0.47, freq: '1 in 213' },
-
-  { matches: 5, prob: 0.02, freq: 'Rare' },
-
-  { matches: 6, prob: 0.00, freq: 'Extremely Rare' },
-
-];
+const formatTheoryPct = (p) => (p >= 0.01 ? `${p.toFixed(2)}%` : '<0.01%');
 
 
 
@@ -810,41 +780,9 @@ const PrizeBox = ({ title, desc, count, isHigh }) => (
 
 
 
-// Greedy covering-wheel line count: minimum lines so that if m of the n pool
-// numbers are drawn, at least one line contains >= t of them. Returns line count
-// or null if it cannot cover within MAX_LINES. Mirrors the generator's algorithm.
-function coveringLineCount(pool, t, m, cap = 300) {
-  const n = pool.length;
-  if (t > m || t > 6 || t < 1 || m < t || m > n) return null;
-  const popcount = (x) => { let c = 0; while (x) { c += x & 1; x >>= 1; } return c; };
-  const lines = [];
-  const pick = (start, k, mask) => {
-    if (k === 0) { lines.push(mask); return; }
-    for (let i = start; i < n; i++) pick(i + 1, k - 1, mask | (1 << i));
-  };
-  pick(0, 6, 0);
-  const subs = [];
-  const pickS = (start, k, mask) => {
-    if (k === 0) { subs.push(mask); return; }
-    for (let i = start; i < n; i++) pickS(i + 1, k - 1, mask | (1 << i));
-  };
-  pickS(0, m, 0);
-  const uncovered = new Set(subs);
-  const chosen = [];
-  const MAX_LINES = cap;
-  while (uncovered.size > 0 && chosen.length < MAX_LINES) {
-    let best = -1, bestCov = -1;
-    for (const lineMask of lines) {
-      let cov = 0;
-      for (const s of uncovered) { if (popcount(s & lineMask) >= t) cov++; }
-      if (cov > bestCov) { bestCov = cov; best = lineMask; }
-    }
-    if (best < 0 || bestCov === 0) break;
-    chosen.push(best);
-    for (const s of uncovered) { if (popcount(s & best) >= t) uncovered.delete(s); }
-  }
-  if (uncovered.size > 0) return null;
-  return chosen.length;
+function formatExactHitProbability(probability) {
+  const percentage = probability * 100;
+  return percentage > 0 && percentage < 0.1 ? '<0.1%' : `${percentage.toFixed(1)}%`;
 }
 
 function TotoAnalyzerApp() {
@@ -853,7 +791,17 @@ function TotoAnalyzerApp() {
 
   const [includeBonus, setIncludeBonus] = useState(true);
 
-  const [lookbackK, setLookbackK] = useState(3); // shared lookback window 1..5
+  const [lookbackK, setLookbackK] = useState(3); // Rolling Basket only
+
+  const [builderK, setBuilderK] = useState(4); // System Builders only
+
+  const [historyK, setHistoryK] = useState(3); // Draw history only
+
+  const historyRef = useRef(null);
+
+  const hotColdRef = useRef(null);
+
+  const ratioRef = useRef(null);
 
   const [selectedMatchFilter, setSelectedMatchFilter] = useState(null); 
 
@@ -864,6 +812,8 @@ function TotoAnalyzerApp() {
   
 
   // Data State
+
+  const [officialDataset, setOfficialDataset] = useState(BASE_HISTORICAL_DRAWS);
 
   const [customDataset, setCustomDataset] = useState(null);
 
@@ -906,7 +856,7 @@ function TotoAnalyzerApp() {
 
             .filter((d, i, arr) => i === 0 || arr[i - 1].drawNo !== d.drawNo);
 
-          setCustomDataset(merged);
+          setOfficialDataset(merged);
 
         }
 
@@ -924,6 +874,8 @@ function TotoAnalyzerApp() {
 
   const [betNumbers, setBetNumbers] = useState([]);
 
+  const [suggestionMeta, setSuggestionMeta] = useState(null);
+
   const [wheelMode, setWheelMode] = useState('full'); // 'full' = System entry, 'abbrev' = covering wheel
 
   const [wheelT, setWheelT] = useState(3); // guarantee at least t matches
@@ -933,6 +885,8 @@ function TotoAnalyzerApp() {
   const [generatedWheel, setGeneratedWheel] = useState([]);
 
   const [wheelMeta, setWheelMeta] = useState(null);
+  // Clamp M to the current pool so the select value and generateWheel always agree.
+  const wheelEffM = Math.min(wheelM, Math.max(3, Math.min(6, betNumbers.length)));
 
   const [copyMsg, setCopyMsg] = useState('');
 
@@ -947,29 +901,9 @@ function TotoAnalyzerApp() {
     }
   }, [betNumbers]);
 
-  // Measure the Expected Value card width + chart box so the chart fills it.
-  const evCardRef = useRef(null);
-  const [evCardW, setEvCardW] = useState(0);
-  const evChartBoxRef = useRef(null);
-  const [evChartBoxH, setEvChartBoxH] = useState(0);
+  // Track the left-card stack height so the chart card can match it on desktop.
   const leftStackRef = useRef(null);
   const [leftStackH, setLeftStackH] = useState(0);
-  useEffect(() => {
-    if (!evCardRef.current) return;
-    const ro = new ResizeObserver((entries) => {
-      for (const e of entries) setEvCardW(e.contentRect.width);
-    });
-    ro.observe(evCardRef.current);
-    return () => ro.disconnect();
-  }, []);
-  useEffect(() => {
-    if (!evChartBoxRef.current) return;
-    const ro = new ResizeObserver((entries) => {
-      for (const e of entries) setEvChartBoxH(e.contentRect.height);
-    });
-    ro.observe(evChartBoxRef.current);
-    return () => ro.disconnect();
-  }, []);
   useEffect(() => {
     if (!leftStackRef.current) return;
     const ro = new ResizeObserver((entries) => {
@@ -977,13 +911,15 @@ function TotoAnalyzerApp() {
     });
     ro.observe(leftStackRef.current);
     return () => ro.disconnect();
-  }, [wheelMeta]);
+  }, [wheelMeta, activeTab]);
 
 
 
-  // Get active dataset (custom import overrides the embedded base)
+  // Get active dataset (a user import overrides the official archive; the mount
 
-  const activeDraws = customDataset || BASE_HISTORICAL_DRAWS;
+  // merge and live pulls update the official archive, never the custom flag)
+
+  const activeDraws = customDataset || officialDataset;
 
 
 
@@ -1029,58 +965,93 @@ function TotoAnalyzerApp() {
 
 
 
+  const overlapPool = includeBonus ? 7 : 6;
+
+  const expectedRepeatPct = (k) => overlapPct(k, overlapPool);
+
   const datasetStats = useMemo(() => {
 
-    const counts = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 };
-
+    const maxMatch = includeBonus ? 7 : 6;
+    const counts = {};
+    for (let m = 0; m <= maxMatch; m++) counts[m] = 0;
     consecutivePairs.forEach(pair => {
-
-      if (counts[pair.matchCount] !== undefined) {
-
-        counts[pair.matchCount]++;
-
-      }
-
+      if (counts[pair.matchCount] !== undefined) counts[pair.matchCount]++;
     });
-
     const total = consecutivePairs.length;
-
-    const distribution = [0, 1, 2, 3, 4, 5, 6].map(m => ({
-
+    const distribution = Array.from({ length: maxMatch + 1 }, (_, m) => ({
       matches: m,
-
       count: counts[m],
-
       percentage: total > 0 ? (counts[m] / total) * 100 : 0
-
     }));
-
-    return { total, counts, distribution };
-
-  }, [consecutivePairs]);
+    return { total, counts, distribution, maxMatch };
+  }, [consecutivePairs, includeBonus]);
 
 
 
   const handleSelectMatchFilter = (matchNum) => {
 
-    setLookbackK(1);
+    setHistoryK(1);
+
+    setSearchQuery('');
 
     setSelectedMatchFilter(matchNum >= 5 ? 5 : matchNum);
 
-    setActiveTab('history');
+    setActiveTab('overview');
+
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      historyRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      historyRef.current?.focus({ preventScroll: true });
+    }));
 
   };
 
-  const handleLoadIntoPlanner = (nums) => {
+  const handleHotColdInsight = () => {
 
-    setBetNumbers(nums.slice().sort((a, b) => a - b));
+    hotColdRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
+    hotColdRef.current?.focus({ preventScroll: true });
+
+  };
+
+  const handleRatioInsight = () => {
+
+    ratioRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+    ratioRef.current?.focus({ preventScroll: true });
+
+  };
+
+  const clearWheelOutput = () => {
     setGeneratedWheel([]);
-
     setWheelMeta(null);
+    setCopyMsg('');
+  };
 
+  // Last suggestion loaded into the planner. It survives manual edits so that
+  // editing away and back to its exact numbers restores the provenance (and
+  // the hindsight warning) even though the intermediate edit cleared the state.
+  const loadedSuggestionRef = useRef(null);
+  const updateBetNumbers = (nums, meta = null) => {
+    setBetNumbers(nums);
+    const loaded = loadedSuggestionRef.current;
+    setSuggestionMeta(meta || (loaded && Array.isArray(loaded.nums)
+      && loaded.nums.length === nums.length
+      && loaded.nums.every((n, i) => n === nums[i]) ? loaded : null));
+    clearWheelOutput();
+  };
+
+  const handleLoadIntoPlanner = (nums, meta) => {
+    const normalizedMeta = meta && typeof meta === 'object'
+      ? {
+          id: meta.id ?? null,
+          label: meta.label ?? null,
+          sourceDrawNos: Array.isArray(meta.sourceDrawNos) ? meta.sourceDrawNos.slice() : [],
+          nums: nums.slice().sort((a, b) => a - b),
+        }
+      : null;
+    loadedSuggestionRef.current = normalizedMeta;
+    updateBetNumbers(nums.slice().sort((a, b) => a - b), normalizedMeta);
     pendingScrollToRoiRef.current = true;
-
   };
 
 
@@ -1089,11 +1060,11 @@ function TotoAnalyzerApp() {
 
     if (betNumbers.includes(num)) {
 
-      setBetNumbers(betNumbers.filter(n => n !== num));
+      updateBetNumbers(betNumbers.filter(n => n !== num));
 
     } else if (betNumbers.length < 12) {
 
-      setBetNumbers([...betNumbers, num].sort((a, b) => a - b));
+      updateBetNumbers([...betNumbers, num].sort((a, b) => a - b));
 
     }
 
@@ -1122,13 +1093,7 @@ function TotoAnalyzerApp() {
 
 
   const clearBetNumbers = () => {
-
-    setBetNumbers([]);
-
-    setGeneratedWheel([]);
-
-    setWheelMeta(null);
-
+    updateBetNumbers([]);
   };
 
 
@@ -1265,6 +1230,14 @@ function TotoAnalyzerApp() {
 
 
 
+  const reusedSourceDrawNos = useMemo(() => {
+    if (!suggestionMeta || !Array.isArray(suggestionMeta.sourceDrawNos)) return [];
+    const activeDrawNos = new Set((activeDraws || []).map(draw => draw.drawNo));
+    return suggestionMeta.sourceDrawNos.filter((drawNo, index, arr) => activeDrawNos.has(drawNo) && arr.indexOf(drawNo) === index);
+  }, [suggestionMeta, activeDraws]);
+
+
+
   const generateWheel = () => {
 
     if (betNumbers.length < 6) return;
@@ -1301,135 +1274,152 @@ function TotoAnalyzerApp() {
 
     // Abbreviated = true covering wheel: guarantee t matches if m of pool are drawn.
 
-    const t = wheelT, m = wheelM;
+    const t = wheelT, m = wheelEffM;
 
-    if (t > m || t > 6 || t < 1 || m < t || m > n) {
+    if (t < 3 || t > 6 || m < 3 || m > 6 || t > m || m > n) {
 
       setGeneratedWheel([]);
 
-      setWheelMeta({ mode: 'abbrev', lines: 0, cost: 0, guarantee: null, verified: false, fullSystemLines: getCombinations(pool, 6).length, error: 'Invalid guarantee (need 1<=t<=m<=pool size, t<=6).' });
+      setWheelMeta({ mode: 'abbrev', lines: 0, cost: 0, guarantee: null, verified: false, fullSystemLines: getCombinations(pool, 6).length, error: 'Invalid guarantee (need 3<=t<=m<=6 and m<=pool size).' });
 
       return;
 
     }
 
-    const popcount = (x) => { let c = 0; while (x) { c += x & 1; x >>= 1; } return c; };
-
-    const idx = {}; pool.forEach((v, i) => { idx[v] = i; });
-
-    const poolMask = (1 << n) - 1;
-
-    // all 6-lines as bitmasks
-
-    const lines = [];
-
-    const pick = (start, k, mask) => {
-
-      if (k === 0) { lines.push(mask); return; }
-
-      for (let i = start; i < n; i++) pick(i + 1, k - 1, mask | (1 << i));
-
-    };
-
-    pick(0, 6, 0);
-
-    // all m-subsets as bitmasks
-
-    const subs = [];
-
-    const pickS = (start, k, mask) => {
-
-      if (k === 0) { subs.push(mask); return; }
-
-      for (let i = start; i < n; i++) pickS(i + 1, k - 1, mask | (1 << i));
-
-    };
-
-    pickS(0, m, 0);
-
-    // greedy: cover every m-subset with >=t overlap to some chosen line
-
-    const uncovered = new Set(subs);
-
-    const chosen = [];
-
     const MAX_LINES = 300;
 
-    while (uncovered.size > 0 && chosen.length < MAX_LINES) {
-
-      let best = -1, bestCov = -1;
-
-      for (const lineMask of lines) {
-
-        if (chosen.includes(lineMask)) continue;
-
-        let cov = 0;
-
-        for (const s of uncovered) {
-
-          if (popcount(s & lineMask) >= t) cov++;
-
-        }
-
-        if (cov > bestCov) { bestCov = cov; best = lineMask; }
-
-      }
-
-      if (best < 0 || bestCov === 0) break;
-
-      chosen.push(best);
-
-      for (const s of uncovered) { if (popcount(s & best) >= t) uncovered.delete(s); }
-
-    }
-
-    // verify
-
-    const verified = subs.every(s => chosen.some(l => popcount(s & l) >= t));
-
-    const toNums = (mask) => pool.filter((_, i) => (mask >> i) & 1);
-
-    const wheelLines = chosen.map(toNums);
+    const wheel = buildCoveringWheel(pool, t, m, MAX_LINES);
 
     const fullLines = getCombinations(pool, 6).length;
 
-    // Expected value: hypergeometric P(exactly m of your n numbers are among the 6 drawn)
-    const C = (a, b) => { if (b < 0 || b > a) return 0; let r = 1; for (let i = 0; i < b; i++) r = r * (a - i) / (i + 1); return r; };
-    const total49c6 = C(49, 6);
-    const pHit = C(n, m) * C(49 - n, 6 - m) / total49c6;
-    const prize = t === 3 ? 10 : t === 4 ? 50 : null; // t=5/6 are pool shares (variable)
-    const evRecover = prize != null ? prize * pHit : null;
-    const ev = { pHit, prize, evRecover, stake: wheelLines.length };
+    if (wheel.reason === 'no-cover') {
 
-    // Coverage curves for the chart: for each t, sweep m and compute (stake, coverage%).
-    const curves = [3, 4, 5, 6].map((ct) => {
-      const points = [];
-      for (let cm = ct; cm <= n; cm++) {
-        const lc = coveringLineCount(pool, ct, cm, 120);
-        if (lc == null) break;
-        const cov = C(n, cm) * C(49 - n, 6 - cm) / total49c6;
-        points.push({ m: cm, stake: lc, cov });
-      }
-      return { t: ct, points };
-    });
+      setGeneratedWheel([]);
 
-    setGeneratedWheel(wheelLines);
+      setWheelMeta({
+
+        mode: 'abbrev',
+
+        lines: 0,
+
+        cost: 0,
+
+        guarantee: null,
+
+        verified: false,
+
+        fullSystemLines: countCombinations(n, 6),
+
+        error: `Coverage incomplete: no 6-number line can cover any case (maximum ${wheel.cap}). No lines were generated. Choose Full System or a less demanding guarantee.`,
+
+      });
+
+      return;
+
+    }
+
+    if (wheel.reason === 'lower-bound') {
+
+      setGeneratedWheel([]);
+
+      setWheelMeta({
+
+        mode: 'abbrev',
+
+        lines: 0,
+
+        cost: 0,
+
+        guarantee: null,
+
+        verified: false,
+
+        fullSystemLines: countCombinations(n, 6),
+
+        error: `Coverage incomplete: each 6-number line can cover at most ${wheel.maxCover} of ${wheel.totalCases} cases, so at least ${wheel.minLinesNeeded} lines would be needed (maximum ${wheel.cap}). No lines were generated. Choose Full System or a less demanding guarantee.`,
+
+      });
+
+      return;
+
+    }
+
+    if (wheel.reason === 'too-large') {
+
+      setGeneratedWheel([]);
+
+      setWheelMeta({
+
+        mode: 'abbrev',
+
+        lines: 0,
+
+        cost: 0,
+
+        guarantee: null,
+
+        verified: false,
+
+        fullSystemLines: fullLines,
+
+        error: `Coverage search too large: ${wheel.candidateLines} candidate lines × ${wheel.totalCases} cases exceeds the solver's workload limit. No lines were generated. Choose a smaller pool or a more demanding guarantee.`,
+
+      });
+
+      return;
+
+    }
+
+    if (!wheel.verified) {
+
+      setGeneratedWheel([]);
+
+      setWheelMeta({
+
+        mode: 'abbrev',
+
+        lines: 0,
+
+        cost: 0,
+
+        guarantee: null,
+
+        verified: false,
+
+        fullSystemLines: fullLines,
+
+        error: `Coverage incomplete: ${wheel.uncoveredCount} of ${wheel.totalCases} cases remain uncovered after ${wheel.lineCount} lines (maximum ${wheel.cap}); each line can cover at most ${wheel.maxCover} cases, so at least ${wheel.minLinesNeeded} lines are needed. No lines were generated. Choose Full System or a less demanding guarantee.`,
+
+      });
+
+      return;
+
+    }
+
+    // Exact-hit coverage probability: hypergeometric P(exactly m of your n numbers are among the 6 drawn).
+    const selectedExactHitProbability = exactHitProbability(n, m);
+    const coverage = { exactHitProbability: selectedExactHitProbability, stake: wheel.lineCount };
+
+    // Coverage curves for the chart: for each t, sweep m and compute (stake, exact-hit probability).
+    const curves = wheelCoverageCurves(pool, 120);
+
+    setGeneratedWheel(wheel.lines);
 
     setWheelMeta({
 
       mode: 'abbrev',
 
-      lines: wheelLines.length,
+      lines: wheel.lineCount,
 
-      cost: wheelLines.length,
+      cost: wheel.lineCount,
 
       guarantee: { t, m },
 
-      verified,
+      verified: wheel.verified,
 
       fullSystemLines: fullLines,
 
-      ev,
+      coverage,
 
       curves,
 
@@ -1524,6 +1514,59 @@ function TotoAnalyzerApp() {
       .sort((a, b) => b.count - a.count);
 
   }, [activeDraws, includeBonus]);
+
+
+  const hotColdInsight = useMemo(() => {
+
+    if (activeDraws.length === 0) return null;
+
+    const hot = frequencyStats.hot[0];
+
+    const cold = frequencyStats.cold[0];
+
+    return hot && cold ? { hot, cold, spread: hot.count - cold.count } : null;
+
+  }, [activeDraws.length, frequencyStats]);
+
+
+  const oddEvenInsight = oddEvenStats[0] || null;
+
+  const highLowInsight = highLowStats[0] || null;
+
+
+  // Biggest actual-vs-theory gap across the pooled match buckets, using the
+  // exact hypergeometric overlap probability shared with the match chart.
+  const matchSurprise = useMemo(() => {
+
+    if (datasetStats.total === 0) return null;
+
+    const s = includeBonus ? 7 : 6;
+
+    const buckets = new Map();
+
+    datasetStats.distribution.forEach((entry) => {
+
+      const key = entry.matches >= 5 ? 5 : entry.matches;
+
+      const bucket = buckets.get(key) || { matches: key, count: 0, percentage: 0, theoryPct: 0 };
+
+      bucket.count += entry.count;
+
+      bucket.percentage += entry.percentage;
+
+      if (entry.matches <= s) bucket.theoryPct += overlapPct(entry.matches, s);
+
+      buckets.set(key, bucket);
+
+    });
+
+    return [...buckets.values()]
+
+      .map((entry) => ({ ...entry, delta: entry.percentage - entry.theoryPct }))
+
+      .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))[0] || null;
+
+  }, [datasetStats, includeBonus]);
 
 
 
@@ -1634,7 +1677,7 @@ function TotoAnalyzerApp() {
 
     const csvContent = sortedDraws.map(draw => 
 
-      `${draw.drawNo},${draw.date},${draw.numbers.join(',')},${draw.additional}`
+      `${draw.drawNo},${csvField(draw.date)},${draw.numbers.join(',')},${draw.additional}`
 
     ).join('\n');
 
@@ -1688,7 +1731,15 @@ function TotoAnalyzerApp() {
 
             .filter((d, idx, arr) => idx === 0 || arr[idx - 1].drawNo !== d.drawNo);
 
-          setCustomDataset(merged);
+          if (customDataset) {
+
+            setCustomDataset(merged);
+
+          } else {
+
+            setOfficialDataset(merged);
+
+          }
 
           setSyncMessage(`Pulled ${valid.length} new draw(s).`);
 
@@ -1730,15 +1781,13 @@ function TotoAnalyzerApp() {
 
   return (
 
-    <div className="min-h-screen bg-slate-950 text-slate-100 font-sans p-3 sm:p-6 md:p-8 overflow-x-clip">
-
-      <div className="max-w-7xl mx-auto space-y-6">
+    <div className="space-y-3 sm:space-y-6">
 
 
 
         {/* Top Header */}
 
-        <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-slate-900/90 border border-slate-800 rounded-2xl p-6 shadow-2xl backdrop-blur-md">
+        <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-slate-900/90 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-2xl backdrop-blur-md">
 
           <div>
 
@@ -1762,7 +1811,7 @@ function TotoAnalyzerApp() {
 
                 <span className="bg-blue-500/20 text-blue-300 border border-blue-500/30 text-xs px-2.5 py-1 rounded-full font-semibold shadow-lg shadow-blue-500/10">
 
-                  Singapore Pools Database ({BASE_HISTORICAL_DRAWS.length} draws)
+                  Singapore Pools Database ({officialDataset.length} draws)
 
                 </span>
 
@@ -1770,7 +1819,7 @@ function TotoAnalyzerApp() {
 
             </div>
 
-            <p className="mt-2 text-slate-400 text-sm max-w-3xl leading-relaxed">
+            <p className="hidden sm:block mt-2 text-slate-400 text-sm max-w-3xl leading-relaxed">
 
               Analyze historical overlap occurrences, test future bet patterns against past draws, and sync your local CSV records.
 
@@ -1828,28 +1877,25 @@ function TotoAnalyzerApp() {
 
 
 
-        {/* Tab Navigation: dropdown on mobile, tab row on >=sm */}
-        {/* Mobile dropdown */}
-        <div className="flex sm:hidden items-center gap-2 pb-0 w-full overflow-hidden">
-        <select
-          value={activeTab}
-          onChange={(e) => setActiveTab(e.target.value)}
-          className="flex-1 min-w-0 w-full max-w-full text-center appearance-none bg-slate-900/80 border border-slate-700 rounded-xl px-4 py-3 text-base font-semibold text-slate-100 focus:outline-none focus:border-blue-500"
-          >
-            <option value="overview">📊 Analytics & Stats</option>
-            <option value="history">📜 Past Records{activeDraws.length > 0 ? ` (${activeDraws.length})` : ''}</option>
-            <option value="planner">🎯 Next Bet &amp; ROI</option>
-            <option value="data">📂 Data &amp; Sync</option>
-          </select>
-          <span className="pointer-events-none -ml-8 text-slate-400 text-lg">▾</span>
+        {/* Tab Navigation: one-tap pills on mobile, tab row on >=sm */}
+        <div className="grid grid-cols-3 gap-1 sm:hidden bg-slate-900/80 border border-slate-700 rounded-xl p-1" aria-label="TOTO sections">
+          {[
+            ['overview', 'Stats'], ['planner', 'Next Bet'], ['data', 'Data'],
+          ].map(([id, label]) => (
+            <button
+              key={id}
+              onClick={() => setActiveTab(id)}
+              aria-pressed={activeTab === id}
+              className={`min-w-0 whitespace-nowrap rounded-lg px-1 py-2 text-[12px] font-bold transition ${activeTab === id ? 'bg-blue-600/30 text-blue-200' : 'text-slate-400 hover:text-slate-200'}`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
         {/* Desktop tab row */}
         <div className="hidden sm:flex border-b border-slate-800 gap-2 overflow-x-auto pb-1">
           <button onClick={() => setActiveTab('overview')} className={`px-5 py-3 font-semibold text-base rounded-t-xl transition-all border-b-2 flex items-center gap-2 whitespace-nowrap ${activeTab === 'overview' ? 'border-blue-500 text-blue-400 bg-slate-900/80' : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/40'}`}>
             📊 Analytics & Stats
-          </button>
-          <button onClick={() => setActiveTab('history')} className={`px-5 py-3 font-semibold text-base rounded-t-xl transition-all border-b-2 flex items-center gap-2 whitespace-nowrap ${activeTab === 'history' ? 'border-blue-500 text-blue-400 bg-slate-900/80' : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/40'}`}>
-            📜 Past Records {activeDraws.length > 0 && <span className="bg-blue-600/30 text-blue-300 text-xs px-2 py-0.5 rounded-full border border-blue-500/30">{activeDraws.length}</span>}
           </button>
           <button onClick={() => setActiveTab('planner')} className={`px-5 py-3 font-semibold text-base rounded-t-xl transition-all border-b-2 flex items-center gap-2 whitespace-nowrap ${activeTab === 'planner' ? 'border-blue-500 text-blue-400 bg-slate-900/80' : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/40'}`}>
             🎯 Next Bet & ROI
@@ -1858,6 +1904,17 @@ function TotoAnalyzerApp() {
             📂 Data & Sync
           </button>
         </div>
+
+
+        {syncMessage && activeTab !== 'data' && (
+
+          <div className={`p-3 rounded-lg text-xs border ${syncMessage.includes('fail') || syncMessage.includes('CORS') ? 'bg-rose-950/40 border-rose-800 text-rose-300' : 'bg-emerald-950/40 border-emerald-800 text-emerald-300'}`}>
+
+            {syncMessage}
+
+          </div>
+
+        )}
 
 
         {/* TAB 1: Overview */}
@@ -1878,53 +1935,151 @@ function TotoAnalyzerApp() {
 
               </div>
 
-              <div onClick={() => handleSelectMatchFilter(3)} className="bg-slate-900/90 border border-amber-500/30 rounded-xl p-3 shadow-lg hover:border-amber-500/60 cursor-pointer transition group">
+              <button
 
-                <div className="flex justify-between items-start">
+                type="button"
 
-                  <span className="text-xs text-amber-400 uppercase tracking-wider font-semibold">3 Repeated Balls</span>
+                onClick={handleHotColdInsight}
 
-                  <span className="text-[10px] bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded font-mono group-hover:bg-amber-500/30">View Log →</span>
+                disabled={!hotColdInsight}
 
-                </div>
+                className="w-full text-left bg-slate-900/90 border border-rose-500/30 rounded-xl p-3 shadow-lg hover:border-rose-400/60 cursor-pointer transition group disabled:cursor-default disabled:opacity-60"
 
-                <div className="text-3xl font-extrabold text-amber-300 mt-1">{datasetStats.counts[3] || 0} <span className="text-lg font-normal text-amber-400/80">({datasetStats.distribution[3]?.percentage.toFixed(1)}%)</span></div>
+              >
 
-                <span className="text-xs text-slate-400 mt-1 block">Expected Math: ~2.89% to 3.82%</span>
+                <div className="flex flex-wrap justify-between items-start gap-2">
 
-              </div>
+                  <span className="text-xs text-rose-300 uppercase tracking-wider font-semibold">Hot–Cold Frequency Gap</span>
 
-              <div onClick={() => handleSelectMatchFilter(2)} className="bg-slate-900/90 border border-slate-800 rounded-xl p-3 shadow-lg hover:border-slate-700 cursor-pointer transition">
-
-                <div className="flex justify-between items-start">
-
-                  <span className="text-xs text-slate-400 uppercase tracking-wider font-semibold">2 Repeated Balls</span>
-
-                  <span className="text-[10px] bg-slate-800 text-slate-400 px-2 py-0.5 rounded font-mono">View Log →</span>
+                  <span className="text-[10px] bg-rose-500/20 text-rose-300 px-2 py-0.5 rounded font-mono group-hover:bg-rose-500/30">View map →</span>
 
                 </div>
 
-                <div className="text-3xl font-extrabold text-emerald-400 mt-1">{datasetStats.counts[2] || 0} <span className="text-lg font-normal text-slate-400">({datasetStats.distribution[2]?.percentage.toFixed(1)}%)</span></div>
+                <div className="text-3xl font-extrabold text-rose-300 mt-1">
 
-                <span className="text-xs text-slate-500 mt-1 block">Expected Math: ~13.2% to 19.6%</span>
+                  {hotColdInsight ? <>{hotColdInsight.spread} <span className="text-base font-bold">appearances</span></> : '—'}
 
-              </div>
+                </div>
 
-              <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-3 shadow-lg">
+                <span className="text-xs text-slate-400 mt-1 block">
 
-                <span className="text-xs text-slate-400 uppercase tracking-wider font-semibold">4+ Rare Repeats</span>
+                  {hotColdInsight ? `#${hotColdInsight.hot.num}: ${hotColdInsight.hot.count} vs #${hotColdInsight.cold.num}: ${hotColdInsight.cold.count}` : 'No draw data'}
 
-                <div className="text-3xl font-extrabold text-rose-400 mt-1">{(datasetStats.counts[4] + datasetStats.counts[5] + datasetStats.counts[6]) || 0}</div>
+                </span>
 
-                <span className="text-xs text-slate-500 mt-1 block">High Overlap Frequency</span>
+                <span className="text-[10px] text-slate-500 mt-1 block">Hottest minus coldest frequency</span>
 
-              </div>
+              </button>
+
+              <button
+
+                type="button"
+
+                onClick={handleRatioInsight}
+
+                disabled={!oddEvenInsight || !highLowInsight}
+
+                className="w-full text-left bg-slate-900/90 border border-violet-500/30 rounded-xl p-3 shadow-lg hover:border-violet-400/60 cursor-pointer transition group focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 disabled:cursor-default disabled:opacity-60"
+
+              >
+
+                <div className="flex flex-wrap justify-between items-start gap-2">
+
+                  <span className="text-xs text-violet-300 uppercase tracking-wider font-semibold">Most Common Splits</span>
+
+                  <span className="text-[10px] bg-violet-500/20 text-violet-300 px-2 py-0.5 rounded font-mono group-hover:bg-violet-500/30">View distributions →</span>
+
+                </div>
+
+                <div className="mt-2 space-y-2">
+
+                  <div className="flex items-end justify-between gap-3">
+
+                    <div className="min-w-0">
+
+                      <div className="text-xs font-semibold text-violet-300">Odd / Even</div>
+
+                      <div className="text-2xl font-extrabold text-violet-300">
+
+                        {oddEvenInsight ? oddEvenInsight.key.replace(' Odd / ', ' / ').replace(' Even', '') : '—'}
+
+                      </div>
+
+                    </div>
+
+                    <span className="text-xs text-slate-500 text-right shrink-0">
+
+                      {oddEvenInsight ? `${oddEvenInsight.count} draws (${oddEvenInsight.pct.toFixed(1)}%)` : 'No draw data'}
+
+                    </span>
+
+                  </div>
+
+                  <div className="flex items-end justify-between gap-3 border-t border-slate-800 pt-2">
+
+                    <div className="min-w-0">
+
+                      <div className="text-xs font-semibold text-cyan-300">High / Low</div>
+
+                      <div className="text-2xl font-extrabold text-cyan-300">
+
+                        {highLowInsight ? highLowInsight.key.replace(' High / ', ' / ').replace(' Low', '') : '—'}
+
+                      </div>
+
+                    </div>
+
+                    <span className="text-xs text-slate-500 text-right shrink-0">
+
+                      {highLowInsight ? `${highLowInsight.count} draws (${highLowInsight.pct.toFixed(1)}%)` : 'No draw data'}
+
+                    </span>
+
+                  </div>
+
+                </div>
+
+              </button>
+
+              <button
+
+                type="button"
+
+                onClick={() => matchSurprise && handleSelectMatchFilter(matchSurprise.matches)}
+
+                disabled={!matchSurprise}
+
+                className="w-full text-left bg-slate-900/90 border border-sky-500/30 rounded-xl p-3 shadow-lg hover:border-sky-400/60 cursor-pointer transition group disabled:cursor-default disabled:opacity-60"
+
+              >
+
+                <div className="flex justify-between items-start gap-2">
+
+                  <span className="text-xs text-sky-300 uppercase tracking-wider font-semibold">Actual vs Expected</span>
+
+                  <span className="text-[10px] bg-sky-500/20 text-sky-300 px-2 py-0.5 rounded font-mono group-hover:bg-sky-500/30">View log →</span>
+
+                </div>
+
+                <div className="text-3xl font-extrabold text-sky-300 mt-1">
+
+                  {matchSurprise ? `${matchSurprise.delta >= 0 ? '+' : '−'}${Math.abs(matchSurprise.delta).toFixed(2)} pp` : '—'}
+
+                </div>
+
+                <span className="text-xs text-slate-400 mt-1 block">
+
+                  {matchSurprise ? `${matchSurprise.matches === 5 ? '5+' : matchSurprise.matches} match${matchSurprise.matches === 1 ? '' : 'es'}: ${matchSurprise.percentage.toFixed(2)}% / ${formatTheoryPct(matchSurprise.theoryPct)}` : 'No pair data'}
+
+                </span>
+
+              </button>
 
             </div>
 
 
 
-            
+
 
           </div>
 
@@ -1932,39 +2087,6 @@ function TotoAnalyzerApp() {
 
 
 
-        {/* TAB 2: History */}
-
-        {activeTab === 'history' && (
-
-          <div className="space-y-6 animate-in fade-in duration-300">
-
-            <PanelErrorBoundary name="Snakes & Ladders Timeline">
-
-              <SnakesLaddersTimeline
-
-                draws={activeDraws}
-
-                lookbackK={lookbackK}
-
-                onChangeLookbackK={setLookbackK}
-
-                includeBonus={includeBonus}
-
-                selectedMatchFilter={selectedMatchFilter}
-
-                onChangeMatchFilter={setSelectedMatchFilter}
-
-                searchQuery={searchQuery}
-
-                onChangeSearchQuery={setSearchQuery}
-
-              />
-
-            </PanelErrorBoundary>
-
-          </div>
-
-        )}
 
 
 
@@ -1974,23 +2096,23 @@ function TotoAnalyzerApp() {
 
           <div className="space-y-6 animate-in fade-in duration-300">
 
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl space-y-6">
+            <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl space-y-6">
 
-              <div className="flex flex-col md:flex-row justify-between md:items-start gap-4">
+              <div className="flex flex-col md:flex-row md:flex-wrap justify-between md:items-start gap-4">
 
-                <div>
+                <div className="min-w-0 md:flex-1">
 
                   <h2 className="text-xl font-bold text-white">Next Bet Planner & Simulator</h2>
 
                   <p className="text-sm text-slate-400 mt-1">
 
-                    Select between 6 to 15 numbers to simulate a bet. We will calculate historical ROI against all draws loaded in the database.
+                    Select between 6 to 12 numbers to simulate a bet. We will calculate historical ROI against all draws loaded in the database.
 
                   </p>
 
                 </div>
 
-                <div className="flex flex-col items-end shrink-0">
+                <div className="flex flex-col items-end shrink-0 min-w-0 max-w-full md:flex-1 xl:flex-none">
 
                   <div className={`px-4 py-2 rounded-xl border font-bold shadow-lg transition-colors ${betNumbers.length >= 6 ? 'bg-blue-500/20 text-blue-300 border-blue-500/50' : 'bg-slate-800/80 text-slate-400 border-slate-700'}`}>
 
@@ -1998,23 +2120,23 @@ function TotoAnalyzerApp() {
 
                   </div>
 
-                  <div className="flex items-center gap-4 mt-2">
+                  <div className="flex w-full min-w-0 max-w-full flex-wrap items-center gap-x-4 gap-y-2 mt-2 xl:w-auto xl:gap-y-4">
 
-                    <span className="text-xs text-slate-500">{betNumbers.length} / 12 max selected</span>
+                    <span className="text-xs text-slate-500 whitespace-nowrap xl:whitespace-normal">{betNumbers.length} / 12 max selected</span>
 
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex min-w-0 flex-wrap gap-1.5">
 
-                      <button onClick={() => setBetNumbers(randomBetNumbers(6))} className="px-2 py-1 text-xs rounded border border-slate-700 text-slate-400 hover:bg-slate-700 hover:text-slate-200 transition">Ordinary</button>
+                      <button onClick={() => updateBetNumbers(randomBetNumbers(6))} className="px-2 py-1 text-xs rounded border border-slate-700 text-slate-400 hover:bg-slate-700 hover:text-slate-200 transition whitespace-nowrap xl:whitespace-normal">Ordinary</button>
 
                       {[7,8,9,10,11,12].map(sys => (
 
-                        <button key={sys} onClick={() => setBetNumbers(randomBetNumbers(sys))} className="px-2 py-1 text-xs rounded border border-slate-700 text-slate-400 hover:bg-slate-700 hover:text-slate-200 transition">System {sys}</button>
+                        <button key={sys} onClick={() => updateBetNumbers(randomBetNumbers(sys))} className="px-2 py-1 text-xs rounded border border-slate-700 text-slate-400 hover:bg-slate-700 hover:text-slate-200 transition whitespace-nowrap xl:whitespace-normal">System {sys}</button>
 
                       ))}
 
                     </div>
 
-                    {betNumbers.length > 0 && <button onClick={clearBetNumbers} className="text-xs text-rose-400 hover:text-rose-300 transition underline">Clear All</button>}
+                    {betNumbers.length > 0 && <button onClick={clearBetNumbers} className="text-xs text-rose-400 hover:text-rose-300 transition underline whitespace-nowrap xl:whitespace-normal">Clear All</button>}
 
                   </div>
 
@@ -2024,7 +2146,7 @@ function TotoAnalyzerApp() {
 
 
 
-              <div className="bg-slate-950/50 border border-slate-800/60 p-4 sm:p-6 rounded-xl">
+              <div className="bg-slate-950/50 border border-slate-800/60 p-3 sm:p-6 rounded-xl sm:rounded-2xl">
 
                 <div className="grid grid-cols-7 gap-1.5 min-[400px]:gap-2 sm:gap-3 max-w-3xl mx-auto">
 
@@ -2054,11 +2176,26 @@ function TotoAnalyzerApp() {
 
             {roiSimulation && (
 
-              <div ref={roiSectionRef} className="mt-6 bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl animate-in fade-in duration-500">
+              <div ref={roiSectionRef} className="mt-6 bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl animate-in fade-in duration-500">
 
                 <h3 className="text-lg font-bold text-white mb-2 border-b border-slate-800 pb-3 flex items-center gap-2">💰 ROI & Prize Simulator</h3>
 
-                <p className="text-xs text-slate-400 mb-6">If you played this exact System {betNumbers.length} combination consistently over the last <strong>{roiSimulation.draws}</strong> recorded draws.</p>
+                {suggestionMeta && reusedSourceDrawNos.length > 0 && (
+                  <div role="alert" className="mb-4 rounded-lg border border-amber-500/80 bg-amber-950/50 px-3 py-2.5 text-xs text-amber-100 leading-relaxed break-words">
+                    <div className="font-bold text-amber-300">Look-ahead / hindsight warning</div>
+                    <p className="mt-1">
+                      This loaded suggestion{suggestionMeta.label ? ` (${suggestionMeta.label})` : ''} was derived from{' '}
+                      {reusedSourceDrawNos.length > 6
+                        ? <>archive co-occurrence across the loaded draws (including <strong className="text-amber-200">{reusedSourceDrawNos.slice(0, 3).map(no => `#${no}`).join(', ')}</strong> and {reusedSourceDrawNos.length - 3} more)</>
+                        : <>recent draw{reusedSourceDrawNos.length === 1 ? '' : 's'} <strong className="text-amber-200">{reusedSourceDrawNos.map(no => `#${no}`).join(', ')}</strong></>}
+                      , which this simulation also replays. Scoring a suggestion against the draws it was built from is hindsight, not strategy performance.
+                    </p>
+                  </div>
+                )}
+
+                <p className="text-xs text-slate-400 mb-2 leading-relaxed">Hypothetical fixed-ticket replay: if you had played {betNumbers.length === 6 ? 'this exact 6-number Ordinary combination' : `this exact System ${betNumbers.length} combination`} consistently over the last <strong>{roiSimulation.draws}</strong> recorded draws. Past draws are independent; this replay is not a prediction or guarantee of future results.</p>
+
+                <p className="text-xs text-slate-400 mb-6 leading-relaxed">Simulator assumes fixed payouts per winning line: Group 1 $1,000,000; Group 2 $100,000; Group 3 $3,000; Group 4 $300; Group 5 $50; Group 6 $25; Group 7 $10. Actual payouts vary by draw.</p>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
 
@@ -2120,9 +2257,9 @@ function TotoAnalyzerApp() {
 
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
 
-                <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl">
+                <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl">
 
-                  <h3 className="text-2xl font-bold text-white mb-4 border-b border-slate-800 pb-3 flex items-center gap-2">🕒 Most Recent 10 Draws Overlap</h3>
+                  <h3 className="text-2xl font-bold text-white mb-4 border-b border-slate-800 pb-3 flex items-center gap-2">🕒 {recentFilter > 1 ? `Most Recent 10 Draws with ≥${recentFilter} Matches` : 'Most Recent 10 Matching Draws'}</h3>
 
                   <div className="flex flex-wrap gap-1.5 mb-4">
 
@@ -2180,7 +2317,7 @@ function TotoAnalyzerApp() {
 
 
 
-                <div className="lg:col-span-1 bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl flex flex-col">
+                <div className="lg:col-span-1 bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl flex flex-col">
 
                   <h3 className="text-lg font-bold text-white mb-4 border-b border-slate-800 pb-3 flex items-center gap-2">📊 All-Time Overlap Summary</h3>
 
@@ -2234,9 +2371,9 @@ function TotoAnalyzerApp() {
 
                 draws={activeDraws}
 
-                lookbackK={lookbackK}
+                lookbackK={builderK}
 
-                onChangeLookbackK={setLookbackK}
+                onChangeLookbackK={setBuilderK}
 
                 includeBonus={includeBonus}
 
@@ -2252,7 +2389,7 @@ function TotoAnalyzerApp() {
 
             {/* Wheeling System Generator - nested, reuses the betNumbers selector */}
 
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl space-y-6 animate-in fade-in duration-300">
+            <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl space-y-6 animate-in fade-in duration-300">
 
               <div>
 
@@ -2262,7 +2399,9 @@ function TotoAnalyzerApp() {
 
                   <li>Full System plays every possible 6-line from your numbers.</li>
 
-                  <li>Abbreviated is a covering wheel: it buys extra lines so that whenever enough of your numbers are drawn, at least one line is guaranteed a real prize — your worst case is capped, not zero.</li>
+                  <li>Abbreviated is a covering wheel: if at least M of your pool numbers are among the 6 drawn, at least one line is guaranteed to match at least T of them. If fewer than M of your numbers are drawn, no prize is guaranteed.</li>
+
+                  <li>Prize amounts follow the official TOTO prize structure and are not fixed by this wheel.</li>
 
                 </ul>
 
@@ -2302,15 +2441,15 @@ function TotoAnalyzerApp() {
 
                     <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800">
 
-                      <p className="text-sm text-slate-400 leading-relaxed">Guarantee a minimum win of{' '}
-                          <select value={wheelT} onChange={(e) => { setWheelT(Number(e.target.value)); setGeneratedWheel([]); setWheelMeta(null); }} className="bg-slate-800 border border-slate-700 rounded px-2 py-0.5 text-slate-100 font-semibold mx-0.5 align-middle">
-                            {[3,4,5,6].filter(v => v <= wheelM).map(v => <option key={v} value={v}>{v === 3 ? 'S$10 (3 matches)' : v === 4 ? 'S$50 (4 matches)' : v === 5 ? '5.5% pool (5 matches)' : 'Jackpot (6 matches)'}</option>)}
+                      <p className="text-sm text-slate-400 leading-relaxed">At least one line is guaranteed to match at least{' '}
+                          <select aria-label="Minimum matches (T)" value={wheelT} onChange={(e) => { setWheelT(Number(e.target.value)); setGeneratedWheel([]); setWheelMeta(null); }} className="bg-slate-800 border border-slate-700 rounded px-2 py-0.5 text-slate-100 font-semibold mx-0.5 align-middle">
+                            {[3,4,5,6].filter(v => v <= wheelEffM).map(v => <option key={v} value={v}>{v} matches</option>)}
                           </select>{' '}
-                          — as long as{' '}
-                          <select value={wheelM} onChange={(e) => { setWheelM(Number(e.target.value)); setGeneratedWheel([]); setWheelMeta(null); }} className="bg-slate-800 border border-slate-700 rounded px-2 py-0.5 text-slate-100 font-semibold mx-0.5 align-middle">
-                            {Array.from({length: betNumbers.length - 2}, (_, i) => i + 3).filter(v => v >= 3 && v <= betNumbers.length).map(v => <option key={v} value={v}>{v}</option>)}
+                          if at least{' '}
+                          <select aria-label="Pool hits required (M)" value={wheelEffM} onChange={(e) => { const next = Number(e.target.value); setWheelM(next); setWheelT(current => Math.min(current, next)); clearWheelOutput(); }} className="bg-slate-800 border border-slate-700 rounded px-2 py-0.5 text-slate-100 font-semibold mx-0.5 align-middle">
+                            {Array.from({length: Math.max(0, Math.min(6, betNumbers.length) - 2)}, (_, i) => i + 3).filter(v => v >= 3 && v <= Math.min(6, betNumbers.length)).map(v => <option key={v} value={v}>{v}</option>)}
                           </select>{' '}
-                          of your numbers come up.</p>
+                          of your pool numbers are among the 6 drawn.</p>
 
                       </div>
 
@@ -2380,45 +2519,49 @@ function TotoAnalyzerApp() {
 
                       </div>
 
-                      <div ref={evCardRef} className="bg-slate-950/60 border border-slate-800 rounded-lg p-3 lg:flex-1 flex flex-col overflow-hidden" style={{ height: leftStackH || undefined }}>
+                      <div className="bg-slate-950/60 border border-slate-800 rounded-lg p-3 lg:flex-1 flex flex-col lg:h-[var(--coverage-card-height)] lg:overflow-hidden" style={{ '--coverage-card-height': leftStackH ? `${leftStackH}px` : 'auto' }}>
 
-                        <div className="text-xs text-slate-500 uppercase tracking-wider">Expected Value</div>
+                        <div className="flex-shrink-0 text-xs text-slate-500 uppercase tracking-wider">{wheelMode === 'full' ? 'Full System' : 'Exact-hit coverage probability'}</div>
 
-                        <div className="flex flex-1 min-h-0 mt-1">
+                        <div className="flex flex-col lg:flex-row flex-1 min-h-0 mt-1 gap-3 lg:gap-0">
 
-                          <div className="pr-3 flex flex-col justify-center" style={{ width: '40%' }}>
-                            {wheelMeta.ev ? (
+                          <div className={wheelMeta.curves ? "w-full lg:w-2/5 lg:pr-3 flex flex-col justify-center" : "w-full flex flex-col justify-center"}>
+                            {wheelMeta.coverage ? (
                               <div className="text-xs text-slate-400 leading-relaxed">
-                                You stake <span className="text-slate-200 font-semibold">S${wheelMeta.ev.stake}</span> for a floor of{' '}
-                                <span className="text-slate-200 font-semibold">{wheelMeta.ev.prize != null ? `S$${wheelMeta.ev.prize}` : 'a pool share'}</span>{' '}
-                                when {wheelMeta.guarantee.m} of your {betNumbers.length} numbers hit. That floor lands{' '}
-                                <span className="text-slate-200 font-semibold">{(wheelMeta.ev.pHit * 100).toFixed(1)}%</span> of the time, so on average you recover{' '}
-                                <span className="text-slate-200 font-semibold">{wheelMeta.ev.evRecover != null ? `S$${wheelMeta.ev.evRecover.toFixed(2)}` : 'a variable amount'}</span> — less than you paid.
+                                You stake <span className="text-slate-200 font-semibold">S${wheelMeta.coverage.stake}</span>. Exact-hit coverage probability is{' '}
+                                <span className="text-slate-200 font-semibold">{formatExactHitProbability(wheelMeta.coverage.exactHitProbability)}</span>{' '}
+                                that exactly {wheelMeta.guarantee.m} of your {betNumbers.length} numbers are among the 6 drawn. This is a draw-event probability only, not expected return or prize probability. No expected-return estimate is provided.
                               </div>
+                            ) : wheelMode === 'full' ? (
+                              <p className="text-xs text-slate-400 leading-relaxed">No expected-return estimate is provided. Full System lists every possible 6-line; no prize or return estimate is calculated.</p>
                             ) : (
-                              <p className="text-xs text-slate-400 leading-relaxed">54% of every stake funds the prize pool; the rest is retained. EV is always negative — the wheel buys a <span className="text-slate-200 font-semibold">floor</span>, not better odds.</p>
+                              <p className="text-xs text-slate-400 leading-relaxed">No expected-return estimate is provided. A verified abbreviated wheel is needed to see exact-hit coverage probability.</p>
                             )}
                           </div>
 
-                          <div className="pl-3 border-l border-dashed border-slate-700 flex-1 flex flex-col min-w-0">
-                            <div className="flex-1 min-h-0 flex flex-row">
+                          <div className={wheelMeta.curves ? "w-full lg:flex-1 border-t lg:border-t-0 lg:border-l border-dashed border-slate-700 pt-3 lg:pt-0 lg:pl-3 flex flex-col min-w-0" : "hidden"}>
+                            <div className="flex h-56 flex-none min-h-0 flex-row lg:h-auto lg:flex-1">
                               <div className="flex items-center justify-center" style={{ width: 14 }}>
-                                <span className="text-[10px] text-slate-300 tracking-wide font-semibold" style={{ transform: 'rotate(-90deg)', whiteSpace: 'nowrap' }}>EV %</span>
+                                <span className="text-[10px] text-slate-300 tracking-wide font-semibold" style={{ transform: 'rotate(-90deg)', whiteSpace: 'nowrap' }}>Exact-hit coverage %</span>
                               </div>
-                              <div ref={evChartBoxRef} className="flex-1 min-h-0 flex flex-col">
+                              <div className="flex-1 min-h-0 flex flex-col">
                                 {wheelMeta.curves && (() => {
                                   const Wc = 300, Hc = 200;
                                   const padL = 16, padB = 28, padT = 8, padR = 6;
-                                  const allPts = wheelMeta.curves.flatMap(c => c.points);
+                                  const selectedPoint = {
+                                    m: wheelMeta.guarantee.m,
+                                    stake: wheelMeta.coverage.stake,
+                                    exactHitProbability: wheelMeta.coverage.exactHitProbability,
+                                  };
+                                  const allPts = [...wheelMeta.curves.flatMap(c => c.points), selectedPoint];
                                   const maxStake = Math.max(60, ...allPts.map(p => p.stake));
-                                  const dataMax = Math.max(...allPts.map(p => p.cov * 100));
+                                  const dataMax = Math.max(...allPts.map(p => p.exactHitProbability * 100));
                                   const step = dataMax <= 20 ? 5 : 10;
-                                  const yMax = Math.min(100, Math.ceil(dataMax / step) * step);
+                                  const yMax = Math.max(step, Math.min(100, Math.ceil(dataMax / step) * step));
                                   const x = (s) => padL + (s / maxStake) * (Wc - padL - padR);
                                   const y = (c) => padT + (1 - c / yMax) * (Hc - padT - padB);
                                   const colors = { 3: '#60a5fa', 4: '#34d399', 5: '#fbbf24', 6: '#f472b6' };
-                                  const cur = wheelMeta.curves.find(c => c.t === wheelMeta.guarantee.t);
-                                  const curPt = cur && cur.points.find(p => p.m === wheelMeta.guarantee.m);
+                                  const selectedColor = colors[wheelMeta.guarantee.t] || '#94a3b8';
                                   const yTicks = [];
                                   for (let v = 0; v <= yMax + 0.001; v += step) yTicks.push(v);
                                   const xTicks = [0, 0.25, 0.5, 0.75, 1].map(f => Math.round(maxStake * f));
@@ -2436,13 +2579,32 @@ function TotoAnalyzerApp() {
                                         <text key={i} x={x(s)} y={Hc - padB + 11} fill="#94a3b8" fontSize="8" textAnchor={i === 0 ? 'start' : i === xTicks.length - 1 ? 'end' : 'middle'}>S${s}</text>
                                       ))}
                                       <text x={Wc - padR} y={Hc - padB + 24} fill="#cbd5e1" fontSize="10" fontWeight="600" textAnchor="end">stake S$</text>
-                                      {wheelMeta.curves.map(c => c.points.length > 1 && (
-                                        <polyline key={c.t} fill="none" stroke={colors[c.t] || '#94a3b8'} strokeWidth="1.5" strokeOpacity="0.9"
-                                          points={c.points.map(p => `${x(p.stake)},${y(p.cov * 100)}`).join(' ')} />
+                                      {wheelMeta.curves.map(c => (
+                                        <g key={c.t}>
+                                          {c.points.length > 1 && (
+                                            <polyline fill="none" stroke={colors[c.t] || '#94a3b8'} strokeWidth="1.5" strokeOpacity="0.9"
+                                              points={c.points.map(p => `${x(p.stake)},${y(p.exactHitProbability * 100)}`).join(' ')} />
+                                          )}
+                                        </g>
                                       ))}
-                                      {cur && curPt && (
-                                        <circle cx={x(curPt.stake)} cy={y(curPt.cov * 100)} r="3" fill="#fff" stroke={colors[cur.t]} strokeWidth="2" />
-                                      )}
+                                      {(() => {
+                                        // Coincident points (same stake and probability, e.g. one 28-line wheel for every t) share one marker so each guarantee stays reachable in its tooltip.
+                                        const markers = new Map();
+                                        for (const c of wheelMeta.curves) {
+                                          for (const p of c.points) {
+                                            const cx = x(p.stake), cy = y(p.exactHitProbability * 100);
+                                            const key = `${cx}|${cy}`;
+                                            if (!markers.has(key)) markers.set(key, { cx, cy, t: c.t, tips: [] });
+                                            markers.get(key).tips.push(`t=${c.t}, m=${p.m}: ${p.stake} lines; ${formatExactHitProbability(p.exactHitProbability)} exact-hit coverage`);
+                                          }
+                                        }
+                                        return [...markers.values()].map(m => (
+                                          <circle key={`${m.cx}|${m.cy}`} cx={m.cx} cy={m.cy} r="2.5" fill={colors[m.t] || '#94a3b8'}>
+                                            <title>{m.tips.join('\n')}</title>
+                                          </circle>
+                                        ));
+                                      })()}
+                                      <circle cx={x(selectedPoint.stake)} cy={y(selectedPoint.exactHitProbability * 100)} r="3" fill="#fff" stroke={selectedColor} strokeWidth="2" pointerEvents="none" />
                                     </svg>
                                   );
                                 })()}
@@ -2450,11 +2612,11 @@ function TotoAnalyzerApp() {
                             </div>
                             <div className="mt-1 flex-shrink-0 text-center">
                               <div className="flex flex-wrap justify-center gap-x-3 gap-y-0.5">
-                                {wheelMeta.curves && wheelMeta.curves.map(c => (
+                                {wheelMeta.curves && wheelMeta.curves.filter(c => c.points.length > 0).map(c => (
                                   <span key={c.t} className="text-[10px]" style={{ color: { 3: '#60a5fa', 4: '#34d399', 5: '#fbbf24', 6: '#f472b6' }[c.t] }}>t={c.t}</span>
                                 ))}
                               </div>
-                              <p className="text-[10px] text-slate-500 mt-0.5">Y auto-fit. Knee = sweet spot. White dot = your config.</p>
+                              <p className="text-[10px] text-slate-500 mt-0.5">Y auto-fit. Curves cap at 120 lines; over-cap points are omitted. White dot = actual verified selection.</p>
                             </div>
                           </div>
 
@@ -2486,17 +2648,17 @@ function TotoAnalyzerApp() {
 
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 max-h-96 overflow-y-auto pr-2 scrollbar-thin scrollbar-thumb-slate-700">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 max-h-96 overflow-y-auto pr-2 scrollbar-thin scrollbar-thumb-slate-700">
 
                         {generatedWheel.map((line, idx) => (
 
-                          <div key={idx} className="bg-slate-950 border border-slate-800/80 p-2.5 rounded-lg flex justify-between items-center shadow-sm">
+                          <div key={idx} className="bg-slate-950 border border-slate-800/80 p-2.5 rounded-lg flex justify-between items-center gap-2 min-w-0 shadow-sm">
 
-                            <span className="text-slate-500 text-sm font-mono mr-2">#{idx+1}</span>
+                            <span className="text-slate-500 text-sm font-mono mr-2 shrink-0">#{idx+1}</span>
 
-                            <div className="flex gap-1.5">
+                            <div className="flex flex-wrap justify-end gap-1 min-w-0">
 
-                              {line.map(n => <span key={n} className="w-8 h-8 rounded-full bg-slate-800 flex items-center justify-center text-sm font-bold text-slate-300">{n}</span>)}
+                              {line.map(n => <span key={n} className="w-7 h-7 sm:w-8 sm:h-8 shrink-0 rounded-full bg-slate-800 flex items-center justify-center text-sm font-bold text-slate-300">{n}</span>)}
 
                             </div>
 
@@ -2538,7 +2700,7 @@ function TotoAnalyzerApp() {
 
             {/* Frequency Heatmap Section */}
 
-            <div className="bg-slate-900 border border-slate-800 rounded-xl px-3 py-6 shadow-xl">
+            <div ref={hotColdRef} tabIndex={-1} aria-label="Hot & Cold Heatmap" className="bg-slate-900 border border-slate-800 rounded-xl px-3 py-6 shadow-xl scroll-mt-4 focus:outline-none focus:ring-2 focus:ring-sky-500/60">
 
               <h2 className="text-xl font-bold text-white">Hot & Cold Heatmap</h2>
 
@@ -2584,31 +2746,14 @@ function TotoAnalyzerApp() {
 
 
 
-            {/* Rolling Basket 7x7 Heatmap Section (replaces 49x49 Co-Occurrence Matrix) */}
-
-            <PanelErrorBoundary name="Rolling Basket 7×7 Heatmap">
-
-              <RollingBasketHeatmap
-
-                draws={activeDraws}
-
-                lookbackK={lookbackK}
-
-                onChangeLookbackK={setLookbackK}
-
-                includeBonus={includeBonus}
-
-              />
-
-            </PanelErrorBoundary>
 
 
 
             {/* Odd/Even and High/Low Section */}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+            <div ref={ratioRef} tabIndex={-1} aria-label="Odd / Even and High / Low ratios" className="grid grid-cols-1 md:grid-cols-2 gap-8 scroll-mt-4 focus:outline-none focus:ring-2 focus:ring-sky-500/60">
 
-              <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl">
+              <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl">
 
                 <h2 className="text-xl font-bold text-white mb-6">Odd / Even Ratio</h2>
 
@@ -2630,9 +2775,11 @@ function TotoAnalyzerApp() {
 
               </div>
 
-              <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl">
+              <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl">
 
-                <h2 className="text-xl font-bold text-white mb-6">High / Low Ratio</h2>
+                <h2 className="text-xl font-bold text-white mb-1">High / Low Ratio</h2>
+
+                <p className="text-xs text-slate-400 mb-6">Low numbers are 1–24; high numbers are 25–49. This shows historical frequency, not a prediction.</p>
 
                 <div className="space-y-5 max-w-3xl mx-auto">
 
@@ -2658,21 +2805,21 @@ function TotoAnalyzerApp() {
 
             {/* Sum Analysis */}
 
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl">
+            <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl">
 
               <h2 className="text-xl font-bold text-white mb-6">Total Sum Analysis</h2>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">
 
-                <div className="bg-slate-950 p-5 rounded-xl border border-slate-800 text-center shadow-inner"><span className="text-xs text-slate-500 uppercase tracking-widest font-semibold">Average Sum</span><div className="text-3xl font-extrabold text-pink-400 mt-2 font-mono">{sumStats.avg}</div></div>
+                <div className="bg-slate-950 p-3 sm:p-5 rounded-xl sm:rounded-2xl border border-slate-800 text-center shadow-inner"><span className="text-xs text-slate-500 uppercase tracking-widest font-semibold">Average Sum</span><div className="text-3xl font-extrabold text-pink-400 mt-2 font-mono">{sumStats.avg}</div></div>
 
-                <div className="bg-slate-950 p-5 rounded-xl border border-slate-800 text-center shadow-inner"><span className="text-xs text-slate-500 uppercase tracking-widest font-semibold">Lowest Sum</span><div className="text-3xl font-extrabold text-slate-300 mt-2 font-mono">{sumStats.min}</div></div>
+                <div className="bg-slate-950 p-3 sm:p-5 rounded-xl sm:rounded-2xl border border-slate-800 text-center shadow-inner"><span className="text-xs text-slate-500 uppercase tracking-widest font-semibold">Lowest Sum</span><div className="text-3xl font-extrabold text-slate-300 mt-2 font-mono">{sumStats.min}</div></div>
 
-                <div className="bg-slate-950 p-5 rounded-xl border border-slate-800 text-center shadow-inner"><span className="text-xs text-slate-500 uppercase tracking-widest font-semibold">Highest Sum</span><div className="text-3xl font-extrabold text-slate-300 mt-2 font-mono">{sumStats.max}</div></div>
+                <div className="bg-slate-950 p-3 sm:p-5 rounded-xl sm:rounded-2xl border border-slate-800 text-center shadow-inner"><span className="text-xs text-slate-500 uppercase tracking-widest font-semibold">Highest Sum</span><div className="text-3xl font-extrabold text-slate-300 mt-2 font-mono">{sumStats.max}</div></div>
 
               </div>
 
-              <div className="bg-slate-950/50 rounded-xl p-6 border border-slate-800/80">
+              <div className="bg-slate-950/50 rounded-xl sm:rounded-2xl p-3 sm:p-6 border border-slate-800/80">
 
                 <h3 className="text-sm font-semibold text-slate-300 mb-4 border-b border-slate-800 pb-2">Sum Distribution Ranges</h3>
 
@@ -2695,71 +2842,50 @@ function TotoAnalyzerApp() {
               </div>
 
             </div>
-<div className="bg-slate-900 border border-slate-800 rounded-xl p-4 sm:p-6 shadow-xl space-y-6">
+            {/* Rolling Basket 7x7 Heatmap Section (replaces 49x49 Co-Occurrence Matrix) */}
 
-              <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-2 border-b border-slate-800 pb-4">
+            <PanelErrorBoundary name="Rolling Basket 7×7 Heatmap">
 
-                <div>
+              <RollingBasketHeatmap
 
-                  <h2 className="text-2xl font-bold text-white">Observed vs Expected Matches</h2>
+                draws={activeDraws}
 
-                  <p className="text-sm text-slate-400">Comparing actual consecutive draw matches against mathematical calculations.</p>
+                lookbackK={lookbackK}
 
-                </div>
+                onChangeLookbackK={setLookbackK}
 
-              </div>
+                includeBonus={includeBonus}
 
-              <div className="space-y-4">
+              />
 
-                {datasetStats.distribution.map(({ matches, count, percentage }) => {
+            </PanelErrorBoundary>
 
-                  if (matches === 6) return null; // 6-match between consecutive draws is not applicable
 
-                  const theory = (includeBonus ? THEORETICAL_7 : THEORETICAL_6).find(t => t.matches === matches);
+            <section ref={historyRef} tabIndex={-1} aria-label="Draw history" className="bg-slate-900 border border-slate-800 rounded-xl shadow-xl scroll-mt-4 focus:outline-none focus:ring-2 focus:ring-sky-500/60">
 
-                  const theoryPct = theory ? theory.prob : 0;
+              <div className="flex items-center justify-between gap-2 px-3 py-3 sm:px-4">
 
-                  return (
+                <h2 className="text-xl font-bold text-white flex flex-wrap items-center gap-2">
 
-                    <div key={matches} onClick={() => handleSelectMatchFilter(matches)} className="space-y-2 bg-slate-950/40 p-3 rounded-xl border border-slate-800/60 hover:border-blue-500/50 hover:bg-slate-900/60 cursor-pointer transition">
+                  Draw history
 
-                      <div className="flex justify-between items-center text-sm gap-2">
+                  <span className="bg-blue-600/30 text-blue-300 text-xs px-2 py-0.5 rounded-full border border-blue-500/30">{activeDraws.length}</span>
 
-                        <span className="font-bold text-slate-200 truncate">{matches} Repeated Ball{matches !== 1 && 's'}</span>
-
-                        <span className="text-xs text-slate-400 font-normal whitespace-nowrap">({count} times)</span>
-
-                      </div>
-
-                      <div className="space-y-1.5">
-
-                        <div className="relative w-full bg-slate-800 h-6 rounded-full overflow-hidden flex">
-
-                          <div className="bg-gradient-to-r from-blue-500 to-indigo-500 h-full rounded-full transition-all duration-500" style={{ width: `${Math.min(percentage, 100)}%` }}></div>
-
-                          <span className="absolute inset-y-0 right-2 flex items-center text-[11px] font-mono text-blue-200/90 font-semibold">Actual: {percentage.toFixed(2)}%</span>
-
-                        </div>
-
-                        <div className="relative w-full bg-slate-800/60 h-5 rounded-full overflow-hidden flex">
-
-                          <div className="bg-amber-500/70 h-full rounded-full transition-all duration-500" style={{ width: `${Math.min(theoryPct, 100)}%` }}></div>
-
-                          <span className="absolute inset-y-0 right-2 flex items-center text-[11px] font-mono text-amber-100/90 font-semibold">Theoretical: {theoryPct}%</span>
-
-                        </div>
-
-                      </div>
-
-                    </div>
-
-                  );
-
-                })}
+                </h2>
 
               </div>
 
-            </div>
+              <div id="draw-history-content">
+
+                <PanelErrorBoundary name="Snakes & Ladders Timeline">
+
+                  <SnakesLaddersTimeline draws={activeDraws} lookbackK={historyK} onChangeLookbackK={setHistoryK} includeBonus={includeBonus} selectedMatchFilter={selectedMatchFilter} onChangeMatchFilter={setSelectedMatchFilter} searchQuery={searchQuery} onChangeSearchQuery={setSearchQuery} />
+
+                </PanelErrorBoundary>
+
+              </div>
+
+            </section>
 
 
           </div>
@@ -2784,7 +2910,7 @@ function TotoAnalyzerApp() {
 
             )}
 
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl">
+            <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl">
 
               <h2 className="text-xl font-bold text-white">Database Management</h2>
 
@@ -2792,7 +2918,7 @@ function TotoAnalyzerApp() {
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mt-6">
 
-                <div className="bg-slate-950/50 border border-slate-800/80 p-5 rounded-xl flex flex-col items-start justify-between gap-4 h-full">
+                <div className="bg-slate-950/50 border border-slate-800/80 p-3 sm:p-5 rounded-xl sm:rounded-2xl flex flex-col items-start justify-between gap-4 h-full">
 
                   <div>
 
@@ -2820,7 +2946,7 @@ function TotoAnalyzerApp() {
 
                 </div>
 
-                <div className="bg-slate-950/50 border border-slate-800/80 p-5 rounded-xl flex flex-col items-start justify-between gap-4 h-full">
+                <div className="bg-slate-950/50 border border-slate-800/80 p-3 sm:p-5 rounded-xl sm:rounded-2xl flex flex-col items-start justify-between gap-4 h-full">
 
                   <div>
 
@@ -2844,7 +2970,7 @@ function TotoAnalyzerApp() {
 
 
 
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl space-y-6">
+            <div className="bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xl space-y-6">
 
               <div>
 
@@ -2887,8 +3013,6 @@ function TotoAnalyzerApp() {
         )}
 
 
-
-      </div>
 
     </div>
 

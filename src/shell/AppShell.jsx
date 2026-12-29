@@ -66,14 +66,14 @@ export default function AppShell() {
   const go = (id) => { window.location.hash = `#/${id}`; };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 font-sans p-3 sm:p-6 md:p-8 overflow-x-clip">
-      <div className="max-w-7xl mx-auto space-y-6">
+    <div className="min-h-screen bg-slate-950 text-slate-100 font-sans px-1.5 py-2 sm:p-6 md:p-8 overflow-x-clip">
+      <div className="max-w-7xl mx-auto space-y-3 sm:space-y-6">
 
         {/* Global shell bar: brand + game switcher */}
-        <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-900/90 border border-slate-800 rounded-2xl px-5 py-3.5 shadow-2xl backdrop-blur-md">
+        <header className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/90 border border-slate-800 rounded-xl sm:rounded-2xl px-3 py-2.5 sm:px-5 sm:py-3.5 shadow-2xl backdrop-blur-md">
           <button
             onClick={() => go('home')}
-            className="text-lg font-extrabold bg-clip-text text-transparent bg-gradient-to-r from-blue-400 via-indigo-400 to-emerald-400 text-left hover:opacity-80 transition"
+            className="text-sm sm:text-lg font-extrabold bg-clip-text text-transparent bg-gradient-to-r from-blue-400 via-indigo-400 to-emerald-400 text-left hover:opacity-80 transition"
           >
             ⬡ SG Pools Analyzer
           </button>
@@ -83,7 +83,7 @@ export default function AppShell() {
                 key={g.id}
                 onClick={() => go(g.id)}
                 aria-current={route === g.id ? 'page' : undefined}
-                className={`px-3.5 py-2 rounded-lg text-sm font-semibold transition-all flex items-center gap-1.5 ${
+                className={`px-2 py-1.5 sm:px-3.5 sm:py-2 rounded-lg text-[12px] sm:text-sm font-semibold transition-all flex items-center gap-1 sm:gap-1.5 ${
                   route === g.id ? SEGMENT_ACTIVE[g.id] : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900 border border-transparent'
                 }`}
               >
@@ -109,7 +109,7 @@ export default function AppShell() {
           </ShellErrorBoundary>
         )}
 
-        <footer className="pt-2 pb-4 text-center text-xs text-slate-500 leading-relaxed">
+        <footer className="pt-2 pb-20 sm:pb-4 text-center text-xs text-slate-500 leading-relaxed">
           Odds are fixed and every draw is independent — no tool can predict outcomes.
           Expected return per $1: 4D Big 65.9¢ · 4D Small 58.0¢ · TOTO varies with jackpot.
           Help: National Problem Gambling Service (NCPG) 1800-6-668-668.

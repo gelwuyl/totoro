@@ -7,8 +7,10 @@
 // All filtering state (lookbackK / matchFilter / searchQuery / includeBonus)
 // is owned by TotoAnalyzerApp and passed down via props.
 
-import React, { useMemo, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { computeLookbackRows, drawPool, MAX_K } from '../engines/toto/lookback.js';
+import { timelineInspectorState } from './timelineInspector.js';
 
 const PAGE_STEP = 25;
 
@@ -75,7 +77,7 @@ function TimelineBall({ num, drawNo, isAdd = false, matched = false, lagInfo = n
       data-ball={num}
       className={cls}
       title={`Ball ${num}${isAdd ? ' (Additional)' : ''}${lagInfo ? ` — repeats from #${lagInfo.drawNo} (L${lagInfo.lag})` : ''}`}
-      onClick={onBall ? (e) => { e.stopPropagation(); onBall(num); } : undefined}
+      onClick={onBall ? (e) => { e.stopPropagation(); onBall(num, drawNo); } : undefined}
     >
       {num}
       {lagInfo ? (
@@ -111,18 +113,28 @@ function SnakeRow({ row, selected, inWindowLag, focusedBall, lookbackK, includeB
     .map((lag) => `L${lag}: ${byLag[lag].sort((a, b) => a - b).join(', ')}`);
 
   const nPriors = row.priorDraws.length;
+  // Under a ball focus the pill counts that ball's echo occurrences (one per
+  // lag — exactly the chips listed below, so a multi-lag repeat reads "2
+  // echoes" and the 3+ highlight stays reachable); without a focus it counts
+  // distinct echoed balls (row.matchCount), the Matches-bucket unit.
+  const echoCount = dimAll
+    ? row.links.filter((lk) => lk.num === focusedBall).length
+    : row.matchCount;
+  const pairEchoesShown = dimAll
+    ? row.pairEchoes.filter((p) => p.nums.includes(focusedBall))
+    : row.pairEchoes;
   const pillText = nPriors === 0
     ? 'Window floor'
     : nPriors < lookbackK
-      ? `${row.matchCount} ${plural(row.matchCount, 'echo')} (L1-L${nPriors} partial)`
-      : `${row.matchCount} ${plural(row.matchCount, 'echo')} (L1-L${lookbackK})`;
+      ? `${echoCount} ${plural(echoCount, 'echo')} (L1-L${nPriors} partial)`
+      : `${echoCount} ${plural(echoCount, 'echo')} (L1-L${lookbackK})`;
 
   const cls = [
     'grid grid-cols-1 lg:grid-cols-[minmax(0,104px)_minmax(0,1fr)_minmax(0,168px)] gap-2 lg:gap-3 items-center rounded-xl border p-2.5 min-w-0 transition-colors',
     selected
       ? 'border-sky-500/70 bg-sky-950/30 cursor-pointer'
       : row.isContext
-        ? 'border-slate-800/70 border-dashed bg-slate-900/50 opacity-70 cursor-pointer'
+        ? 'border-slate-800/70 border-dashed bg-slate-900/50 cursor-pointer'
         : inWindowLag != null
           ? 'border-amber-500/40 bg-amber-950/10 cursor-pointer hover:border-amber-500/70'
           : 'border-slate-800 bg-slate-900/80 cursor-pointer hover:border-slate-700',
@@ -152,7 +164,7 @@ function SnakeRow({ row, selected, inWindowLag, focusedBall, lookbackK, includeB
             <span className="px-1.5 rounded-full text-[12px] font-bold bg-slate-700/40 text-slate-400 border border-slate-600/60">Context</span>
           )}
         </div>
-        <span className="text-[12px] text-slate-500 tabular-nums">{d.date}</span>
+        <span className="text-[12px] text-slate-400 tabular-nums">{d.date}</span>
       </button>
 
       <div className="flex flex-wrap items-center gap-1.5 min-w-0">
@@ -188,15 +200,15 @@ function SnakeRow({ row, selected, inWindowLag, focusedBall, lookbackK, includeB
       </div>
 
       <div className="flex lg:flex-col flex-wrap lg:flex-nowrap items-start lg:items-end gap-1.5 lg:text-right min-w-0">
-        <span className={`px-2 py-0.5 rounded-lg text-[12px] font-bold border whitespace-nowrap ${row.matchCount >= 3 && nPriors > 0 ? 'bg-amber-500/15 text-amber-300 border-amber-500/40' : 'bg-slate-800/80 text-slate-300 border-slate-700'}`}>
+        <span className={`px-2 py-0.5 rounded-lg text-[12px] font-bold border whitespace-nowrap ${echoCount >= 3 && nPriors > 0 ? 'bg-amber-500/15 text-amber-300 border-amber-500/40' : 'bg-slate-800/80 text-slate-300 border-slate-700'}`}>
           {pillText}
         </span>
-        <span className="text-[12px] text-slate-500 break-words min-w-0">
-          {echoParts.length ? echoParts.join(' · ') : (nPriors > 0 ? 'No repeats' : '—')}
+        <span className="text-[12px] text-slate-400 break-words min-w-0">
+          {echoParts.length ? echoParts.join(' · ') : (nPriors > 0 ? (focusedBall !== null ? `No repeats for ball ${focusedBall}` : 'No repeats') : '—')}
         </span>
-        {row.pairEchoes.length > 0 && (
+        {pairEchoesShown.length > 0 && (
           <span className="text-[12px] text-amber-300/90 break-words min-w-0">
-            Pair: {row.pairEchoes.map((p) => `${p.nums.join('+')} (#${p.drawNo})`).join(', ')}
+            Pair: {pairEchoesShown.map((p) => `${(dimAll ? [focusedBall, ...p.nums.filter((n) => n !== focusedBall)] : p.nums).join('+')} (#${p.drawNo})`).join(', ')}
           </span>
         )}
       </div>
@@ -208,7 +220,7 @@ function SnakeRow({ row, selected, inWindowLag, focusedBall, lookbackK, includeB
 // Reversed pair card
 // ---------------------------------------------------------------------------
 
-function ReversedCard({ row, revMode, lookbackK, includeBonus }) {
+function ReversedCard({ row, revMode, lookbackK, includeBonus, selected = false, onSelect }) {
   const d = row.draw;
   const maxLag = revMode === 'adjacent' ? 1 : lookbackK;
   const priors = row.priorDraws.slice(0, maxLag);
@@ -228,7 +240,14 @@ function ReversedCard({ row, revMode, lookbackK, includeBonus }) {
   );
 
   return (
-    <div className={`rounded-xl border p-3 sm:p-3.5 space-y-3 min-w-0 ${activeMatched.length >= 3 ? 'border-amber-500/40 bg-amber-950/10' : 'border-slate-800 bg-slate-950/60'}`}>
+    <div
+      role="button"
+      tabIndex={0}
+      aria-pressed={selected}
+      onClick={() => { if (onSelect) onSelect(d.drawNo); }}
+      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (onSelect) onSelect(d.drawNo); } }}
+      className={`cursor-pointer rounded-xl border p-3 sm:p-3.5 space-y-3 min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60 ${selected ? 'border-sky-500/70 bg-sky-950/30' : activeMatched.length >= 3 ? 'border-amber-500/40 bg-amber-950/10' : 'border-slate-800 bg-slate-950/60'}`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2.5 min-w-0">
         <div className="flex items-center gap-2 flex-wrap min-w-0">
           <span className={`px-2 py-0.5 rounded-lg text-[12px] font-bold border ${activeMatched.length >= 3 ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' : 'bg-slate-800 text-slate-300 border-slate-700'}`}>
@@ -324,6 +343,22 @@ function ShowMoreBar({ shown, total, remaining, onMore }) {
 // Main component
 // ---------------------------------------------------------------------------
 
+// Inspector placement: inline beneath its row on <lg via a portal, or the
+// sticky rail on >=lg (matchMedia 1024px).
+function useIsDesktop() {
+  const [isDesktop, setIsDesktop] = useState(() => (typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia('(min-width: 1024px)').matches : true));
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return undefined;
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = (e) => setIsDesktop(e.matches);
+    setIsDesktop(mq.matches);
+    if (mq.addEventListener) { mq.addEventListener('change', onChange); return () => mq.removeEventListener('change', onChange); }
+    mq.addListener(onChange);
+    return () => mq.removeListener(onChange);
+  }, []);
+  return isDesktop;
+}
+
 export default function SnakesLaddersTimeline({
   draws,
   lookbackK,
@@ -341,6 +376,11 @@ export default function SnakesLaddersTimeline({
   const [focusedBall, setFocusedBall] = useState(null);
   const [svgBox, setSvgBox] = useState({ w: 0, h: 0, paths: [] });
   const stageRef = useRef(null);
+  const isDesktop = useIsDesktop();
+  const [mobileInspectorSlot, setMobileInspectorSlot] = useState(null);
+  const [scrollTarget, setScrollTarget] = useState(null);
+  const [focusRowTarget, setFocusRowTarget] = useState(null);
+  const [focusInspectorTick, setFocusInspectorTick] = useState(0);
 
   // Full-archive rows. Never slice `draws` before computing links.
   const rows = useMemo(
@@ -360,32 +400,63 @@ export default function SnakesLaddersTimeline({
     if (!q) return true;
     const d = row.draw;
     const digits = q.replace(/#/g, '').trim();
-    if (digits && String(d.drawNo).includes(digits)) return true; // drawNo substring (with or without #)
+    if (/^\d+$/.test(digits)) { // numeric query only: drawNo substring (with or without #) or exact ball hit
+      if (String(d.drawNo).includes(digits)) return true;
+      const qi = parseInt(digits, 10);
+      if (Number.isInteger(qi) && qi >= 1 && qi <= 49 && drawPool(d, includeBonus).includes(qi)) return true;
+    }
     if (q && String(d.date || '').toLowerCase().includes(q.toLowerCase())) return true; // date substring
-    const qi = parseInt(digits || q, 10);
-    if (Number.isInteger(qi) && qi >= 1 && qi <= 49 && drawPool(d, includeBonus).includes(qi)) return true; // exact ball hit
     return false;
   };
 
+  // Adjacent Reversed Cards compare a draw only with the one directly before it,
+  // so their match chips/counts and the inspector use the same 1-draw basis
+  // instead of the K-draw matchCount.
+  const adjacentMode = viewMode === 'reversed' && revMode === 'adjacent';
+  const adjacentMatchedOf = (row) => {
+    const prev = row.priorDraws[0];
+    if (!prev) return [];
+    const prevPool = drawPool(prev, includeBonus);
+    return drawPool(row.draw, includeBonus).filter((n) => prevPool.includes(n));
+  };
+
+  // Rows the current view can render as cards: Reversed Cards only compare a
+  // draw that has at least one prior; Snakes also renders the archive floor
+  // (no prior draw), but only while a search is active or the floor itself is
+  // the selected draw (a Repeat-Chain destination). Counts, pagination and the
+  // selection fallback all derive from these same rows.
+  const viewRows = useMemo(
+    () => (viewMode === 'reversed' ? rows.filter((r) => r.priorDraws.length > 0) : rows),
+    [rows, viewMode],
+  );
+  const searchActive = (searchQuery || '').trim() !== '';
+  const floorEligible = (r) => r.priorDraws.length > 0
+    || (viewMode === 'snakes' && (searchActive || (selectedDrawNo != null && r.draw.drawNo === selectedDrawNo)));
   // Filter chip counts must match the rows actually filterable.
   const countBasis = useMemo(
-    () => rows.filter((r) => r.priorDraws.length > 0 && passesSearch(r)),
+    () => viewRows.filter((r) => floorEligible(r) && passesSearch(r)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rows, searchQuery, includeBonus],
+    [viewRows, viewMode, searchQuery, selectedDrawNo, includeBonus],
   );
   const lookbackCounts = useMemo(() => {
     const counts = { all: countBasis.length, 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
     countBasis.forEach((r) => {
-      const bucket = r.matchCount >= 5 ? 5 : r.matchCount;
+      if (r.priorDraws.length === 0) return; // Window floor: no comparison, not a 0-match result
+      const mc = adjacentMode ? adjacentMatchedOf(r).length : r.matchCount;
+      const bucket = mc >= 5 ? 5 : mc;
       counts[bucket] += 1;
     });
     return counts;
-  }, [countBasis]);
+  }, [countBasis, adjacentMode, includeBonus]);
 
   const filteredRows = useMemo(() => {
     if (selectedMatchFilter === null) return countBasis;
-    return countBasis.filter((r) => (selectedMatchFilter === 5 ? r.matchCount >= 5 : r.matchCount === selectedMatchFilter));
-  }, [countBasis, selectedMatchFilter]);
+    return countBasis.filter((r) => {
+      if (r.priorDraws.length === 0) return false; // floor row has no match count to filter on
+      const mc = adjacentMode ? adjacentMatchedOf(r).length : r.matchCount;
+      return selectedMatchFilter === 5 ? mc >= 5 : mc === selectedMatchFilter;
+    });
+  }, [countBasis, selectedMatchFilter, adjacentMode, includeBonus]);
 
   // --- Pagination (clamps cleanly if the dataset shrinks) -----------------
   // In reversed mode only rows that actually have priors render as cards,
@@ -418,9 +489,24 @@ export default function SnakesLaddersTimeline({
     return out.sort((a, b) => b.draw.drawNo - a.draw.drawNo);
   }, [viewMode, visibleRows, rowByNo]);
 
-  const selectedRow = selectedDrawNo == null
-    ? (filteredRows[0] || rows[0] || null)
-    : (rowByNo.get(selectedDrawNo) || filteredRows[0] || rows[0] || null);
+  // The ball trace stays open across page/filter changes and Repeat-Chain clicks
+  // as long as the ball exists in the archive (see effectiveFocusedBall); the
+  // inspector notes when the ball is not among the visible page rows.
+  const ballOnPage = effectiveFocusedBall !== null
+    && visibleRows.some((r) => drawPool(r.draw, includeBonus).includes(effectiveFocusedBall));
+
+  // Selection, jump and Repeat-Chain visibility for the inspector come from
+  // one pure helper (tested in the engine harness): explicit selections stay
+  // inspectable outside the filter, an empty search selects nothing, and an
+  // open trace renders and closes independently of draw selection.
+  const {
+    explicitRow, selectedRow, selectedVisible, canJumpToSelected, chainActive, mobileTopSlot, closeTraceLabel,
+  } = useMemo(
+    () => timelineInspectorState({
+      selectedDrawNo, rowByNo, filteredRows, renderedRows, visibleRows, viewMode, focusedBall: effectiveFocusedBall,
+    }),
+    [selectedDrawNo, rowByNo, filteredRows, renderedRows, visibleRows, viewMode, effectiveFocusedBall],
+  );
 
   // Window of the selected draw: drawNo -> lag offset badge.
   const selectedWindow = useMemo(() => {
@@ -478,7 +564,124 @@ export default function SnakesLaddersTimeline({
   }, [activeLinks]);
 
   const selectDraw = (no) => { setSelectedDrawNo(no); setFocusedBall(null); };
-  const toggleBall = (n) => setFocusedBall((cur) => (cur === n ? null : n));
+  // Selecting from the Repeat Chain keeps the chain open and brings the draw into
+  // view: an in-filter draw beyond the page extends the page; a draw excluded by
+  // the filter/search keeps the filters and the inspector offers a one-click jump.
+  const selectChainDraw = (no) => {
+    const target = rowByNo.get(no);
+    if (target && target.priorDraws.length === 0) {
+      // The archive floor has no comparison card, so reveal it as a Snakes row
+      // (filters cleared, like the excluded-draw jump) instead of selecting a
+      // draw the view cannot show.
+      onChangeMatchFilter(null);
+      onChangeSearchQuery('');
+      setViewMode('snakes');
+      setSelectedDrawNo(no);
+      setPageSize(rows.length);
+      setScrollTarget(no);
+      return;
+    }
+    setSelectedDrawNo(no);
+    const idx = baseForView.findIndex((r) => r.draw.drawNo === no);
+    if (idx >= 0) {
+      setPageSize((prev) => Math.max(prev, idx + 1));
+      setScrollTarget(no);
+    } else if (!isDesktop) {
+      // Target excluded by the current filter/search: the inline inspector
+      // (with the chain still open) relocates to the top slot, so bring the
+      // viewport and keyboard focus to it instead of stranding focus on BODY.
+      setFocusInspectorTick((t) => t + 1);
+    }
+  };
+  const jumpToExcludedDraw = (no) => {
+    const target = rowByNo.get(no);
+    onChangeMatchFilter(null);
+    onChangeSearchQuery('');
+    setSelectedDrawNo(no);
+    if (target && target.priorDraws.length === 0) {
+      setViewMode('snakes');
+      setPageSize(rows.length);
+      setScrollTarget(no);
+      return;
+    }
+    const idx = viewRows.findIndex((r) => r.draw.drawNo === no);
+    if (idx >= 0) {
+      setPageSize((prev) => Math.max(prev, idx + 1));
+      setScrollTarget(no);
+    }
+  };
+  // Tapping a ball turns its Repeat Chain on/off. The tapped draw also becomes
+  // the selected draw when the chain opens, so the mobile inline inspector
+  // mounts inside the row the user actually tapped (and Back to Draw matches).
+  const toggleBall = (n, drawNo) => {
+    const turningOn = effectiveFocusedBall !== n;
+    setFocusedBall(turningOn ? n : null);
+    if (turningOn && drawNo != null && selectedRow && selectedRow.draw.drawNo !== drawNo) {
+      setSelectedDrawNo(drawNo);
+    }
+  };
+
+  // Scroll the revealed draw row into view once it is rendered.
+  useEffect(() => {
+    if (scrollTarget == null) return;
+    const el = document.getElementById('sl-draw-' + scrollTarget);
+    const target = el && el.firstElementChild ? el.firstElementChild : el;
+    if (target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      // On the inline (<1024px) layout the chain panel moves into this row, so
+      // the pressed chain entry unmounts: keep focus on the revealed draw.
+      if (!isDesktop && el) {
+        const focusBtn = el.querySelector('button');
+        if (focusBtn && typeof focusBtn.focus === 'function') focusBtn.focus({ preventScroll: true });
+      }
+      setScrollTarget(null);
+    }
+  }, [scrollTarget, renderedRows, visibleRows, effectivePageSize, viewMode, isDesktop]);
+
+  // Move keyboard focus back to a row's draw button without scrolling (the
+  // inline Repeat Chain closes from a button that unmounts with it).
+  useEffect(() => {
+    if (focusRowTarget == null) return;
+    const el = document.getElementById('sl-draw-' + focusRowTarget);
+    const btn = el && el.querySelector('button');
+    if (btn && typeof btn.focus === 'function') btn.focus({ preventScroll: true });
+    setFocusRowTarget(null);
+  }, [focusRowTarget, renderedRows, visibleRows, effectivePageSize, viewMode]);
+
+  // After a chain jump to a draw the current filter hides, the inline chain
+  // panel is portalled into the top slot one render later (the slot ref sets
+  // state), so wait two frames before scrolling its first control into view
+  // and focusing it.
+  useEffect(() => {
+    if (!focusInspectorTick) return undefined;
+    let raf2 = null;
+    let cancelled = false;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        if (cancelled) return;
+        const panel = document.querySelector('[data-sl-inspector]');
+        const btn = panel && panel.querySelector('button');
+        if (btn) {
+          if (typeof btn.scrollIntoView === 'function') btn.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          if (typeof btn.focus === 'function') btn.focus({ preventScroll: true });
+        }
+        setFocusInspectorTick(0);
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf1);
+      if (raf2 != null) cancelAnimationFrame(raf2);
+    };
+  }, [focusInspectorTick, selectedDrawNo, viewMode]);
+
+  // Filter/search/view changes restart pagination at the default page so a
+  // jump-inflated page (floor/chain jump, Clear filter & jump) never sticks.
+  // Those jumps set scrollTarget in the same update, which skips this reset.
+  useEffect(() => {
+    if (scrollTarget != null) return;
+    setPageSize((prev) => (prev > PAGE_STEP ? PAGE_STEP : prev));
+  }, [searchQuery, selectedMatchFilter, viewMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // --- O14: SVG connectors (measured inside the stage) ----------------------
   useLayoutEffect(() => {
@@ -558,6 +761,151 @@ export default function SnakesLaddersTimeline({
   }
 
   const hasAnyWindow = rows.some((r) => r.priorDraws.length > 0);
+
+  const renderInspector = () => {
+    const inspector = (
+      <aside data-sl-inspector="true" className={`${isDesktop ? 'bg-slate-950/70 lg:sticky lg:top-4' : 'relative z-[4] bg-slate-950'} border border-slate-800 rounded-xl p-3.5 space-y-3 min-w-0`}>
+        {explicitRow && !selectedVisible && (
+          <div className="text-[12px] text-amber-300 leading-snug">
+            Selected draw is outside the current page or filter.
+            {canJumpToSelected && (
+              <>
+                {' '}
+                <button
+                  type="button"
+                  onClick={() => jumpToExcludedDraw(selectedRow.draw.drawNo)}
+                  className="underline underline-offset-2 hover:text-amber-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 rounded"
+                >
+                  Clear filter &amp; jump to #{selectedRow.draw.drawNo}
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+              {chainActive ? (() => {
+                const ball = effectiveFocusedBall;
+                const hits = rows.filter((r) => drawPool(r.draw, includeBonus).includes(ball));
+                const rowPositions = new Map(rows.map((row, index) => [row.draw.drawNo, index]));
+                return (
+                  <>
+                    <div className="text-sm font-extrabold text-slate-100">Ball {ball} — Repeat Chain</div>
+                    <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 text-xs text-slate-300 min-w-0">
+                      <div className="font-bold">{hits.length} {plural(hits.length, 'appearance')} across {rows.length} draws</div>
+                      {!ballOnPage && (
+                        <div className="text-[12px] text-slate-500 mt-0.5">Not on this page — chain lists all archive appearances</div>
+                      )}
+                      <div className="mt-2 space-y-1.5 max-h-72 overflow-y-auto pr-1">
+                        {hits.length === 0 && <span className="text-slate-500">Ball not present in this dataset.</span>}
+                        {hits.map((h, i) => {
+                          const older = hits[i + 1];
+                          const gap = older ? rowPositions.get(older.draw.drawNo) - rowPositions.get(h.draw.drawNo) : null;
+                          const role = includeBonus && h.draw.additional === ball ? 'Add' : 'Main';
+                          const chainSelected = selectedRow?.draw.drawNo === h.draw.drawNo;
+                          return (
+                            <button
+                              key={`h${h.draw.drawNo}`}
+                              type="button"
+                              aria-current={chainSelected ? 'true' : undefined}
+                              onClick={() => selectChainDraw(h.draw.drawNo)}
+                              className={`block w-full text-left px-2 py-1 rounded-md border transition min-w-0 ${
+                                chainSelected ? 'border-sky-500/70 bg-sky-950/30' : 'border-transparent hover:bg-slate-800/70'
+                              }`}
+                            >
+                              <span className="font-bold tabular-nums">#{h.draw.drawNo}</span>
+                              <span className="text-slate-500"> ({h.draw.date})</span> · {role}
+                              {gap != null && (
+                                <>
+                                  {' '}· <span className={gap <= lookbackK ? 'text-emerald-300 font-bold' : 'text-slate-500'}>L{gap}</span>
+                                </>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => { setFocusedBall(null); if (selectedRow) setFocusRowTarget(selectedRow.draw.drawNo); }}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition"
+                    >
+                      {closeTraceLabel}
+                    </button>
+                  </>
+                );
+              })() : selectedRow ? (() => {
+                const adjMatched = adjacentMode ? adjacentMatchedOf(selectedRow) : null;
+                const matchedList = adjMatched || selectedRow.matched;
+                const matchedCount = adjMatched ? adjMatched.length : selectedRow.matchCount;
+                const prevDraw = selectedRow.priorDraws[0] || null;
+                const pairEchoes = adjacentMode
+                  ? selectedRow.pairEchoes.filter((p) => p.lag === 1 && prevDraw && p.drawNo === prevDraw.drawNo)
+                  : selectedRow.pairEchoes;
+                return (
+                <>
+                  <div className="text-sm font-extrabold text-slate-100">
+                    {selectedRow.priorDraws.length === 0
+                      ? `Draw #${selectedRow.draw.drawNo} — oldest loaded draw`
+                      : adjacentMode
+                        ? `Draw #${selectedRow.draw.drawNo} ⬅ Draw #${prevDraw ? prevDraw.drawNo : '—'}`
+                        : `Draw #${selectedRow.draw.drawNo} ⬅ Last ${lookbackK} ${plural(lookbackK, 'Draw')}`}
+                  </div>
+                  <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 text-xs text-slate-300 min-w-0">
+                    {selectedRow.priorDraws.length === 0 ? (
+                      <div className="font-bold">No earlier draw to compare against — this is the oldest loaded draw.</div>
+                    ) : (
+                      <>
+                    <div className="font-bold">
+                      {adjacentMode ? 'Adjacent mode: compared with the single previous draw · ' : ''}
+                      {matchedCount} matched {plural(matchedCount, 'ball')} from{' '}
+                      {adjacentMode
+                        ? (prevDraw ? `#${prevDraw.drawNo}` : '—')
+                        : (selectedRow.priorDraws.map((p) => `#${p.drawNo}`).join(', ') || '—')}:
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-1.5 min-w-0">
+                      {matchedList.length ? matchedList.map((n) => {
+                        const info = selectedNear[n];
+                        return (
+                          <button
+                            key={`sel${n}`}
+                            type="button"
+                            onClick={() => toggleBall(n)}
+                            title="Isolate this ball"
+                            className="px-2 py-0.5 rounded-lg text-[12px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/40 hover:bg-amber-500/25 transition tabular-nums"
+                          >
+                            {adjacentMode
+                              ? `${n} (L1 · #${prevDraw ? prevDraw.drawNo : '—'})`
+                              : `${n} (L${info.lag} · #${info.drawNo}${info.cross ? ' · cross' : ''})`}
+                          </button>
+                        );
+                      }) : <span className="text-[12px] text-slate-400">None in this window.</span>}
+                    </div>
+                      </>
+                    )}
+                  </div>
+                  <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 text-xs text-slate-300 min-w-0">
+                    <div className="font-bold">{adjacentMode ? 'Pair Echoes (previous draw):' : 'Pair Echoes:'}</div>
+                    <div className="mt-1.5 space-y-1">
+                      {pairEchoes.length
+                        ? pairEchoes.map((p) => (
+                          <div key={`pe${p.lag}-${p.drawNo}`} className="break-words">
+                            <span className="font-bold tabular-nums">{p.nums.join(' + ')}</span> in{' '}
+                            <span className="font-bold tabular-nums">#{p.drawNo}</span> (L{p.lag})
+                          </div>
+                        ))
+                        : <span className="text-slate-400">{selectedRow.priorDraws.length === 0 ? 'No earlier draw to compare.' : adjacentMode ? 'No 2+ ball pair repeated intact in the previous draw.' : 'No 2+ ball pair repeated intact in this window.'}</span>}
+                    </div>
+                  </div>
+                </>
+                );
+              })() : (
+                <div className="text-xs text-slate-500">Select a draw to inspect it.</div>
+              )}
+
+      </aside>
+    );
+    return isDesktop ? inspector : mobileInspectorSlot ? createPortal(inspector, mobileInspectorSlot) : null;
+  };
 
   return (
     <section className="bg-slate-900/80 border border-slate-800 rounded-2xl p-3 sm:p-4 shadow-xl space-y-3 min-w-0">
@@ -678,13 +1026,14 @@ export default function SnakesLaddersTimeline({
           </div>
         </div>
 
-        {!hasAnyWindow ? (
+        {!hasAnyWindow && countBasis.length === 0 ? (
           <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-10 text-center text-slate-400 text-sm">
             Not enough history for lookback links yet — at least 2 draws are needed.
           </div>
         ) : viewMode === 'snakes' ? (
           <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px] gap-4 items-start min-w-0">
             <div className="min-w-0 space-y-3">
+              {mobileTopSlot && !isDesktop ? <div ref={setMobileInspectorSlot} /> : null}
               {/* Legend */}
               <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-[12px] text-slate-500 items-center min-w-0">
                 {[1, 2, 3, 4, 5].map((lag) => (
@@ -746,25 +1095,27 @@ export default function SnakesLaddersTimeline({
                   ))}
                 </svg>
 
-                <div className="relative z-[2] flex flex-col gap-3 min-w-0">
+                <div className="relative flex flex-col gap-3 min-w-0">
                   {renderedRows.length === 0 ? (
                     <div className="p-8 text-center text-slate-400 text-sm">
                       No draws match this overlap filter / search.
                     </div>
                   ) : renderedRows.map((row) => (
-                    <SnakeRow
-                      key={`row${row.draw.drawNo}`}
-                      row={row}
-                      selected={selectedRow != null && row.draw.drawNo === selectedRow.draw.drawNo}
-                      inWindowLag={row.isContext ? null : (selectedWindow.get(row.draw.drawNo) ?? null)}
-                      focusedBall={effectiveFocusedBall}
-                      lookbackK={lookbackK}
-                      includeBonus={includeBonus}
-                      newestNo={newestNo}
-                      drawnNearByBall={drawnNearByDraw.get(row.draw.drawNo) || null}
-                      onSelectDraw={selectDraw}
-                      onBall={toggleBall}
-                    />
+                    <div key={`row${row.draw.drawNo}`} id={`sl-draw-${row.draw.drawNo}`}>
+                      <SnakeRow
+                        row={row}
+                        selected={selectedRow != null && row.draw.drawNo === selectedRow.draw.drawNo}
+                        inWindowLag={row.isContext ? null : (selectedWindow.get(row.draw.drawNo) ?? null)}
+                        focusedBall={effectiveFocusedBall}
+                        lookbackK={lookbackK}
+                        includeBonus={includeBonus}
+                        newestNo={newestNo}
+                        drawnNearByBall={drawnNearByDraw.get(row.draw.drawNo) || null}
+                        onSelectDraw={selectDraw}
+                        onBall={toggleBall}
+                      />
+                      {selectedRow?.draw.drawNo === row.draw.drawNo && !isDesktop ? <div ref={setMobileInspectorSlot} /> : null}
+                    </div>
                   ))}
                 </div>
               </div>
@@ -777,117 +1128,37 @@ export default function SnakesLaddersTimeline({
               />
             </div>
 
-            {/* Sticky inspector */}
-            <aside className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-3 lg:sticky lg:top-4 min-w-0">
-              {effectiveFocusedBall !== null && selectedRow ? (() => {
-                const ball = effectiveFocusedBall;
-                const hits = rows.filter((r) => drawPool(r.draw, includeBonus).includes(ball));
-                return (
-                  <>
-                    <div className="text-sm font-extrabold text-slate-100">Ball {ball} — Repeat Chain</div>
-                    <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 text-xs text-slate-300 min-w-0">
-                      <div className="font-bold">{hits.length} {plural(hits.length, 'appearance')} across {rows.length} draws</div>
-                      <div className="mt-2 space-y-1.5">
-                        {hits.length === 0 && <span className="text-slate-500">Ball not present in this dataset.</span>}
-                        {hits.map((h, i) => {
-                          const older = hits[i + 1];
-                          const gap = older ? h.draw.drawNo - older.draw.drawNo : null;
-                          const role = includeBonus && h.draw.additional === ball ? 'Add' : 'Main';
-                          return (
-                            <button
-                              key={`h${h.draw.drawNo}`}
-                              type="button"
-                              onClick={() => selectDraw(h.draw.drawNo)}
-                              className="block w-full text-left px-2 py-1 rounded-md hover:bg-slate-800/70 transition min-w-0"
-                            >
-                              <span className="font-bold tabular-nums">#{h.draw.drawNo}</span>
-                              <span className="text-slate-500"> ({h.draw.date})</span> · {role}
-                              {gap != null && (
-                                <>
-                                  {' '}· <span className={gap <= lookbackK ? 'text-emerald-300 font-bold' : 'text-slate-500'}>L{gap}</span>
-                                </>
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setFocusedBall(null)}
-                      className="w-full px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition"
-                    >
-                      Back to Draw #{selectedRow.draw.drawNo}
-                    </button>
-                  </>
-                );
-              })() : selectedRow ? (
-                <>
-                  <div className="text-sm font-extrabold text-slate-100">
-                    Draw #{selectedRow.draw.drawNo} ⬅ Last {lookbackK} {plural(lookbackK, 'Draw')}
-                  </div>
-                  <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 text-xs text-slate-300 min-w-0">
-                    <div className="font-bold">
-                      {selectedRow.matchCount} matched {plural(selectedRow.matchCount, 'ball')} from{' '}
-                      {selectedRow.priorDraws.map((p) => `#${p.drawNo}`).join(', ') || '—'}:
-                    </div>
-                    <div className="mt-2 flex flex-wrap gap-1.5 min-w-0">
-                      {selectedRow.matched.length ? selectedRow.matched.map((n) => {
-                        const info = selectedNear[n];
-                        return (
-                          <button
-                            key={`sel${n}`}
-                            type="button"
-                            onClick={() => toggleBall(n)}
-                            title="Isolate this ball"
-                            className="px-2 py-0.5 rounded-lg text-[12px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/40 hover:bg-amber-500/25 transition tabular-nums"
-                          >
-                            {n} (L{info.lag} · #{info.drawNo}{info.cross ? ' · cross' : ''})
-                          </button>
-                        );
-                      }) : <span className="text-[12px] text-slate-600">None in this window.</span>}
-                    </div>
-                  </div>
-                  <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 text-xs text-slate-300 min-w-0">
-                    <div className="font-bold">Pair Echoes:</div>
-                    <div className="mt-1.5 space-y-1">
-                      {selectedRow.pairEchoes.length
-                        ? selectedRow.pairEchoes.map((p) => (
-                          <div key={`pe${p.lag}-${p.drawNo}`} className="break-words">
-                            <span className="font-bold tabular-nums">{p.nums.join(' + ')}</span> in{' '}
-                            <span className="font-bold tabular-nums">#{p.drawNo}</span> (L{p.lag})
-                          </div>
-                        ))
-                        : <span className="text-slate-500">No 2+ ball pair repeated intact in this window.</span>}
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <div className="text-xs text-slate-500">Select a draw to inspect it.</div>
-              )}
-            </aside>
+            {renderInspector()}
           </div>
         ) : (
-          <div className="min-w-0 space-y-3">
-            {pairRows.length === 0 ? (
-              <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-8 text-center text-slate-400 text-sm">
-                No draws match this overlap filter / search.
-              </div>
-            ) : pairRows.map((row) => (
-              <ReversedCard
-                key={`rc${row.draw.drawNo}`}
-                row={row}
-                revMode={revMode}
-                lookbackK={lookbackK}
-                includeBonus={includeBonus}
+          <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px] gap-4 items-start min-w-0">
+            <div className="min-w-0 space-y-3">
+              {mobileTopSlot && !isDesktop ? <div ref={setMobileInspectorSlot} /> : null}
+              {pairRows.length === 0 ? (
+                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-8 text-center text-slate-400 text-sm">
+                  No draws match this overlap filter / search.
+                </div>
+              ) : pairRows.map((row) => (
+                <div key={`rc${row.draw.drawNo}`} id={`sl-draw-${row.draw.drawNo}`}>
+                  <ReversedCard
+                    row={row}
+                    revMode={revMode}
+                    lookbackK={lookbackK}
+                    includeBonus={includeBonus}
+                    selected={selectedRow?.draw.drawNo === row.draw.drawNo}
+                    onSelect={selectDraw}
+                  />
+                  {selectedRow?.draw.drawNo === row.draw.drawNo && !isDesktop ? <div ref={setMobileInspectorSlot} /> : null}
+                </div>
+              ))}
+              <ShowMoreBar
+                shown={effectivePageSize}
+                total={baseForView.length}
+                remaining={remaining}
+                onMore={() => setPageSize((p) => p + PAGE_STEP)}
               />
-            ))}
-            <ShowMoreBar
-              shown={effectivePageSize}
-              total={baseForView.length}
-              remaining={remaining}
-              onMore={() => setPageSize((p) => p + PAGE_STEP)}
-            />
+            </div>
+            {renderInspector()}
           </div>
         )}
       </section>

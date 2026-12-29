@@ -11,9 +11,10 @@
 
 import { ORDINARY_PRIZES, IBET_PRIZES, BET_TYPES } from './constants.js';
 import {
-  ibetGroup, coveredNumbers, portfolioStats, slipCost, pAnyPrize,
+  ibetGroup, coveredNumbers, portfolioStats, slipCost, permCount,
 } from './betMath.js';
 import { replay } from './testBench.js';
+import { statsDraws } from './drawStats.js';
 
 export const LEG_TYPES = [...BET_TYPES]; // ['ordinary','system','ibet','roll']
 
@@ -110,17 +111,20 @@ export function legPayoutTable(leg, number) {
     { label: '1st prize', big: table.big.first ?? null, small: table.small.first ?? null },
     { label: '2nd prize', big: table.big.second ?? null, small: table.small.second ?? null },
     { label: '3rd prize', big: table.big.third ?? null, small: table.small.third ?? null },
-    { label: 'Starter (×10)', big: table.big.starter ?? null, small: table.small.starter ?? null },
-    { label: 'Consolation (×10)', big: table.big.consolation ?? null, small: table.small.consolation ?? null },
+    { label: 'Starter (per slot)', big: table.big.starter ?? null, small: table.small.starter ?? null },
+    { label: 'Consolation (per slot)', big: table.big.consolation ?? null, small: table.small.consolation ?? null },
   ];
 }
 
 // Combined slip summary for a list of legs on one number, entered for `days`
 // draws. Every figure is engine-derived:
 // - cost: sum of per-leg costs × days; costPerDraw stays per draw
-// - any-prize chance over the UNION of covered numbers (a number with
-//   Ordinary + iBet legs covers its perms once, not twice); slips with no Big
-//   money can only win on the 3 top prizes, so they get the Small figure
+// - any-prize chance: distinct-slot mixed-pool estimate from portfolioStats
+//   over the UNION of covered numbers (a number with Ordinary + iBet legs
+//   covers its perms once, not twice; assumes the 23 prize slots hold distinct
+//   numbers); slips with no Big money can only win on the 3 top prizes, so
+//   they get the Small figure
+// - bigSpend / smallSpend: dollars spent per draw in each pool
 // - upTo: every covered number placing 1st simultaneously at its leg's table
 // - rtp: exact expected return per $1 (ev ÷ cost, engine figures — iBet's
 //   slightly different table EVs are included, not approximated)
@@ -132,15 +136,15 @@ export function slipSummary({ number, legs, days = 1 }) {
 
   const costPerDraw = legs.reduce((sum, leg) => sum + legCostPerDraw(leg, n), 0);
   const upTo = legs.reduce((sum, leg) => sum + legUpTo(leg, n), 0);
-  const hasBigMoney = entries.some(e => e.pool === 'big');
+  const bigSpend = entries.filter(e => e.pool === 'big').reduce((s, e) => s + slipCost(e), 0);
+  const smallSpend = entries.filter(e => e.pool === 'small').reduce((s, e) => s + slipCost(e), 0);
 
   return {
     ...stats,
-    pAnyPrize: stats.distinctNumbers > 0 && !hasBigMoney
-      ? pAnyPrize(stats.distinctNumbers, 'small') // no Big money → only top-3 can win
-      : stats.pAnyPrize,
     cost: stats.cost * d,
     costPerDraw: stats.cost,
+    bigSpend,
+    smallSpend,
     upTo,
     days: d,
     rtp: stats.cost > 0 ? stats.ev / stats.cost : null,
@@ -170,6 +174,243 @@ export function slipReplay({ number, legs, draws, excludeSweep = false }) {
   }
   const perDraw = [...perDrawMap.values()].sort((a, b) => b.drawNo - a.drawNo);
   return { ...result, perDraw };
+}
+
+// ---------------------------------------------------------------------------
+// Deep slip projections — Risk vs Hit-Chance Frontier, combined payouts, and
+// replay curve. All three reuse the same leg-lowering core above so every
+// figure stays engine-derived (no invented odds, no invented prize amounts).
+// ---------------------------------------------------------------------------
+
+// One unit ticket of each bet type for a slip's number (unit costs differ by
+// type; SD and return alongside are normalized per $1). The
+// reference pool is SMALL only when the slip carries no Big money at all
+// (Small-only slips can't win starter/consolation); otherwise Big, since any
+// Big exposure participates in all 23 prize slots. Mixed slips get labeled
+// so the UI can flag that Big-inclusive figures ignore the Small money.
+export function slipFrontier({ number, legs }) {
+  const n = String(number).padStart(4, '0');
+  const entries = legs.flatMap(leg => legEntries(leg, n));
+  const hasBig = entries.some(e => e.pool === 'big');
+  const hasSmall = entries.some(e => e.pool === 'small');
+  const isEmpty = entries.length === 0;
+  const isMixed = hasBig && hasSmall;
+  const referencePool = !hasBig && hasSmall ? 'small' : 'big';
+
+  const rows = LEG_TYPES.map(type => {
+    const offered = !legNotOffered({ type }, n);
+    const activeOnSlip = entries.some(e => e.betType === type);
+
+    if (!offered) {
+      return {
+        type, offered: false, activeOnSlip, unitCost: null, distinctCovered: 0,
+        pAnyPrize: null, maxFirstPrize: null, sdPerDollar: null, rtpPerDollar: null,
+      };
+    }
+
+    // $1 unit of the reference pool for this type — the apples-to-apples row.
+    const unitLeg = {
+      type,
+      big: referencePool === 'big' ? 1 : 0,
+      small: referencePool === 'small' ? 1 : 0,
+    };
+    const unitEntries = legEntries(unitLeg, n);
+    const unitStats = portfolioStats(unitEntries);
+    const unitCost = legCostPerDraw(unitLeg, n);
+    const coverageUnit = unitEntries.length
+      ? coveredNumbers(unitEntries[0]).length
+      : 0;
+
+    return {
+      type, offered: true, activeOnSlip,
+      unitCost,
+      distinctCovered: coverageUnit,
+      pAnyPrize: unitStats.pAnyPrize,
+      maxFirstPrize: legUpTo(unitLeg, n),
+      sdPerDollar: unitCost > 0 ? unitStats.sd / unitCost : 0,
+      rtpPerDollar: unitCost > 0 ? unitStats.ev / unitCost : 0,
+    };
+  });
+
+  return { number: n, referencePool, isMixed, isEmpty, rows };
+}
+
+// Combined per-winning-slot payout projection across all ACTIVE legs. Sums
+// the published per-$1 table amounts weighted by each leg's pool stake — one
+// amount per tier for a SINGLE winning slot (never ×perms, ×Roll numbers or
+// ×days). Those sums are the per-slot payout when the winning number is the
+// slip's exact number n (the maximum — every active leg covers n); each tier's
+// `outcomes` / `totalMin` give the other possible per-slot payouts when a
+// different covered number fills the slot and only some legs cover it. Starter and Consolation pay for EVERY slot the slip fills: an
+// official draw can list one number in several slots, and System/iBet/Roll
+// arrangements can each take a slot, so actual wins (and the replay) can
+// exceed these single-slot amounts.
+// `tiers` rows carry numeric sums (0 when no leg plays that tier/pool) so
+// the UI can hide $0 pool columns; per-leg `rows` cells stay null for
+// $0/absent cells.
+export function slipCombinedPayouts({ number, legs }) {
+  const n = String(number).padStart(4, '0');
+  // Same validity as the replay lowering: unknown bet types lower to no
+  // entries (no coverage, no cost), so they must not enter the projection.
+  const activeLegs = legs.filter(l => LEG_TYPES.includes(l?.type) && !legNotOffered(l, n) && !legEmpty(l));
+
+  const tierDefs = [
+    { label: '1st prize', key: 'first' },
+    { label: '2nd prize', key: 'second' },
+    { label: '3rd prize', key: 'third' },
+    { label: 'Starter (per slot)', key: 'starter' },
+    { label: 'Consolation (per slot)', key: 'consolation' },
+  ];
+
+  const bigSums = Object.fromEntries(tierDefs.map(t => [t.key, 0]));
+  const smallSums = Object.fromEntries(tierDefs.map(t => [t.key, 0]));
+  for (const leg of activeLegs) {
+    const { big, small } = legStakes(leg);
+    const table = legPayoutTable(leg, n);
+    table.forEach((cell, i) => {
+      const key = tierDefs[i].key;
+      if (cell.big != null) bigSums[key] += cell.big * big;
+      if (cell.small != null) smallSums[key] += cell.small * small;
+    });
+  }
+
+  // A leg pays a slot only when the winning number is one of the numbers it
+  // covers (Ordinary: the exact number only; System/iBet: its arrangements;
+  // Roll: its 10 numbers). The sums above are the exact-number outcome — the
+  // maximum, since every active leg covers the slip's own number n. Each tier
+  // also lists every distinct per-slot outcome by coverage with how many
+  // covered numbers produce it, so a combined total is never read as what
+  // every covered winner pays.
+  const legCov = activeLegs.map(leg => ({
+    covered: new Set(legCoveredNumbers(leg, n)),
+    table: legPayoutTable(leg, n),
+    ...legStakes(leg),
+  }));
+  const unionCovered = [...new Set(legCov.flatMap(l => [...l.covered]))];
+  const outcomesFor = (i) => {
+    const map = new Map();
+    for (const w of unionCovered) {
+      let big = 0;
+      let small = 0;
+      for (const l of legCov) {
+        if (!l.covered.has(w)) continue;
+        const cell = l.table[i];
+        if (cell.big != null) big += cell.big * l.big;
+        if (cell.small != null) small += cell.small * l.small;
+      }
+      const k = `${big}|${small}`;
+      const entry = map.get(k) || { big, small, total: big + small, numbers: 0 };
+      entry.numbers += 1;
+      map.set(k, entry);
+    }
+    return [...map.values()].sort((a, b) => b.total - a.total || b.big - a.big);
+  };
+
+  const tiers = tierDefs.map((t, i) => {
+    const outcomes = unionCovered.length ? outcomesFor(i) : [];
+    return {
+      label: t.label,
+      key: t.key,
+      big: bigSums[t.key],
+      small: smallSums[t.key],
+      total: bigSums[t.key] + smallSums[t.key],
+      totalMin: outcomes.length ? outcomes[outcomes.length - 1].total : 0,
+      outcomes,
+    };
+  });
+
+  const byLeg = activeLegs.map(leg => {
+    const { big, small } = legStakes(leg);
+    const table = legPayoutTable(leg, n);
+    const rows = table.map(cell => ({
+      label: cell.label,
+      big: big > 0 && cell.big != null ? cell.big * big : null,
+      small: small > 0 && cell.small != null ? cell.small * small : null,
+    }));
+    return {
+      type: leg.type,
+      costPerDraw: legCostPerDraw(leg, n),
+      perms: leg.type === 'system' || leg.type === 'ibet' ? permCount(n) : leg.type === 'roll' ? 10 : 1,
+      hasBig: big > 0,
+      hasSmall: small > 0,
+      // Per-tier amounts live in rows and in the combined tiers above; a leg
+      // total across mutually exclusive tiers would be an impossible payout.
+      rows,
+    };
+  });
+
+  return { tiers, byLeg, maxCombined: tiers[0] ? tiers[0].total : 0, coveredCount: unionCovered.length };
+}
+
+// Replay-cumulative projection over the archive. Consumes slipReplay exactly
+// once (never replays twice) and derives everything else from that single
+// result plus the same statsDraws-eligible draws the replay walked, so points
+// and hitRows always match the replay's underlying draw list.
+export function slipReplayCurve({ number, legs, draws, excludeSweep = false }) {
+  const replayResult = slipReplay({ number, legs, draws, excludeSweep });
+
+  const costPerDraw = replayResult.perEntry.reduce((s, e) => s + e.costPerDraw, 0);
+
+  // Per-draw per-leg winnings from the replay's UNCAPPED hit lists, so the
+  // curve stays exact even past the 20-hit display cap.
+  const perEntryByDraw = new Map(); // drawNo -> Map(betType -> $won)
+  for (const e of replayResult.perEntry) {
+    for (const h of (e.allHits || e.hits)) {
+      let m = perEntryByDraw.get(h.drawNo);
+      if (!m) { m = new Map(); perEntryByDraw.set(h.drawNo, m); }
+      m.set(e.betType, (m.get(e.betType) || 0) + h.amount);
+    }
+  }
+
+  const eligible = statsDraws(draws, { excludeSweep });
+  const chronological = [...eligible].sort((a, b) => a.drawNo - b.drawNo);
+
+  let cumulativeNet = 0;
+  const points = chronological.map(d => {
+    const legMap = perEntryByDraw.get(d.drawNo);
+    const won = legMap ? [...legMap.values()].reduce((s, x) => s + x, 0) : 0;
+    const netDelta = won - costPerDraw;
+    cumulativeNet += netDelta;
+    return { drawNo: d.drawNo, date: d.date, won, costPerDraw, netDelta, cumulativeNet };
+  });
+
+  // Hit rows mirror replayResult.perDraw (newest-first), tagging each paying
+  // leg+pool in that draw with its winnings and hit count.
+  const perLegPoolByDraw = new Map(); // drawNo -> Map(`${betType}:${pool}` -> { type, pool, won, hits })
+  for (const e of replayResult.perEntry) {
+    for (const h of (e.allHits || e.hits)) {
+      let m = perLegPoolByDraw.get(h.drawNo);
+      if (!m) { m = new Map(); perLegPoolByDraw.set(h.drawNo, m); }
+      const k = `${e.betType}:${e.pool}`;
+      const prev = m.get(k) || { type: e.betType, pool: e.pool, won: 0, hits: 0 };
+      m.set(k, { type: e.betType, pool: e.pool, won: prev.won + h.amount, hits: prev.hits + 1 });
+    }
+  }
+  const hitRows = (replayResult.perDraw || []).map(h => ({
+    drawNo: h.drawNo,
+    date: h.date,
+    won: h.won,
+    legs: [...(perLegPoolByDraw.get(h.drawNo)?.values() || [])],
+  }));
+
+  const minNet = points.length ? Math.min(...points.map(p => p.cumulativeNet)) : 0;
+  const maxNet = points.length ? Math.max(...points.map(p => p.cumulativeNet)) : 0;
+  const finalNet = points.length ? points[points.length - 1].cumulativeNet : 0;
+  const peak = points.length
+    ? points.reduce((best, p) => (p.cumulativeNet > best.cumulativeNet ? p : best), points[0])
+    : null;
+
+  return {
+    ...replayResult,
+    points,
+    hitRows,
+    minNet,
+    maxNet,
+    finalNet,
+    peakDraw: peak && peak.cumulativeNet > 0
+      ? { drawNo: peak.drawNo, date: peak.date, won: peak.won, cumulativeNet: peak.cumulativeNet }
+      : null,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -231,47 +472,11 @@ function withOthersZeroed(grid, keep) {
   return nextGrid;
 }
 
-// Rebalance money across the SELECTED, OFFERED, NON-EMPTY rows only — the
-// Budget check chip actions. Never touches DESELECTED rows (remembered stakes
-// survive untouched) or clause-2.5-not-offered rows. Prices active rows via
-// legCostPerDraw so System Entry (×perms) and 4D Roll (×10) conserve actual
-// per-draw spend when moving into iBet. Returns { grid, status, total }.
-export function rebalanceBetGrid(grid, mode, number) {
-  const activeTypes = LEG_TYPES.filter(t => grid?.[t]?.selected === true
-    && !legNotOffered({ type: t }, number)
-    && !legEmpty(grid[t]));
-  const total = activeTypes.reduce((sum, t) => {
-    const s = legStakes(grid[t]);
-    return sum + legCostPerDraw({ type: t, ...s }, number);
-  }, 0);
-
-  if (mode === 'odds') {
-    // Guard iBet FIRST: on a one-perm number (clause 2.5) the offer must
-    // never fire and no stake may move, even when only iBet/System had stakes.
-    if (legNotOffered({ type: 'ibet' }, number)) {
-      return { grid, status: 'not_offered', total };
-    }
-    if (total === 0) return { grid, status: 'empty', total: 0 };
-    if (total > MAX_LEG_STAKE) {
-      return { grid, status: 'exceeds_cap', total };
-    }
-    if (grid?.ibet?.selected !== true) {
-      return { grid, status: 'offer_ibet', total };
-    }
-    // Move ALL active per-draw spend into iBet Big; other SELECTED rows zero
-    // out (they stay selected); deselected rows keep their remembered stakes.
-    return {
-      grid: withOthersZeroed({ ...grid, ibet: { ...grid.ibet, big: total, small: 0 } }, 'ibet'),
-      status: 'moved_to_ibet',
-      total,
-    };
-  }
-
-  if (total === 0) return { grid, status: 'empty', total: 0 };
-
-  // swing / smooth / both: reshape every SELECTED, OFFERED row in place.
-  // Pre-check destination pool limits so a cumulative stake > MAX_LEG_STAKE
-  // never silently clamps and discards spend.
+// Reshape every SELECTED, OFFERED row's money to all-Small ('swing'),
+// all-Big ('smooth') or a 2:1 Big:Small split ('both'). Never touches
+// DESELECTED rows (remembered stakes survive). Returns { ok: false } when a
+// resulting destination stake would exceed MAX_LEG_STAKE.
+function reshapeSelected(grid, mode, number) {
   const nextGrid = { ...grid };
   for (const t of LEG_TYPES) {
     if (nextGrid[t]?.selected !== true || legNotOffered({ type: t }, number)) continue;
@@ -284,12 +489,102 @@ export function rebalanceBetGrid(grid, mode, number) {
       big = Math.round(tStake * 2 / 3); // Big two-thirds, Small the rest
       small = tStake - big;
     }
-    if (big > MAX_LEG_STAKE || small > MAX_LEG_STAKE) {
-      return { grid, status: 'exceeds_cap', total };
-    }
+    if (big > MAX_LEG_STAKE || small > MAX_LEG_STAKE) return { ok: false, grid };
     nextGrid[t] = { ...nextGrid[t], big, small };
   }
-  return { grid: nextGrid, status: 'rebalanced', total };
+  return { ok: true, grid: nextGrid };
+}
+
+// Rebalance money across the SELECTED, OFFERED, NON-EMPTY rows only — the
+// Budget check chip actions. Never touches DESELECTED rows (remembered stakes
+// survive untouched) or clause-2.5-not-offered rows. Prices active rows via
+// legCostPerDraw so System Entry (×perms) and 4D Roll (×10) conserve actual
+// per-draw spend when moving into iBet. For mode 'odds' ("iBet vs all-Big"),
+// compares exact any-prize chance (portfolioStats over legEntries) of the
+// current slip, an all-in iBet Big at the same total and the same-price
+// all-Big reshape: iBet is offered/moved only when it STRICTLY improves the
+// chance and is at least as good as all-Big; if all-Big strictly improves and
+// beats iBet it returns that reshaped grid ('moved_to_big'); ties keep the
+// current slip ('tie_ibet', except 'not_offered' on a one-perm number where
+// iBet is unavailable, and 'worse_ibet' when iBet would lower the chance).
+// Returns { grid, status, total } plus comparison figures { currentP,
+// candidateP, currentDistinct, candidateDistinct, bigP, bigDistinct } on
+// 'odds' outcomes (except empty; iBet fields are null when not a candidate).
+export function rebalanceBetGrid(grid, mode, number) {
+  const activeTypes = LEG_TYPES.filter(t => grid?.[t]?.selected === true
+    && !legNotOffered({ type: t }, number)
+    && !legEmpty(grid[t]));
+  const total = activeTypes.reduce((sum, t) => {
+    const s = legStakes(grid[t]);
+    return sum + legCostPerDraw({ type: t, ...s }, number);
+  }, 0);
+
+  if (mode === 'odds') {
+    // "iBet vs all-Big" compares the current slip, an all-in iBet Big leg at
+    // the same total and the same-price all-Big reshape. It never offers or
+    // moves on a tie — the existing slip stays (iBet's table can pay less).
+    // On a one-perm number (clause 2.5), or when the all-in iBet input would
+    // exceed the cap, iBet is not a candidate but all-Big is still evaluated.
+    const ibetOffered = !legNotOffered({ type: 'ibet' }, number);
+    if (total === 0) return { grid, status: 'empty', total: 0 };
+    const ibetCan = ibetOffered && total > 0 && total <= MAX_LEG_STAKE;
+    const currentStats = portfolioStats(activeTypes.flatMap(
+      t => legEntries({ type: t, ...legStakes(grid[t]) }, number),
+    ));
+    const candidateStats = ibetCan
+      ? portfolioStats(legEntries({ type: 'ibet', big: total, small: 0 }, number))
+      : null;
+    const bigRes = reshapeSelected(grid, 'smooth', number);
+    const bigStats = bigRes.ok
+      ? portfolioStats(LEG_TYPES.filter(t => bigRes.grid?.[t]?.selected === true
+          && !legNotOffered({ type: t }, number) && !legEmpty(bigRes.grid[t]))
+        .flatMap(t => legEntries({ type: t, ...legStakes(bigRes.grid[t]) }, number)))
+      : null;
+    const comparison = {
+      currentP: currentStats.pAnyPrize,
+      candidateP: candidateStats ? candidateStats.pAnyPrize : null,
+      currentDistinct: currentStats.distinctNumbers,
+      candidateDistinct: candidateStats ? candidateStats.distinctNumbers : null,
+      bigP: bigStats ? bigStats.pAnyPrize : null,
+      bigDistinct: bigStats ? bigStats.distinctNumbers : null,
+    };
+    const TOL = 1e-12;
+    const ibetImproves = ibetCan && comparison.candidateP > comparison.currentP + TOL;
+    const bigImproves = !!bigStats && comparison.bigP > comparison.currentP + TOL;
+    if (ibetImproves && (!bigImproves || comparison.candidateP >= comparison.bigP - TOL)) {
+      if (grid?.ibet?.selected !== true) {
+        return { grid, status: 'offer_ibet', total, ...comparison };
+      }
+      // Move ALL active per-draw spend into iBet Big; other SELECTED rows zero
+      // out (they stay selected); deselected rows keep their remembered stakes.
+      return {
+        grid: withOthersZeroed({ ...grid, ibet: { ...grid.ibet, big: total, small: 0 } }, 'ibet'),
+        status: 'moved_to_ibet',
+        total,
+        ...comparison,
+      };
+    }
+    if (bigImproves && (!ibetImproves || comparison.bigP > comparison.candidateP + TOL)) {
+      return { grid: bigRes.grid, status: 'moved_to_big', total, ...comparison };
+    }
+    if (ibetOffered && total > MAX_LEG_STAKE) {
+      return { grid, status: 'exceeds_cap', total, ...comparison };
+    }
+    if (!ibetOffered) return { grid, status: 'not_offered', total, ...comparison };
+    if (comparison.candidateP != null && comparison.candidateP >= comparison.currentP - TOL) {
+      return { grid, status: 'tie_ibet', total, ...comparison };
+    }
+    return { grid, status: 'worse_ibet', total, ...comparison };
+  }
+
+  if (total === 0) return { grid, status: 'empty', total: 0 };
+
+  // swing / smooth / both: reshape every SELECTED, OFFERED row in place.
+  // Pre-check destination pool limits so a cumulative stake > MAX_LEG_STAKE
+  // never silently clamps and discards spend.
+  const reshaped = reshapeSelected(grid, mode, number);
+  if (!reshaped.ok) return { grid, status: 'exceeds_cap', total };
+  return { grid: reshaped.grid, status: 'rebalanced', total };
 }
 
 // The Budget check's explicit "Select iBet at $X" action: select iBet at $X

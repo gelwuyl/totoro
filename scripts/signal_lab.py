@@ -26,7 +26,7 @@ Method (mandatory for every model)
   exact binomial tests of top-1 hits vs chance (p0 = 1/10).
 - Sweep-day draws excluded.
 
-Verdicts: 'no-edge' (not distinguishable from chance), 'inconclusive'
+Verdicts: 'no-edge' (did not beat chance: lift <= 0, including models worse than chance), 'inconclusive'
 (underpowered), 'suspicious' (beats chance after FDR — treat with heavy
 skepticism; a genuine edge in a fixed-odds lottery is essentially impossible).
 
@@ -72,11 +72,10 @@ class Frequency:
     name = "frequency"
 
     def fit(self, history):
-        counts = np.ones((4, 10))  # Laplace
+        counts = np.ones((4, 10))  # Laplace; digit position of the 1st-prize number
         for d in history[-WINDOW:]:
             for pos in range(4):
-                for k in range(4):
-                    counts[k, d[k][pos]] += 1
+                counts[pos, d[0][pos]] += 1
         self.p = counts / counts.sum(axis=1, keepdims=True)
 
     def predict(self, prev_draw):
@@ -90,19 +89,19 @@ class Markov:
         self.trans = None
 
     def fit(self, history):
-        t = np.ones((4, 10, 10))  # [pos][prev][next], Laplace
-        for a, b in zip(history[-WINDOW - 1:], history[-WINDOW:]):
+        t = np.ones((4, 10, 10))  # [pos][prev][next], Laplace; 1st-prize digits only
+        window = history[-(WINDOW + 1):]
+        for a, b in zip(window, window[1:]):
             for pos in range(4):
-                for k in range(4):
-                    t[pos, a[k][pos], b[k][pos]] += 1
+                t[pos, a[0][pos], b[0][pos]] += 1
         self.trans = t / t.sum(axis=2, keepdims=True)
 
     def predict(self, prev_draw):
-        # position k of each number depends on the same position of that
-        # number in the previous draw
+        # digit position pos of the 1st prize depends on the same position
+        # of the 1st prize in the previous draw
         out = np.empty((4, 10))
-        for k in range(4):
-            out[k] = self.trans[k, prev_draw[k][k]]
+        for pos in range(4):
+            out[pos] = self.trans[pos, prev_draw[0][pos]]
         return out
 
 
@@ -125,6 +124,7 @@ class MLP:
         self.b1 = np.zeros(HIDDEN)
         self.w2 = self.rng.normal(0, 0.05, (HIDDEN, 40))  # 4 positions x 10
         self.b2 = np.zeros(40)
+        self._init = (self.w1.copy(), self.b1.copy(), self.w2.copy(), self.b2.copy())
 
     def _forward(self, x):
         h = np.tanh(x @ self.w1 + self.b1)
@@ -135,12 +135,16 @@ class MLP:
         return e / e.sum(axis=1, keepdims=True), h
 
     def fit(self, history):
+        # Refit from the deterministic seed on only this step's trailing window
+        # (weights from earlier walk-forward steps are discarded).
+        self.w1, self.b1, self.w2, self.b2 = (arr.copy() for arr in self._init)
         # a few quiet epochs over the trailing window: input = draw t-1
         # one-hot, target = draw t positional digits
+        window = history[-(WINDOW + 1):]
         for _ in range(EPOCHS):
-            for a, b in zip(history[-WINDOW - 1:], history[-WINDOW:]):
+            for a, b in zip(window, window[1:]):
                 x = onehot(a)
-                target = np.array([num[k] for k in range(4) for num in [b[k % 23]]])
+                target = np.array([b[0][k] for k in range(4)])
                 p, h = self._forward(x)
                 # gradient of CE wrt logits
                 dz = p.reshape(-1).copy()
@@ -204,7 +208,7 @@ def run_battery(draws, test_model):
     base_ll = []
     for i in range(TRAIN_MIN, len(draws)):
         history = [d["digits"] for d in draws[:i]]
-        prev = draws[i]["digits"]
+        prev = draws[i - 1]["digits"]  # causal: only the previous draw
         # Walk-forward target: the 1st-prize number's digits. Using only the
         # 1st prize keeps the prediction problem well-defined per position.
         targets = [draws[i]["digits"][0][k] for k in range(4)]
@@ -215,7 +219,8 @@ def run_battery(draws, test_model):
             per_pos[k]["ll"].append(logloss(p[k:k + 1], targets[k:k + 1]))
             per_pos[k]["n"] += 1
             per_pos[k]["hits"] += int(int(np.argmax(p[k])) == targets[k])
-            per_pos[k]["conf"].append(float(p[k, targets[k]]))
+            # Calibration confidence = probability the model assigns to its top-1 prediction.
+            per_pos[k]["conf"].append(float(np.max(p[k])))
             per_pos[k]["correct"].append(float(int(np.argmax(p[k])) == targets[k]))
         base_ll.append(math.log(10))
     return per_pos, float(np.mean(base_ll)) if base_ll else float("nan")

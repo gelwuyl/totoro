@@ -3,7 +3,7 @@
 // not a prediction of the next draw (draws are independent; the replayed net
 // has no bearing on future odds).
 
-import { payoutFor, slipCost, rollNumbers, ibetGroup } from './betMath.js';
+import { payoutFor, slipCost, ibetGroup, rollPosition } from './betMath.js';
 import { statsDraws } from './drawStats.js';
 
 // Replay entries [{ number, betType, pool, stake, position? }] over draws
@@ -19,14 +19,18 @@ export function replay({ entries, draws, excludeSweep = false }) {
     // UI can say so instead of silently showing $0.
     const notOffered = (e.betType === 'ibet' || e.betType === 'system')
       && ibetGroup(e.number) === null;
+    // Shared betMath Roll position validator: an invalid position (outside
+    // integer 0..3) is not priced, paid or staked here either.
+    const invalidRoll = e.betType === 'roll' && rollPosition(e.position) === null;
+    const dead = notOffered || invalidRoll;
     let won = 0;
     const hits = [];
     for (const d of rows) {
-      const drawWin = notOffered ? 0 : drawPayout(e, d);
+      const drawWin = dead ? 0 : drawPayout(e, d);
       if (drawWin > 0) hits.push({ drawNo: d.drawNo, date: d.date, amount: drawWin });
       won += drawWin;
     }
-    const staked = notOffered ? 0 : costPerDraw * rows.length;
+    const staked = dead ? 0 : costPerDraw * rows.length;
     return {
       number: e.number,
       betType: e.betType,
@@ -34,10 +38,12 @@ export function replay({ entries, draws, excludeSweep = false }) {
       stake: e.stake,
       // Carry the roll's position so consumers label/re-derive the covered
       // numbers from the row itself (same contract as plan() allocations).
-      ...(e.betType === 'roll' ? { position: e.position ?? 0 } : {}),
+      // A rejected invalid position is preserved as-is (never normalised to
+      // slot 0), so re-feeding this row keeps it priced at 0 everywhere.
+      ...(e.betType === 'roll' ? { position: invalidRoll ? e.position : rollPosition(e.position) } : {}),
       notOffered,
       drawsPlayed: rows.length,
-      costPerDraw: notOffered ? 0 : costPerDraw,
+      costPerDraw: dead ? 0 : costPerDraw,
       staked,
       won,
       net: won - staked,
@@ -68,16 +74,12 @@ export function replay({ entries, draws, excludeSweep = false }) {
 // One entry's winnings in one draw, via betMath.payoutFor semantics:
 // ordinary pays the exact number; system pays every permutation at the
 // Ordinary table; ibet pays the published group table across permutations;
-// roll pays its 10 covered numbers as Ordinary entries.
+// roll pays its 10 covered numbers as Ordinary entries (position passed).
 function drawPayout(entry, draw) {
-  if (entry.betType === 'roll') {
-    return rollNumbers(entry.number, entry.position ?? 0)
-      .reduce((sum, n) => sum + payoutFor(n, draw, 'ordinary', entry.stake, entry.pool), 0);
-  }
-  return payoutFor(entry.number, draw, entry.betType, entry.stake, entry.pool);
+  return payoutFor(entry.number, draw, entry.betType, entry.stake, entry.pool, entry.position);
 }
 
 function entryCostPerDraw(entry) {
-  const cost = slipCost({ betType: entry.betType, number: entry.number, stake: entry.stake, drawDays: 1 });
+  const cost = slipCost({ betType: entry.betType, number: entry.number, stake: entry.stake, drawDays: 1, position: entry.position });
   return cost === null ? 0 : cost;
 }

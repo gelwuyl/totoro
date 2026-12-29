@@ -8,7 +8,7 @@ import {
 // Uniform-random expected main hits for a System 7 / System 8 ticket: 6 mains * size / 49.
 const RANDOM_S7 = (6 * 7) / 49;
 const RANDOM_S8 = (6 * 8) / 49;
-const K_OPTIONS = [1, 2, 3, 4, 5];
+const K_OPTIONS = [3, 4, 5, 6];
 
 const sameNums = (a, b) => {
   if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
@@ -53,6 +53,7 @@ export default function SystemBuildersPanel({
   loadedBetNumbers,
 }) {
   const [selectedSuggestionId, setSelectedSuggestionId] = useState('s7-recency');
+  const [systemFilter, setSystemFilter] = useState(7); // default: System 7 suggestions only
 
   const suggestions = useMemo(
     () => buildSystemSuggestions(draws || [], lookbackK, includeBonus),
@@ -65,11 +66,23 @@ export default function SystemBuildersPanel({
 
   const { win, stats, activeCount, sys7, sys8 } = suggestions;
   const allSuggestions = useMemo(() => [...sys7, ...sys8], [sys7, sys8]);
-  const activeSuggestion = allSuggestions.find((s) => s.id === selectedSuggestionId) || sys7[0] || null;
+  const visibleSuggestions = useMemo(
+    () => allSuggestions.filter((s) => s.sys === systemFilter),
+    [allSuggestions, systemFilter],
+  );
+  const activeSuggestion = visibleSuggestions.find((s) => s.id === selectedSuggestionId) || visibleSuggestions[0] || null;
   const activeSet = useMemo(() => new Set(activeSuggestion ? activeSuggestion.nums : []), [activeSuggestion]);
   const ballWord = includeBonus ? '7 Balls' : '6 Balls';
   const kRow = baseline.byK[lookbackK - 1] || null;
+  const shownWin = Math.min(lookbackK, win.length);
   const winPools = useMemo(() => win.map((d) => new Set(drawPool(d, includeBonus))), [win, includeBonus]);
+
+  const changeSystemFilter = (next) => {
+    if (next === systemFilter) return; // re-clicking the active switch keeps the current highlight
+    setSystemFilter(next);
+    const first = next === 7 ? sys7[0] : sys8[0];
+    if (first) setSelectedSuggestionId(first.id);
+  };
 
   const nearestLag = (n) => {
     const idx = winPools.findIndex((pool) => pool.has(n));
@@ -78,7 +91,7 @@ export default function SystemBuildersPanel({
 
   const renderCard = (s) => {
     const isSel = activeSuggestion && s.id === activeSuggestion.id;
-    const archiveSet = new Set(s.archiveDerivedNums);
+    const archiveSet = new Set(s.archiveSupportedNums || []);
     const repeats = s.nums.filter((n) => (stats[n - 1]?.hits || 0) >= 2).length;
     const loaded = sameNums(loadedBetNumbers, s.nums);
     const badgeCls = s.sys === 7
@@ -129,7 +142,7 @@ export default function SystemBuildersPanel({
           </button>
           <button
             type="button"
-            onClick={() => onLoadIntoPlanner && onLoadIntoPlanner(s.nums.slice())}
+            onClick={() => onLoadIntoPlanner && onLoadIntoPlanner(s.nums.slice(), { id: s.id, label: s.label, sourceDrawNos: (Array.isArray(s.sourceDrawNos) && s.sourceDrawNos.length ? s.sourceDrawNos : win.map((d) => d.drawNo)).slice() })}
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${loaded ? 'bg-emerald-600/30 border-emerald-400 text-emerald-100' : 'bg-blue-600 hover:bg-blue-500 border-blue-500 text-white'}`}
           >
             {loaded ? 'Loaded ✓' : 'Load into Planner'}
@@ -146,10 +159,10 @@ export default function SystemBuildersPanel({
       <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="text-lg font-bold text-white">
-            Suggested System 7 &amp; 8 ⬅ Last {plural(lookbackK, 'Draw')}
+            Suggested System {systemFilter} ⬅ Last {plural(shownWin, 'Draw')}{win.length < lookbackK ? ` of ${lookbackK} requested` : ''}
           </h3>
           <p className="text-xs text-slate-400 mt-1">
-            Suggested combinations on the left; the {plural(lookbackK, 'source draw')} driving them on the right.
+            Suggested combinations on the left; the {plural(shownWin, 'recent source draw')} driving them on the right — Band and Cluster also weigh archive-wide co-occurrence.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -173,7 +186,7 @@ export default function SystemBuildersPanel({
       <div className="bg-slate-950/80 border border-slate-700 rounded-lg px-3 py-2.5 text-xs text-slate-400 leading-relaxed space-y-1.5">
         <p>
           <strong className="text-slate-200">Honest framing:</strong> builders rank numbers by recency, decade-band
-          balance, or archive co-occurrence over the last {plural(lookbackK, 'draw')} ({activeCount} active balls). Every
+          balance, or archive co-occurrence over the last {plural(shownWin, 'draw')} ({activeCount} active balls). Every
           System 7 (<code className="text-emerald-300">S$7</code>, 7 lines) or System 8 (<code className="text-purple-300">S$28</code>,
           28 lines) line carries identical <code className="text-slate-200">1 in 13,983,816</code> odds.{' '}
           <span className="text-slate-300">{ballWord}</span> changes the lookback pool only, not prize odds.
@@ -191,6 +204,25 @@ export default function SystemBuildersPanel({
         )}
       </div>
 
+      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Suggested system">
+        <span className="text-xs font-semibold text-slate-400">Show suggestions</span>
+        {[7, 8].map((sys) => {
+          const empty = (sys === 7 ? sys7 : sys8).length === 0;
+          return (
+            <button
+              key={sys}
+              type="button"
+              aria-pressed={systemFilter === sys}
+              disabled={empty}
+              onClick={() => changeSystemFilter(sys)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/60 disabled:opacity-40 ${systemFilter === sys ? 'bg-blue-600 border-blue-400 text-white' : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'}`}
+            >
+              System {sys}
+            </button>
+          );
+        })}
+      </div>
+
       {allSuggestions.length === 0 ? (
         <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-6 text-center text-sm text-slate-400">
           No draws available to build System 7 or System 8 suggestions.
@@ -198,19 +230,20 @@ export default function SystemBuildersPanel({
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)] gap-4 items-start">
           <div className="flex flex-col gap-3 min-w-0">
-            <div className="text-xs font-extrabold uppercase tracking-wide text-emerald-300">
-              System 7 Suggestions (7 lines · S$7)
+            <div className={`text-xs font-extrabold uppercase tracking-wide ${systemFilter === 7 ? 'text-emerald-300' : 'text-purple-300'}`}>
+              System {systemFilter} Suggestions ({systemFilter === 7 ? '7 lines · S$7' : '28 lines · S$28'})
             </div>
-            {sys7.map(renderCard)}
-            <div className="text-xs font-extrabold uppercase tracking-wide text-purple-300 mt-2">
-              System 8 Suggestions (28 lines · S$28)
-            </div>
-            {sys8.map(renderCard)}
+            {visibleSuggestions.map(renderCard)}
+            {visibleSuggestions.length === 0 ? (
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-6 text-center text-sm text-slate-400">
+                No suggestions match this filter.
+              </div>
+            ) : null}
           </div>
 
           <div className="flex flex-col gap-3 min-w-0">
             <div className="text-xs font-extrabold uppercase tracking-wide text-blue-300">
-              ⬅ Source Draws (Last {lookbackK}){activeSuggestion ? ` · Highlighting ${activeSuggestion.label}` : ''}
+              ⬅ Source Draws (Last {shownWin}{win.length < lookbackK ? ` of ${lookbackK} requested` : ''}){activeSuggestion ? ` · Highlighting ${activeSuggestion.label}` : ''}
             </div>
             {win.map((d, idx) => {
               const lag = idx + 1;

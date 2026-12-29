@@ -6,7 +6,8 @@
 // Arrays of draws are NEWEST-FIRST everywhere unless noted otherwise.
 
 export const MIN_K = 1;
-export const MAX_K = 5;
+export const MAX_K = 5; // Draw history / Rolling Basket lookback rows stay clamped 1-5
+export const BUILDER_MAX_K = 6; // System Builders suggestions + walk-forward baseline accept K up to 6
 export const DEFAULT_K = 3;
 export const POOL_MAX = 49;
 
@@ -21,9 +22,12 @@ export const STRATEGIES = [
 
 const EPS = 1e-9;
 
-// Validate a draw; 1..49 integers, 6 unique main + 1 additional (distinct from the mains).
+// Validate a draw; 1..49 integers, 6 unique main + 1 additional (distinct from the mains),
+// with a positive integer draw number and a non-empty date.
 export const isValidDraw = (d) => {
   if (!d || !Array.isArray(d.numbers) || d.numbers.length !== 6) return false;
+  if (!Number.isSafeInteger(d.drawNo) || d.drawNo <= 0) return false;
+  if (typeof d.date !== 'string' || d.date.trim() === '') return false;
   const all = [...d.numbers, d.additional];
   if (all.some((n) => !Number.isInteger(n) || n < 1 || n > POOL_MAX)) return false;
   if (new Set(d.numbers).size !== 6) return false;
@@ -31,7 +35,57 @@ export const isValidDraw = (d) => {
   return true;
 };
 
+// Parse only complete decimal-digit cells so malformed numbers are never truncated.
+function parseDecimalCell(cell) {
+  const normalized = cell.trim().replace(/^["']|["']$/g, '').trim();
+  if (!/^[0-9]+$/.test(normalized)) return null;
+  const value = Number(normalized);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+// Split one CSV line into cells, honoring double-quoted fields (a quoted date
+// like "January, 8" must stay one cell) and "" escapes; a quote only opens a
+// field at the start of a cell. Returns null for malformed quoting (an
+// unterminated quote, or text after a closing quote such as "1"2).
+function splitCsvRow(line) {
+  const cells = [];
+  let cur = '';
+  let inQuotes = false;
+  let closed = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') { cur += '"'; i++; }
+        else { inQuotes = false; closed = true; }
+      } else cur += ch;
+    } else if (closed) {
+      if (ch === ',') { cells.push(cur); cur = ''; closed = false; }
+      else if (ch !== ' ' && ch !== '\t') return null;
+    } else if (ch === '"' && cur.trim() === '') {
+      cur = '';
+      inQuotes = true;
+    } else if (ch === ',') {
+      cells.push(cur);
+      cur = '';
+    } else cur += ch;
+  }
+  if (inQuotes) return null;
+  cells.push(cur);
+  return cells;
+}
+
+// RFC-4180-style CSV field quoting for export: fields containing a comma,
+// quote or line break are wrapped in double quotes with "" escapes, so an
+// exported file always re-imports to the same values.
+export function csvField(value) {
+  const s = String(value ?? '');
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
 // Pure CSV parser: DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional (first line is the header).
+// The header names are validated so a reordered file cannot silently swap
+// main and Additional balls.
 export function parseTotoCSV(text) {
   const draws = [];
   const errors = [];
@@ -42,20 +96,49 @@ export function parseTotoCSV(text) {
       errors.push('CSV file must contain at least a header and draw rows.');
       return { draws, errors };
     }
+    const expectedHeader = ['drawno', 'date', 'n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'additional'];
+    // splitCsvRow already removed CSV double quotes; only stray single-quote wrapping is trimmed here.
+    const headerRow = splitCsvRow(lines[0].replace(/^\uFEFF/, ''));
+    if (!headerRow) {
+      errors.push('CSV header is malformed (unterminated quote or text after a closing quote).');
+      return { draws, errors };
+    }
+    const header = headerRow.map((c) => c.trim().replace(/^'|'$/g, '').trim().toLowerCase());
+    if (header.length !== expectedHeader.length || !expectedHeader.every((label, idx) => header[idx] === label)) {
+      errors.push('CSV header must be DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional.');
+      return { draws, errors };
+    }
     const seen = new Set();
     for (let i = 1; i < lines.length; i++) {
-      const cols = lines[i].split(',').map((c) => c.trim().replace(/^["']|["']$/g, ''));
-      if (cols.length < 9) continue;
-      const drawNo = parseInt(cols[0], 10);
-      const numbers = cols.slice(2, 8).map((c) => parseInt(c, 10));
-      const additional = parseInt(cols[8], 10);
-      const draw = { drawNo, date: cols[1], numbers: numbers.slice().sort((a, b) => a - b), additional };
-      if (!Number.isInteger(drawNo) || !isValidDraw(draw)) {
-        errors.push(`Skipped row ${i} (draw ${drawNo || '?'}): numbers must be 7 unique integers from 1-49 (6 main + distinct additional).`);
+      const cells = splitCsvRow(lines[i]);
+      if (!cells) {
+        errors.push(`Skipped row ${i}: malformed quoting (unterminated quote or text after a closing quote).`);
         continue;
       }
-      if (seen.has(drawNo)) continue;
-      seen.add(drawNo);
+      const cols = cells.map((c) => c.trim().replace(/^'|'$/g, ''));
+      // Rows must be exactly 9 columns: an extra comma-separated cell would otherwise
+      // be silently absorbed into the ball columns (e.g. an unquoted comma in a date).
+      if (cols.length !== 9) {
+        errors.push(`Skipped row ${i} (draw ${cols[0] || '?'}): expected exactly 9 columns, found ${cols.length}.`);
+        continue;
+      }
+      const parsedCells = [cols[0], ...cols.slice(2, 9)].map(parseDecimalCell);
+      const draw = {
+        drawNo: parsedCells[0],
+        date: cols[1],
+        numbers: parsedCells.slice(1, 7),
+        additional: parsedCells[7],
+      };
+      if (parsedCells.some((value) => value === null) || !isValidDraw(draw)) {
+        errors.push(`Skipped row ${i} (draw ${draw.drawNo || '?'}): numbers must be 7 unique integers from 1-49 (6 main + distinct additional).`);
+        continue;
+      }
+      draw.numbers.sort((a, b) => a - b);
+      if (seen.has(draw.drawNo)) {
+        errors.push(`Skipped row ${i} (draw ${draw.drawNo}): duplicate draw number.`);
+        continue;
+      }
+      seen.add(draw.drawNo);
       draws.push(draw);
     }
     draws.sort((a, b) => b.drawNo - a.drawNo);
@@ -78,6 +161,12 @@ export const clampK = (k) => {
   const n = Math.round(Number(k));
   if (!Number.isFinite(n)) return DEFAULT_K;
   return Math.min(MAX_K, Math.max(MIN_K, n));
+};
+
+export const clampBuilderK = (k) => {
+  const n = Math.round(Number(k));
+  if (!Number.isFinite(n)) return DEFAULT_K;
+  return Math.min(BUILDER_MAX_K, Math.max(MIN_K, n));
 };
 
 // Valid draws only, deduplicated by drawNo (first wins), newest-first.
@@ -309,10 +398,11 @@ function diversify(ranking, size, acceptedSets) {
   return [...picked];
 }
 
-function buildSuggestionsFromWindow(win, co, includeBonus) {
+function buildSuggestionsFromWindow(win, co, includeBonus, archiveDrawNos = null) {
   const { stats, uniqueCount } = windowStats(win, co, includeBonus);
   const hitsOf = (n) => stats[n - 1].hits;
-  const make = (sys, strat, rawNums, anchors) => {
+  const windowDrawNos = win.map((d) => d.drawNo);
+  const make = (sys, strat, rawNums, anchors, sourceDrawNos) => {
     const nums = rawNums.slice().sort((a, b) => a - b);
     return {
       id: `s${sys}-${strat.key}`,
@@ -324,8 +414,14 @@ function buildSuggestionsFromWindow(win, co, includeBonus) {
       cost: sys === 7 ? 7 : 28,
       lines: sys === 7 ? 7 : 28,
       anchors: anchors || [],
+      // Every draw the pick was computed from (window-only when the strategy
+      // provably ignored the archive co-occurrence matrix).
+      sourceDrawNos: Array.isArray(sourceDrawNos) && sourceDrawNos.length ? sourceDrawNos.slice() : windowDrawNos.slice(),
       clusterHits: nums.filter((n) => hitsOf(n) > 0).length,
       archiveDerivedNums: nums.filter((n) => hitsOf(n) === 0),
+      // Zero-window picks count as Archive-supported only when archive
+      // co-occurrence actually backed them; a tie-break filler has coWithWin 0.
+      archiveSupportedNums: nums.filter((n) => hitsOf(n) === 0 && stats[n - 1].coWithWin > 0),
     };
   };
   const build = (sys) => {
@@ -336,23 +432,30 @@ function buildSuggestionsFromWindow(win, co, includeBonus) {
       accepted.push(new Set(nums));
       return nums;
     };
+    // The archive co-occurrence matrix (built over every loaded draw) feeds the
+    // Cluster companions, the Band tie-break and the Recency filler when the
+    // window cannot fill the system; only a within-window Recency pick is
+    // window-only, so provenance must name the archive for the other picks.
+    const archiveNos = Array.isArray(archiveDrawNos) && archiveDrawNos.length ? archiveDrawNos.slice() : windowDrawNos;
     return [
-      make(sys, STRATEGIES[0], pickOf(rankingRecency(stats, uniqueCount, sys))),
-      make(sys, STRATEGIES[1], pickOf(rankingBand(stats))),
-      make(sys, STRATEGIES[2], pickOf(clusterRanking), anchors),
+      make(sys, STRATEGIES[0], pickOf(rankingRecency(stats, uniqueCount, sys)), null, uniqueCount < sys ? archiveNos : windowDrawNos),
+      make(sys, STRATEGIES[1], pickOf(rankingBand(stats)), null, archiveNos),
+      make(sys, STRATEGIES[2], pickOf(clusterRanking), anchors, archiveNos),
     ];
   };
   return { stats, sys7: build(7), sys8: build(8) };
 }
 
-// Live suggestions over the newest K draws + full-archive co-occurrence.
+// Live suggestions over the newest K draws + full-archive co-occurrence. The
+// Builders window accepts K up to BUILDER_MAX_K (6) without widening History or
+// Rolling Basket, which keep the 1-5 clampK.
 export function buildSystemSuggestions(draws, lookbackK = DEFAULT_K, includeBonus = true) {
   const sorted = normalizeDraws(draws);
-  const K = clampK(lookbackK);
+  const K = clampBuilderK(lookbackK);
   if (sorted.length === 0) return { win: [], stats: [], activeCount: 0, sys7: [], sys8: [] };
   const win = sorted.slice(0, K);
   const co = buildCoMatrix(sorted, includeBonus);
-  const { stats, sys7, sys8 } = buildSuggestionsFromWindow(win, co, includeBonus);
+  const { stats, sys7, sys8 } = buildSuggestionsFromWindow(win, co, includeBonus, sorted.map((d) => d.drawNo));
   return { win, stats, activeCount: stats.filter((s) => s.hits > 0).length, sys7, sys8 };
 }
 
@@ -360,14 +463,15 @@ export function buildSystemSuggestions(draws, lookbackK = DEFAULT_K, includeBonu
 // Strictly causal walk-forward baseline
 // ---------------------------------------------------------------------------
 
-// For each K = 1..5 walk oldest -> newest. Target t is predicted from the K draws before it and
-// the co-occurrence matrix of draws strictly before t; the matrix absorbs t only afterwards.
+// For each K = 1..6 (Builders window) walk oldest -> newest. Target t is predicted from the K
+// draws before it and the co-occurrence matrix of draws strictly before t; the matrix
+// absorbs t only afterwards.
 export function computeWalkForwardBaseline(draws, includeBonus = true) {
   const sorted = normalizeDraws(draws);
   const chrono = sorted.slice().reverse();
   const n = chrono.length;
   const byK = [];
-  for (let k = MIN_K; k <= MAX_K; k++) {
+  for (let k = MIN_K; k <= BUILDER_MAX_K; k++) {
     if (n <= k) { byK.push(null); continue; }
     const co = newCoMatrix();
     for (let t = 0; t < k; t++) addToCoMatrix(co, drawPool(chrono[t], includeBonus));
