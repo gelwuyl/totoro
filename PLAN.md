@@ -1,110 +1,116 @@
-# PLAN — Mobile UX & OpenUI-Inspired Visual Rework
+# PLAN — Deferred-Minors Sweep
+
+Branch `fix/deferred-minors`, worktree `.claude/worktrees/deferred-minors`, cut from `main` at `d29cdb8`.
 
 ## Problem / Objective
 
-Rework mobile framing, visual hierarchy, and interactive analytical flow across `Home`, `TOTO`, and `4D` (`Bet & Planner` and `Insights & Fairness`) while preserving every existing TOTO and 4D calculation, guardrail, and desktop workflow:
+Clear the 33 open deferred non-blocking findings accepted when `feat/mobile-ux-rework` was integrated at `d29cdb8`: the 32 enumerated items in the main HANDOFF deferred register plus the 24th carried-over unique item ("two scope pills / two chi passes note", round-20), included by user decision after Phase 1 validation showed the seed's count did not match its own enumeration. Scope covers UI minors, small engine/publisher fixes, and small test/code-quality items, with regression verification (`node scripts/test-engines.mjs`, `npm run build`) and live browser demonstration.
 
-1. **Global Mobile Framing — Tight Cards (`Home`, `TOTO`, `4D`):** Eliminate the nested mobile padding (`75px` on 4D/Home and `102px` double-wrapped padding on TOTO at `375px`), remove TOTO's duplicate outer shell wrapper, replace 2-tap mobile `<select>` tab dropdowns on both TOTO and 4D with 1-tap tab pills, enforce a `>= 12px` computed label typography floor across 4D and Shell, and upgrade Home's 3 bottom cards into live hosted-archive status tiles with quick-jump links.
-2. **4D `Bet & Planner` — Option B (Tight Cards + Sticky Slip Dock + Light Context + Live Engine Frontier):** Streamline the mobile and desktop flow (`Your number` with Light expandable `Number context` pill → `Bet Types` with inline `Quick rebalance` chips → live `Risk vs Hit-Chance Frontier` → `This slip` with Return/House-Edge and Big/Small split bars → `What each bet pays` with `Combined | By bet` toggle → `How this slip has done` with `Curve | Hits` toggle), fix the mixed-pool `pAnyPrize` and duplicate-entry `portfolioStats` bugs at the engine seam, and pin a mobile-only (`< sm`) Sticky Slip Dock while keeping desktop (`>= sm`) as the centered 1-column layout.
-3. **4D `Insights & Fairness` — Option B (Sticky FilterBar + Inline Accordion Drawer):** Replace the 3 stacked header/scope/focus bars with a compact sticky `FilterBar` (`<= 120px` collapsed on `375px`) and collapsible `EmpiricalProofStrip`, add a 2×2 KPI strip, render `4D Roll` as a zero-horizontal-scroll 2×5 mobile grid, add an OpenUI `Intervals`-style 4-position fairness strip and `Count | ±pp | %` heatmap toggle in `Digits & positions`, and render an Inline Accordion Drawer directly under tapped items on `< lg` (with a fallback top-of-lens anchor when no trigger is visible) while preserving the sticky right-hand `EvidenceInspector` and `All 4` lens on desktop (`>= lg`).
-
----
+Excluded: the mixed-lag System 7/8 ranking redesign (KIV), Option B one-global-window across History/Basket/System Builders (KIV), genuine second-browser verification coverage, new features (so `budgetPlanner` stays unwired), and any merge/rebase/push from the worktree.
 
 ## Approach & Implementation Decisions
 
-### Domain Glossary
+### Domain glossary (sweep terms)
 
-- **Tight Cards framing:** Mobile outer padding `px-1.5 py-2` (`sm:p-6 md:p-8`), card padding `p-3` (`sm:p-5`), `rounded-xl` (`sm:rounded-2xl`), and `space-y-3` (`sm:space-y-6`), reclaiming `37px` on 4D/Home and `64px` on TOTO at `375px`.
-- **Mixed-pool coverage (`B`, `S`, `U`):** Distinct numbers covered by Big entries (`B`, eligible for all 23 prize slots), Small entries (`S`, eligible for top-3 slots only), and their union (`U = B ∪ S`).
-- **Sticky Slip Dock:** Mobile-only (`sm:hidden`) fixed bottom bar displaying total slip cost, 1st-prize payout (`up to $X`), exact any-prize chance, expected return (`¢/$1`), and a smooth scroll jump to `#slip-summary`.
-- **Light `Number context` drawer:** Collapsed summary pill under `Your number` expanding to structure, exact/family hits, digits, pairs, observed arrangements, and dated exact hits (with actual draw dates), omitting `BetTradeoffTable` because `Risk vs Hit-Chance Frontier` compares bet types directly below.
-- **Live Engine Frontier:** Per-`$1` unit comparison across `Ordinary`, `iBet`, `4D Roll`, and `System` under an explicit reference pool (`Small` when active legs are Small-only, `Big` otherwise with mixed-slip labelling), highlighting active slip legs and marking `iBet` / `System` `N/A · Rule 2.5` on one-permutation numbers (`0000`…`9999`).
-- **Inline Accordion Drawer & Fallback Anchor:** On `< lg`, tapping a family/exact row, `ABC_` prefix or `ABCD` ending cell, structure row, or digit/position cell expands evidence directly underneath that trigger (tapping the same trigger collapses it). When an active selection has no visible trigger in the current lens/page/filter (e.g., inspector-to-inspector drill-down into a `Pair`), a fallback inline drawer renders at the top of the active lens.
+- **Deferred item / finding:** a non-blocking issue recorded during the integrated mobile-UX rounds (see main HANDOFF deferred register and preserved `.claude/references/toto-baseline/worktree-HANDOFF-at-integration-1a7209b.md`).
+- **Verify-only item:** an item found already resolved by prior work; closed with evidence and no code change.
+- **Hero exact / representative exact:** the exact-number record a focus subject describes; linked-focus card slots (family, Roll, structure) derive from it when one exists.
+- **Window leader:** an independent overview aggregation (top exact, top family, top Roll prefix, top structure, top digits) shown as a clickable overview card; a leader is not a match and carries no match badge.
+- **Inline drawer / predicate helper:** the mobile inline evidence accordion and its consolidated visibility helper (attached host vs fallback host).
+- **Selection revision (KPI-only):** a monotonically increasing token passed from the TOTO analyzer's KPI jump to the timeline's selection seam so a KPI jump resets the explicit draw selection without remounting or changing general filter behavior.
+- **Replay draw basis:** the same draw list `slipReplayCurve` walks (`statsDraws(draws, { excludeSweep })`); Sweep-day counting must use this basis and the row `isSweepDay` flag (calendar heuristic only as fallback).
+- **Per-draw contract (`portfolioStats`):** `ev`, `sd`, `pAnyPrize`, `distinctNumbers` describe one draw with all supplied entries; `cost` sums each original entry's `drawDays`; callers (e.g. `slipSummary`) own day scaling.
+- **RAW FDR q:** the unrounded, finite Benjamini-Hochberg q published in `fdrQ`; verdicts are computed from the same raw q and the display formatter handles threshold-safe rendering.
+- **JSON-safe invalid Roll sentinel:** `-1` emitted in replay rows for non-finite numeric Roll positions so JSON round-trips cannot revive them as slot 0; null/omitted stay slot 0; the shared `rollPosition` validator is unchanged.
 
-### Pure Engine Contracts & Seams
+### Validation outcome (all 33 items checked against code at `d29cdb8`)
 
-1. **Mixed-Pool & Portfolio Aggregation (`betMath`):**
-   ```js
-   // Exact distinct-slot hypergeometric probability when Big covers B numbers (23 slots)
-   // and Small covers S numbers (top-3 slots only), with U = B ∪ S:
-   // P(miss all 23) = C(10000 - |U|, 3)/C(10000, 3) * C(9997 - |B|, 20)/C(9997, 20)
-   pAnyPrizeMixed(bigCount, unionCount) -> number
-   ```
-   - `portfolioStats(entries)` aggregates identical `(number, betType, pool, position)` entries before summing variance (so two `$1` entries match one `$2` entry) and computes `pAnyPrize` via `pAnyPrizeMixed(bigNumbers.size, unionNumbers.size)`.
-   - `slipSummary({ number, legs, days })` exposes `bigSpend` and `smallSpend` in dollars spent per draw (accounting for `System ×perms` and `Roll ×10`) and inherits the exact mixed-pool `pAnyPrize` from `portfolioStats`.
+- **Verify-only, already resolved (3):** A1 Window overview Bet tradeoffs at 1024×768 (table wrapped in `overflow-x-auto`; sticky inspector column scrolls with `max-h` + `overflow-y-auto`); A5 `InsightsExplorer` drawer/roll-matrix duplication (one shared `renderInlineDrawer` and one `EvidenceInspector` serve inline and desktop); B1 `ReversedCard` selection wired (`role=button`, `aria-pressed`, Enter/Space, `onSelect`; cross marker has no concrete defect — reported as no reproduction).
+- **Record corrections:** the CSV paste box switches to `overview`, not `stats`; the three lookback K states are intentional (collapse previously rejected) — only the stale `activeTab` comment is fixed.
+- **Confirmed open (30):** covered by tickets T1–T6 below. B8 "overflow focus/cursor nuance" has lost historical detail; it becomes a bounded keyboard-focus check reported honestly ("no reproduction in the approved cases" if nothing reproduces).
 
-2. **Deep Slip Projections (`slip`):**
-   Reuse a single internal leg-lowering core (`legEntries`, `legNotOffered`, `legCostPerDraw`, `legPayoutTable`) across three pure projections:
-   ```js
-   slipFrontier({ number, legs }) -> {
-     referencePool: 'big' | 'small',
-     isMixed: boolean,
-     isEmpty: boolean,
-     rows: [{
-       type, offered, activeOnSlip, unitCost, distinctCovered,
-       pAnyPrize, maxFirstPrize, sdPerDollar, rtpPerDollar
-     }]
-   }
+### Settled user decisions (2026-12-30, pre-plan batch)
 
-   slipCombinedPayouts({ number, legs }) -> {
-     tiers: [{ label, key, big, small, total }], // exact-number single-tier sum across active offered legs
-     byLeg: [{ type, costPerDraw, perms, hasBig, hasSmall, rows }], // hides $0 pool columns
-     maxCombined: number
-   }
+1. **24th item included:** clarify the two fairness scopes in the Insights UI and keep the two scope pills distinct.
+2. **Sweep replay:** keep replay including Sweep days (`excludeSweep` default unchanged); disclose the included count in the replay UI.
+3. **KPI jump:** a KPI jump resets the explicit draw selection so the inspector follows filtered results; the reset is KPI-only so "Clear filter & jump" and ordinary chip persistence keep working.
+4. **`portfolioStats` drawDays:** keep option A now (document per-draw contract, include `drawDays` in the merge key, pin tests); scaling (option B) is a possible later follow-up, not this sweep.
+5. **`budgetPlanner`:** stays unwired (documented accepted deferral; wiring would be a new feature).
+6. **Plan approval:** user approved this plan on 2026-12-30 (worktree session), including publishing tickets as GitHub issues labeled `ready-for-agent`.
 
-   slipReplayCurve({ number, legs, draws, excludeSweep = false }) -> {
-     ...replayResult, // consumes slipReplay once; never replays twice
-     points: [{ drawNo, date, won, costPerDraw, netDelta, cumulativeNet }], // oldest -> newest, all eligible draws
-     hitRows: [{ drawNo, date, won, legs: [{ type, pool, won, hits }] }],
-     minNet: number,
-     maxNet: number,
-     finalNet: number, // === replayResult.net
-     peakDraw: { drawNo, date, won, cumulativeNet } | null
-   }
-   ```
+### Advisor review incorporated
 
-3. **Edge Report Validation Hardening (`signalLab`):**
-   - `validateReport(report)` guards `Array.isArray(report.battery)` and non-null object entries before iterating so malformed payloads (`battery: {}`, `battery: [null]`) return `{ ok: false, errors }` cleanly without throwing.
+A fresh read-only advisor reviewed the draft and returned REVISE; the following survived and were adopted: keep window-leader overview cards (existing pinned test) and relabel them; derive focused Roll/Structure from the representative exact (structure/pair/digit branches); zero-hit `digitPos` nulls exact/family/Roll/structure and the structure badge; publish raw finite q (not 8-decimal rounding) and pair it with the shared formatter seam; KPI-only selection revision; Sweep count from replay basis flags; paste-forward applies to clipboard paste at all lengths with typed/IME unchanged; formatter/drawer/selection/paste tests move into owning tickets with one harness writer at a time; `optimal: true` only when the bounded whole-unit EV DP ran (pinned test updated intentionally); bounded keyboard-focus evidence for B8; inclusive near classifier tested at 9.8%/10.2%. Rejected/deferred: exact large-budget knapsack solver (kept documented cap + greedy fallback for an unwired engine), extracting trivial formatters solely to grow test counts, reopening B1's cross marker without a concrete failure, and rewording the A4 caveat beyond an estimate assumption (repeats are still paid per slot).
 
-### Responsive & Layout Contracts
+### Ticket graph (tracer bullets)
 
-- **Desktop (`>= sm` / `>= lg`) — Option 1:**
-  - `Bet & Planner`: Sticky Slip Dock is `sm:hidden`; `>= sm` keeps the centered `max-w-[30rem]` column with inline `This slip` card.
-  - `Insights & Fairness`: `< lg` uses the Inline Accordion Drawer (with fallback top-of-lens anchor); `>= lg` preserves the 2-column `lg:grid-cols-[1.15fr_0.85fr]` layout with sticky right-hand `EvidenceInspector` and `All 4` lens.
-- **Home Live Status Tiles:**
-  - Fetches `toto_official.json`, `4d_official.json`, and `4d_signal_report.json` with graceful fallback on partial outages or malformed payloads.
-  - Labels counts honestly as **"Hosted archive"** (never claiming local CSV import state) and renders the validated Edge Tester verdict via `validateReport`.
-- **Typography & Overflow Guardrails:**
-  - Every label in `AppShell`, `HomePage`, `FourDAnalyzer`, and `InsightsExplorer` uses `>= 12px` computed font size (`text-[12px]` or `text-xs` under `html { font-size: 112.5% }`).
-  - Zero document horizontal overflow across `375`, `639`, `640`, `1023`, `1024`, and `1440` widths; mobile `4D Roll` 2×5 grid has zero horizontal scroll.
-  - Allowed intentional inner scrollers: TOTO `SystemBuildersPanel` source-draw strip, `SnakesLaddersTimeline` container, `InsightsExplorer` `DrawEvidenceList` / `MatchingNumbersChips` vertical `max-h-*` lists, and `TotoAnalyzer` generated wheel lines vertical `max-h-96` list.
+Waves are driven by single-writer ownership of `scripts/test-engines.mjs`; source-only tickets may run in parallel when files are disjoint.
 
----
+1. **T1 — 4D Insights: coherence, legend, formatter, scope note** *(no blockers; owns harness for wave 1)* — items D5, D7, A2, A3, A4 (engine comments), A6, B6, B7, 24th item. Files: `src/engines/fourd/drawStats.js`, `src/fourd/InsightsExplorer.jsx`, a new pure formatting helper module, comment-only edits in `betMath.js`/`slip.js`, `scripts/test-engines.mjs`.
+   - Focused branches derive Roll and Structure from the same representative exact (structure and pair branches anchor their Roll to the exact; digit branch keeps exact-derived structure; zero-hit `digitPos` returns null exact/family/Roll/structure with `matchingStructureId: null` and UI copy "No matching numbers in this window").
+   - Overview keeps independent window leaders (pinned "Top structure" test preserved) and relabels the Roll/structure cards "Window leader: Roll prefix" / "Window leader: structure"; `matchingStructureId` stays null in overview; an explicitly selected Structure keeps its selection even without an exact representative.
+   - Shared inclusive near classifier `|share − 10%| ≤ 0.2pp` for bars and heatmap; legend "Near 10% (±0.2pp)"; 9.8%/10.2% edges classified consistently; sign/value visible without color.
+   - "sorted-digit family" visible caption on the Window overview family card.
+   - A4 engine comments (betMath/drawStats/slip) caveat the 23-distinct/independence model as an estimate assumption.
+   - A6: inline-drawer predicates consolidated into one pure helper taking enough context to choose attached vs fallback host (recurrence visible-row check, Roll visible-prefix exact, digits vs digitPos); behavior-identical JSX placement.
+   - Badge shows `0.0494` (leading zero retained). `formatPValue` extracted into the pure module: compact decimals, threshold-safe escalation, two-decimal scientific only for genuinely tiny values, round-trippable final fallback near thresholds (never a rounded exponential that crosses 0.01/0.05), exact zero/missing handled.
+   - Fairness scope pills get distinct labels in every state (including window = All eligible) plus a short note explaining the all-eligible χ² table vs the window χ² pass and why they can agree in All eligible.
+   - Acceptance tests: synthetic leaders-differ-from-representative coherence case; zero-hit position where the digit exists elsewhere; overview leader pins; inclusive near edges; formatter both sides of both thresholds, exact equality, tiny values, and the q-cell (0.049996 at 3 digits); drawer helper cases.
+2. **T3 — Publisher FDR precision end-to-end** *(no blockers; disjoint files; final q-cell display check after T1)* — item D10. Files: `scripts/signal_lab.py`, `src/engines/fourd/signalLab.js` (validator rationale/comment only), `public/4d_signal_report.json` (committed shared data — approved in scope).
+   - Publisher stores the raw finite `q` (`float(q)`); verdicts unchanged. Validator keeps its legacy exact-0.05 allowance for older reports, with updated rationale.
+   - Regenerate the committed report from tracked `public/4d_official.csv` with `uv run --with numpy --python 3.11 scripts/signal_lab.py`; first regenerate to a scratch output and confirm only `fdrQ` precision and `generatedAt` differ (483 draws / 423 testSteps / `no-edge` unchanged); final artifact uses the actual UTC generation time as CI does; record Python/NumPy versions.
+3. **T5 — 4D slip / FourDAnalyzer** *(blocked by T1 — harness writer)* — items B2, B5, D8, D9, A4 (FourDAnalyzer copy). Files: `src/fourd/FourDAnalyzer.jsx`, a new pure paste-distribution helper, `scripts/test-engines.mjs`.
+   - Replay disclosure computes the Sweep-day count from the replay draw basis using the row `isSweepDay` flag (calendar fallback only), shown in the replay section; `excludeSweep` default unchanged.
+   - Clipboard paste at any focused box and length fills forward from the focused box keeping earlier boxes, discloses and ignores overflow, preserves focus progression; typed/IME paths unchanged; pure helper tests include whole-number paste into box 1, four digits into a middle box, overflow from the last box, and the round-20 same-leading-digit paste regression.
+   - Archive copy reworded without the "no gaps" continuity promise; dead `removedCount` condition removed after the dropped-draw gate (plus a check that a dropped payload never reaches the advance branch).
+   - FourDAnalyzer 23-distinct caveat aligned with its estimate wording elsewhere.
+4. **T2 — TOTO timeline, view-log, CSV, wording** *(blocked by T5 — harness writer)* — items C1, C2, B3, B4, D3, C3, C4, B8, D6. Files: `src/toto/SnakesLaddersTimeline.jsx`, `src/TotoAnalyzer.jsx`, `src/toto/timelineInspector.js`, `scripts/test-engines.mjs`.
+   - KPI-only selection-reset revision consumed at the timeline's selection seam (repeated clicks on the same bucket reset; "Clear filter & jump" selection contract preserved; timeline not remounted; Repeat-Chain stays open). Behavior tests: same-bucket repeat, ordinary chip persistence, clear-filter-jump.
+   - "previous loaded draw" wording across the mode chip, inspector, Pair Echoes, and comments. Window K pills hidden/disabled in adjacent mode with K retained on return; mode-aware empty copy ("No balls matched the previous loaded draw."). `ReversedCard` reuses the shared adjacent-match helper.
+   - One-draw open Repeat-Chain renders despite the not-enough-history guard (banner preserved when neither comparison nor trace exists).
+   - CSV paste box: no per-keystroke parsing and no mid-edit tab switch; explicit "Load pasted CSV" button; zero valid rows keep the previous dataset and stay put; partial-import error notice visible after successful navigation; file upload keeps immediate load; no parser changes.
+   - Stale `activeTab` comment corrected; three lookback K states kept.
+   - B8: named keyboard-focus targets (timeline draw rows/`ReversedCard`, horizontal tab/chip strips, inline drawer) verified for visible focus ring, focus scrolled into view, and pointer affordance; report "no reproduction in the approved cases" if none found.
+   - D6: `timelineInspectorState` behavior tests modeling `isContext` rows (context-only draw stays visible when explicitly selected in Snakes, never becomes automatic selection ahead of filtered results, not counted visible in Reversed); source-string checks kept only where no pure seam exists, documented.
+5. **T4 — 4D engines: roll serialization, planner contract, portfolioStats** *(blocked by T2 — harness writer; also follows T1's `betMath.js` comments)* — items D1, D2, D4, D11, B11. Files: `src/engines/fourd/testBench.js`, `src/engines/fourd/budgetPlanner.js`, `src/engines/fourd/betMath.js`, `scripts/test-engines.mjs`.
+   - Replay rows normalize non-finite numeric Roll positions to `-1` (JSON-safe sentinel, not in the shared validator); already JSON-safe invalid values (e.g. 4) preserved; null/omitted still slot 0; round-trip `NaN`, `Infinity`, `-Infinity` rows re-feed priced 0 across payout, coverage, cost, and replay.
+   - Keep `MAX_DP_BUDGET = 100000` and the greedy fallback. `optimal` is true only when the bounded whole-unit EV DP ran (`max_ev` within cap) and false otherwise (heuristic modes and over-cap fallback); over-cap results disclose the fallback; max_ev blurb and tie-order comment match the DP (ranked iteration + reconstruction; no stronger tie promise); mode lookup requires a string own key (`Object.hasOwn`) so prototype keys fall back to `max_hit`.
+   - Tests: cap boundary, over-cap allocation validity/cost/unspent/candidate-order stability, prototype keys, intentional update of the pinned `optimal === false` max_ev test.
+   - `budgetPlanner` stays unwired; header comment notes the accepted deferral.
+   - `portfolioStats`: include normalized `drawDays` in the merge key (mathematical outputs unchanged); JSDoc documents the "one draw with all supplied entries" per-draw contract (cost sums per-entry drawDays; do not use this EV over multi-day cost as RTP); tests pin mixed drawDays order-independence and per-draw semantics.
+6. **T6 — Test-quality cleanup** *(blocked by T1, T2, T4, T5 — harness writer)* — items B10, D6-remaining, B9 closure. File: `scripts/test-engines.mjs`.
+   - Replace/remove the two same-solver `wheelCoverageCurves` stake assertions; keep the independent covering enumeration and pin an independently known chart point or omission.
+   - Audit remaining source-string JSX checks: convert where a pure seam exists (behavior tests already land in T1/T2/T5), otherwise document why the source check remains.
+   - B9 closure: confirm decision-rich JSX helpers are extracted and tested (p-value formatter/summarizer, paste distributor, adjacent/nearest helpers) without extracting trivial formatters solely to grow the test count.
+
+### Quality bar & stopping condition
+
+- **Completeness:** every one of the 33 items is fixed with evidence, verified-resolved with evidence, or documented per the settled user decisions; no item silently dropped.
+- **Regression floor:** `node scripts/test-engines.mjs` green in both modes — with the preserved preview modules present (baseline 533 passed / 0 failed) and clean-archive mode without them (baseline 525 / 0); counts are baselines, not fixed final numbers. `npm run build` exit 0. Harness is run at each harness-owner checkpoint and at Stage A and Stage B exits.
+- **Live demonstration:** fresh-verifier browser evidence under the strict matching-frame/no-click gate — `375×812` and desktop `1280×800` for every UI change, `1024×768` for the Bet tradeoffs/legend checks, and an intermediate `sm–lg` point for the A6 drawer/roll-table path; 0 console errors; the feature must be visibly working end-to-end.
+- **Data integrity:** committed report passes `validateReport`; diff limited to `fdrQ` precision plus timestamp; `package-lock.json`, workflows, parsers, and manifests unchanged; `git diff --check` clean.
+- **Code quality:** engine contracts documented (`portfolioStats` per-draw, max_ev cap/fallback, JSON-safe Roll sentinel); decision-rich helpers tested; no behavioral regressions in existing pinned contracts except the named intentional updates.
+- **Stopping condition:** Stage A exits when the approved demo is shown and acknowledged by the user (UI/design work requires explicit Stage A demo approval before any Stage B audit). Stage B exits when the fresh blind judge reports no must-have findings and the orchestrator's separate acceptance checklist passes with concrete evidence. An item that turns out to need a product/architecture/shared-file/acceptance-criteria decision beyond recorded intent stops and is escalated rather than invented.
 
 ## Testing Decisions
 
-- **Seams chosen:** Pure engine functions in `betMath`, `slip`, and `signalLab` tested via the dependency-free Node harness (`scripts/test-engines.mjs`), paired with live Vite browser verification across desktop (`1440×900`), breakpoint boundaries (`639`, `640`, `1023`, `1024`), and mobile (`375×812`).
-- **What makes a good test:**
-  - Independent mathematical oracles for `pAnyPrizeMixed` (all-Big, all-Small, identical Big/Small, and mixed `1234` Ord Big + iBet Small = `0.9170%`), duplicate-entry `portfolioStats` SD invariance (`2×$1 === 1×$2`), `slipFrontier` Rule 2.5 `1111` and Big/Small/mixed pool switching, `slipCombinedPayouts` exact-number summation without multiplying by perms/Roll/days/Starter slots, and `slipReplayCurve` chronological endpoint parity (`finalNet === replayResult.net`), Sweep-day exclusion, and empty-archive safety.
-  - Malformed `validateReport` inputs (`battery: {}`, `battery: [null]`).
-  - Live browser interaction checks: TOTO 3-tab regression (Stats / Next Bet & ROI / Data & Sync; Draw history timeline folded into Stats — `Snakes & Ladders`, `Reversed Cards` adjacent mode, `Rolling Basket 7×7`, `System 7/8` → `Load into Planner` → ROI scroll, wheeling after tab re-entry, `includeBonus`, CSV import/export) and 4D flows (Rule 2.5 `1111`, `MAX_STAKE` `$100M`, `offerForSlip` / `draftForValue` synchronous invalidation, `Use in Planner` handoff, sticky `FilterBar` collapsed height `<= 120px` on `375px`, Sticky Slip Dock clearance at last replay row).
-- **Prior art:** `scripts/test-engines.mjs` (`306` existing checks covering 4D constants, `slip.js` spend conservation, `drawStats.js` analysis/context, `signalLab.js`, and TOTO lookback/walk-forward).
-
----
+- **Seams:** the dependency-free Node harness `scripts/test-engines.mjs` for pure engines and newly extracted pure helpers (p-value formatting/summary, inline-drawer predicate, paste distribution, adjacent/nearest timeline helpers, selection-revision helper); `src/toto/timelineInspector.js` as the existing pure timeline-state seam extended for `isContext` rows; live Vite browser checks for JSX-only behavior via a fresh verifier.
+- **What makes a good test:** independent oracles (hardcoded known wheel line counts, hand-derived threshold cases 0.049996 / exact equality / tiny values, synthetic analysis fixtures where leaders differ from the representative exact and where a zero-hit digit exists elsewhere); behavior checks that fail if the production branch regresses; round-trip tests (`JSON.parse(JSON.stringify(row))`) for the Roll serialization contract; contract pinning tests for `portfolioStats` and the planner's `optimal` semantics.
+- **Harness discipline:** one writer at a time (ticket blocking edges); each ticket appends tests in its own named section; combined harness run at every checkpoint; existing 533 checks preserved except the named intentional updates (`optimal` for bounded max_ev; overview top-structure pin preserved).
+- **Prior art:** existing `deriveLinkedFocusSummary` coherence probes (test-engines ~2321–2402), `portfolioStats` mixed-days test (~915–932), Roll position guard tests (~264–292), planner honesty tests (~645–671), wheel tests (~3088–3165), review instrumentation (`git diff --check`), and the prior worktree's verification procedure and evidence layout.
 
 ## User Stories / Scope
 
-1. **Ticket 1 — Global Tight Cards Shell, TOTO 1-Tap Pills & Live Home Status Tiles** *(no blockers)* — TOTO adopts the 3-tab layout from the design preview (Stats / Next Bet & ROI / Data & Sync) with the Snakes & Ladders timeline folded into Stats as `Draw history`; the Stats top row shows `Hot–Cold Frequency Gap`, `Most Common Splits` and `Actual vs Expected` cards computed from the exact hypergeometric overlap shared with the match chart (user scope decision 2026-12-28).
-2. **Ticket 2 — 4D Shell Framing, 1-Tap Tabs, Mixed-Pool Engine Fix & Live Slip Dock** *(blocked by Ticket 1)*
-3. **Ticket 3 — 4D Bet & Planner Live Frontier, Light Context Drawer, Combined Payouts & Replay Curve** *(blocked by Ticket 2)*
-4. **Ticket 4 — 4D Insights Sticky FilterBar, 2×2 KPI Strip & Timeline Inline Accordion** *(blocked by Ticket 1; parallel with Tickets 2–3)*
-5. **Ticket 5 — 4D Insights 2×5 Mobile Roll Grid, Structures & Digits Intervals/Heatmap Toggle** *(blocked by Ticket 4)*
-
----
+- As a 4D Insights user, every hero card and structure badge describes the same subject (or an explicitly labeled window leader), the Digits & positions legend matches the bars and heatmap including the ±0.2pp near band, the family card explains what a sorted-digit family is, the p-value badge and rows format consistently near thresholds, and the two fairness scopes (all-eligible χ² vs window χ²) are clearly labeled and explained.
+- As a 4D slip user, the replay discloses how many Sweep days it includes, pasting a number into a middle digit box no longer clobbers earlier digits, and the archive copy no longer promises "no gaps".
+- As a TOTO user, a KPI jump lands on the filtered log without a stale outside-filter selection, adjacent-mode wording says "previous loaded draw", Window K controls disappear where they have no effect, a one-draw archive still shows an open Repeat-Chain, and pasting CSV loads on an explicit action instead of every keystroke.
+- As a maintainer, the Edge Tester report stores raw q-values, planner and Roll contracts are honest and documented, `portfolioStats`'s per-draw contract is pinned, and the harness carries behavior tests instead of tautological or source-string-only checks.
 
 ## Out of Scope
 
-- Adopting `@openuidev/dashboard-library` or `@openuidev/intelligent-ui-library` runtime packages or LLM streaming dependencies.
-- Changing TOTO mathematical engines (`src/engines/toto/lookback.js`), wheeling algorithms, or Python scrapers (`parse_4d.py`, `parse_toto.py`, `scripts/signal_lab.py`).
-- Adding sub-tab hash routing (`#/4d/insights`) or sharing local CSV import state into `HomePage`.
-- Personal bet logging / ROI tracker or multi-number 4D slips (post-v1 backlog).
+- Mixed-lag System 7/8 ranking redesign (KIV); Option B one-global-window across History/Basket/System Builders (KIV).
+- Genuine second-browser verification coverage (R4 deferral); browser-profile independence.
+- Wiring `budgetPlanner` into any UI; new features or UI surfaces.
+- Scaling `portfolioStats` EV/SD by `drawDays` (option B) — noted as a possible future follow-up.
+- Exact knapsack solving above `MAX_DP_BUDGET` (cap + documented greedy fallback retained).
+- Merging, rebasing, pushing, or creating worktrees from this worktree; `package-lock.json`, workflows, parsers, and manifests.
