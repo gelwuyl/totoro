@@ -39,8 +39,14 @@ export function replay({ entries, draws, excludeSweep = false }) {
       // Carry the roll's position so consumers label/re-derive the covered
       // numbers from the row itself (same contract as plan() allocations).
       // A rejected invalid position is preserved as-is (never normalised to
-      // slot 0), so re-feeding this row keeps it priced at 0 everywhere.
-      ...(e.betType === 'roll' ? { position: invalidRoll ? e.position : rollPosition(e.position) } : {}),
+      // slot 0), so re-feeding this row keeps it priced at 0 everywhere —
+      // except non-finite numbers (NaN, ±Infinity), which JSON.stringify turns
+      // into null and rollPosition(null) reads as slot 0. Emit the JSON-safe
+      // invalid sentinel -1 for those so a JSON round-trip cannot revive the
+      // roll as priced position 0; -1 is still invalid to rollPosition.
+      ...(e.betType === 'roll'
+        ? { position: invalidRoll ? jsonSafeRollPosition(e.position) : rollPosition(e.position) }
+        : {}),
       notOffered,
       drawsPlayed: rows.length,
       costPerDraw: dead ? 0 : costPerDraw,
@@ -82,4 +88,14 @@ function drawPayout(entry, draw) {
 function entryCostPerDraw(entry) {
   const cost = slipCost({ betType: entry.betType, number: entry.number, stake: entry.stake, drawDays: 1, position: entry.position });
   return cost === null ? 0 : cost;
+}
+
+// Replay rows must survive JSON serialisation without an invalid Roll turning
+// into slot 0: JSON.stringify(NaN/Infinity/-Infinity) gives null, and
+// rollPosition(null) means slot 0. Non-finite numeric positions become the
+// JSON-safe invalid sentinel -1; every other invalid position (4, -2, 1.5, …)
+// is already JSON-safe and is preserved as-is. The shared rollPosition
+// validator is unchanged (null/omitted still mean slot 0).
+function jsonSafeRollPosition(position) {
+  return typeof position === 'number' && !Number.isFinite(position) ? -1 : position;
 }

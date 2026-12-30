@@ -329,7 +329,22 @@ export function coveredNumbers(entry) {
   return permutationsOf(n);
 }
 
-// Aggregate stats for a list of entries: [{ betType, number, stake, pool }].
+// Aggregate stats for a list of entries:
+// [{ betType, number, stake, pool, position?, drawDays? }].
+//
+// Contract — ONE draw with ALL supplied entries:
+// - `cost` sums each ORIGINAL entry's slipCost, so it includes that entry's
+//   `drawDays` (e.g. $1×2d + $1×4d = $6). `ev`, `sd`, `pAnyPrize` and
+//   `distinctNumbers` are PER-DRAW figures for the combined entries (the
+//   $1×2d + $1×4d example stays 2 × 0.659 EV, SD of the $2 single-day entry).
+// - Callers whose entries span multiple days (e.g. slipSummary) scale cost and
+//   EV by their own day count; do NOT use this `ev` against a multi-day `cost`
+//   as an RTP.
+// - Cost is summed per validated original entry, not per merged entry, so
+//   order does not matter; entries are merged by normalized key (number,
+//   betType, pool, position, normalized drawDays), so entries differing only
+//   in drawDays are kept distinct rather than silently collapsed.
+//
 // P(any prize) uses distinct coverage. Variance combines every entry's payout
 // by number and category before applying the distinct-slot without-replacement
 // moments (estimate assumption for the 23-distinct / independent-draw model;
@@ -351,10 +366,14 @@ export function portfolioStats(entries) {
     const rollPos = e.betType === 'roll' ? rollPosition(e.position) : null;
     if (e.betType === 'roll' && rollPos === null) continue;
     const position = e.betType === 'roll' ? rollPos : (e.position ?? 0);
+    // Same normalization slipCost uses: Math.max(1, Math.round(drawDays)),
+    // default 1 when absent. Included in the merge key so entries differing
+    // only in drawDays stay distinct instead of collapsing into one stake.
+    const drawDays = e.drawDays === undefined ? 1 : Math.max(1, Math.round(e.drawDays));
     // Cost is summed per validated original entry (not per merged entry) so
     // entries differing only in drawDays combine order-independently.
     cost += slipCost(e) ?? 0;
-    const key = JSON.stringify([number, e.betType, e.pool, position]);
+    const key = JSON.stringify([number, e.betType, e.pool, position, drawDays]);
     const previous = aggregated.get(key);
     aggregated.set(key, { ...e, number, position, stake: stake + (previous?.stake || 0) });
   }

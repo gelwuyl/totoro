@@ -8,7 +8,7 @@ import {
 import {
   permCount, permutationsOf, ibetGroup, slipCost, rollNumbers, payoutFor, rollPosition,
   prizeTier, tiersWon, expectedValue, variance, standardDeviation, pAnyPrize, pAnyPrizeMixed,
-  nextDrawProbabilities, portfolioStats,
+  nextDrawProbabilities, portfolioStats, coveredNumbers,
 } from '../src/engines/fourd/betMath.js';
 import {
   chiSquareByPosition, chiSquareUpperTail, numberInsights, digitFrequencies,
@@ -650,9 +650,12 @@ check('unknown mode falls back to max_hit (no throw, mode/note consistent)',
   pBogusMode.mode === 'max_hit' && pBogusMode.allocation.length === 1 && pBogusMode.cost === 1
   && pBogusMode.note === MODES.max_hit.blurb,
   JSON.stringify({ mode: pBogusMode.mode, n: pBogusMode.allocation.length }));
-// Round-36 (R2 round-35): the planner is a bounded heuristic (never claims a
-// proven maximum) and its disclaimer reports the allocation's actual expected
-// return per $1 with parity scoped to a pool (Big 65.9¢ vs Small 58.0¢).
+// Round-36 (R2 round-35) + T4 (#22): the heuristic modes never claim a proven
+// maximum and the disclaimer reports the allocation's actual expected return
+// per $1 with parity scoped to a pool (Big 65.9¢ vs Small 58.0¢). T4
+// intentional update: `optimal` now means the bounded whole-unit EV DP
+// actually ran (max_ev within MAX_DP_BUDGET), so this $1 max_ev plan reports
+// optimal=true; heuristic modes and the over-cap greedy fallback report false.
 const oPlanner = { number: '0437', betType: 'ordinary', pool: 'big' };
 const iPlannerSmall = { number: '0437', betType: 'ibet', pool: 'small' };
 const pHonestEv = plan({ budget: 1, candidates: [oPlanner, iPlannerSmall], mode: 'max_ev' });
@@ -666,8 +669,9 @@ const pHeur21 = plan({ budget: 21, mode: 'max_hit', candidates: [
   { number: '6244', betType: 'system', pool: 'big' },
   { number: '1604', betType: 'ordinary', pool: 'small' },
 ]});
-check('planner honesty: optimal=false, heuristic max_hit label/blurb, honestLine reports the allocation\'s own return per $1 (65.9¢ Big vs 57.8¢ Small) and scopes parity to a pool',
-  pHonestEv.mode === 'max_ev' && pHonestEv.allocation[0]?.pool === 'big' && pHonestEv.optimal === false
+check('planner honesty: optimal=true only for the bounded max_ev DP, heuristic max_hit label/blurb, honestLine reports the allocation\'s own return per $1 (65.9¢ Big vs 57.8¢ Small) and scopes parity to a pool',
+  pHonestEv.mode === 'max_ev' && pHonestEv.allocation[0]?.pool === 'big' && pHonestEv.optimal === true
+  && pHonestEv.fallback === null
   && pHonestEv.honestLine.startsWith('This allocation returns 65.9¢ per $1')
   && pHonestHit.allocation[0]?.pool === 'small' && close(pHonestHit.ev / pHonestHit.cost, 0.5784, 1e-9)
   && pHonestHit.honestLine.startsWith('This allocation returns 57.8¢ per $1')
@@ -3745,6 +3749,178 @@ check('T2 overflow strips: desktop tab buttons and Repeat-Chain entries carry in
   && t2ChainList.includes('cursor-pointer')
   && timelineSrc.includes('cursor-pointer'),
   'source check (JSX classes; live keyboard-focus check deferred to the fresh verifier)');
+
+// Deferred-minors T4 (#22) — 4D engines: Roll JSON-safe serialization, planner
+// contract, portfolioStats drawDays
+// ===========================================================================
+console.log('\n== Deferred-minors T4: 4D engines — Roll sentinel, planner contract, portfolioStats drawDays ==');
+
+// D1 — replay rows normalise non-finite numeric Roll positions (NaN, Infinity,
+// -Infinity) to the JSON-safe invalid sentinel -1. JSON.stringify turns them
+// into null, and rollPosition(null) means slot 0, so an un-normalised row would
+// revive as a priced position-0 roll. The shared validator is unchanged:
+// null/omitted still mean slot 0, and other JSON-safe invalid positions stay
+// as-is. The JSON round-trip re-feeds priced 0 across payout, coverage, cost,
+// portfolioStats and replay.
+const t4FiniteInvalid = [4, -2, 1.5];
+check('T4 D1 oracle: JSON turns non-finite numbers into null (slot 0) while -1 and finite invalid positions stay invalid',
+  rollPosition(JSON.parse(JSON.stringify(NaN))) === 0
+  && rollPosition(JSON.parse(JSON.stringify(Infinity))) === 0
+  && rollPosition(JSON.parse(JSON.stringify(-Infinity))) === 0
+  && rollPosition(-1) === null && rollPosition(null) === 0 && rollPosition(undefined) === 0
+  && t4FiniteInvalid.every(p => rollPosition(p) === null
+    && rollPosition(JSON.parse(JSON.stringify(p))) === null));
+
+const t4NonFiniteRows = [NaN, Infinity, -Infinity].map((position) => {
+  const r = replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position }], draws: [d5518] });
+  const row = r.perEntry[0];
+  const rt = JSON.parse(JSON.stringify(row));
+  const refeed = replay({ entries: [rt], draws: [d5518] });
+  const stats = portfolioStats([rt]);
+  return {
+    originalStake: r.staked, originalWon: r.won,
+    rowPosition: row.position, rtPosition: rt.position,
+    payout: payoutFor('0715', d5518, 'roll', 1, 'big', rt.position),
+    covered: coveredNumbers(rt).length,
+    slipCost: slipCost(rt),
+    psCost: stats.cost, psEv: stats.ev,
+    replayStake: refeed.perEntry[0].staked, replayWon: refeed.perEntry[0].won,
+    replayRowPosition: refeed.perEntry[0].position,
+  };
+});
+check('T4 D1 non-finite Roll positions emit JSON-safe sentinel -1 and round-trip priced 0 (payout, coverage, slipCost, portfolioStats, replay)',
+  t4NonFiniteRows.every(x => x.originalStake === 0 && x.originalWon === 0
+    && x.rowPosition === -1 && x.rtPosition === -1
+    && x.payout === 0 && x.covered === 0 && x.slipCost === 0
+    && x.psCost === 0 && x.psEv === 0
+    && x.replayStake === 0 && x.replayWon === 0 && x.replayRowPosition === -1),
+  JSON.stringify(t4NonFiniteRows));
+
+const t4FiniteRows = t4FiniteInvalid.map((position) => {
+  const row = replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position }], draws: [d5518] }).perEntry[0];
+  const rt = JSON.parse(JSON.stringify(row));
+  return {
+    position, rowPosition: row.position, rtPosition: rt.position,
+    payout: payoutFor('0715', d5518, 'roll', 1, 'big', rt.position),
+    covered: coveredNumbers(rt).length,
+    slipCost: slipCost(rt),
+    psCost: portfolioStats([rt]).cost,
+    replayStake: replay({ entries: [rt], draws: [d5518] }).perEntry[0].staked,
+  };
+});
+check('T4 D1 finite JSON-safe invalid Roll positions (4, -2, 1.5) stay as-is and round-trip priced 0',
+  t4FiniteRows.every(x => x.rowPosition === x.position && x.rtPosition === x.position
+    && x.payout === 0 && x.covered === 0 && x.slipCost === 0 && x.psCost === 0 && x.replayStake === 0),
+  JSON.stringify(t4FiniteRows));
+check('T4 D1 null/omitted Roll positions still emit slot 0 and valid 0..3 positions stay unchanged',
+  replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position: null }], draws: [d5518] }).perEntry[0].position === 0
+  && replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1 }], draws: [d5518] }).perEntry[0].position === 0
+  && [0, 1, 2, 3].every(p => replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position: p }], draws: [d5518] }).perEntry[0].position === p),
+  JSON.stringify({
+    null: replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position: null }], draws: [d5518] }).perEntry[0].position,
+    omitted: replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1 }], draws: [d5518] }).perEntry[0].position,
+  }));
+
+// D2/D4 — planner contract: MAX_DP_BUDGET = 100000; optimal is true only when
+// the bounded whole-unit EV DP actually ran (max_ev within the cap), false for
+// the heuristic modes and the over-cap greedy fallback; over-cap results
+// disclose `fallback: 'rate-first-greedy'`.
+const t4SmallCands = [
+  { number: '1234', betType: 'ordinary', pool: 'big' },
+  { number: '5678', betType: 'ibet', pool: 'small' },
+];
+const t4CapIn = plan({ budget: 100000, candidates: t4SmallCands, mode: 'max_ev' });
+const t4CapOver = plan({ budget: 100001, candidates: t4SmallCands, mode: 'max_ev' });
+check('T4 D2/D4 cap boundary: max_ev at MAX_DP_BUDGET (100000) ran the DP (optimal=true, fallback=null) while 100001 uses the greedy fallback',
+  t4CapIn.optimal === true && t4CapIn.fallback === null
+  && t4CapIn.cost <= t4CapIn.budget && t4CapIn.unspent === t4CapIn.budget - t4CapIn.cost
+  && t4CapIn.allocation.every(a => Number.isInteger(a.stake) && a.stake >= 1)
+  && t4CapOver.optimal === false && t4CapOver.fallback === 'rate-first-greedy'
+  && t4CapOver.cost <= t4CapOver.budget && t4CapOver.unspent === t4CapOver.budget - t4CapOver.cost,
+  JSON.stringify({
+    in: { optimal: t4CapIn.optimal, fallback: t4CapIn.fallback, cost: t4CapIn.cost, unspent: t4CapIn.unspent },
+    over: { optimal: t4CapOver.optimal, fallback: t4CapOver.fallback, cost: t4CapOver.cost, unspent: t4CapOver.unspent },
+  }));
+
+const t4GreedyCands = [
+  { number: '2021', betType: 'system', pool: 'big' },       // $12 unit
+  { number: '0437', betType: 'roll', pool: 'big' },         // $10 unit
+  { number: '5219', betType: 'ordinary', pool: 'small' },   // $1 unit
+];
+const t4UnitCost = (a) => slipCost({ betType: a.betType, number: a.number, stake: 1, drawDays: 1, position: a.position });
+const t4OverA = plan({ budget: 100001, candidates: t4GreedyCands, mode: 'max_ev' });
+const t4OverB = plan({ budget: 100001, candidates: [...t4GreedyCands].reverse(), mode: 'max_ev' });
+check('T4 D2/D4 over-cap max_ev allocation is whole units, cost <= budget, unspent = budget - cost, and stats agree',
+  t4OverA.optimal === false && t4OverA.fallback === 'rate-first-greedy' && t4OverA.budget === 100001
+  && t4OverA.allocation.length > 0
+  && t4OverA.allocation.every(a => Number.isInteger(a.stake) && a.stake >= 1
+    && a.cost === a.stake * t4UnitCost(a))
+  && t4OverA.cost === t4OverA.allocation.reduce((s, a) => s + a.cost, 0)
+  && t4OverA.cost <= t4OverA.budget && t4OverA.unspent === t4OverA.budget - t4OverA.cost,
+  JSON.stringify({ alloc: t4OverA.allocation, cost: t4OverA.cost, unspent: t4OverA.unspent }));
+check('T4 D2/D4 over-cap max_ev greedy fallback is deterministic and candidate-order independent',
+  JSON.stringify(t4OverA.allocation) === JSON.stringify(t4OverB.allocation)
+  && t4OverA.ev === t4OverB.ev && t4OverA.unspent === t4OverB.unspent,
+  JSON.stringify({ a: t4OverA.allocation, b: t4OverB.allocation }));
+
+const t4HeurModes = ['max_hit', 'min_variance', 'spread'];
+const t4HeurResults = t4HeurModes.map(mode => plan({ budget: 25, candidates: t4GreedyCands, mode }));
+check('T4 D2/D4 heuristic modes report optimal=false and fallback=null; max_hit note/blurb stay pinned',
+  t4HeurResults.every((r, i) => r.mode === t4HeurModes[i] && r.optimal === false && r.fallback === null
+    && r.note === MODES[t4HeurModes[i]].blurb
+    && r.cost === r.allocation.reduce((s, a) => s + a.cost, 0)
+    && r.unspent === r.budget - r.cost)
+  && MODES.max_hit.label.includes('heuristic') && /not a proven maximum/i.test(MODES.max_hit.blurb),
+  JSON.stringify(t4HeurResults.map(r => ({ mode: r.mode, optimal: r.optimal, fallback: r.fallback }))));
+
+check('T4 D4 max_ev blurb matches the bounded whole-unit DP across numbers/entries and the over-cap greedy fallback',
+  /whole-unit/i.test(MODES.max_ev.blurb)
+  && /across numbers and entries/i.test(MODES.max_ev.blurb)
+  && !/never splits the budget/i.test(MODES.max_ev.blurb)
+  && /100,000/.test(MODES.max_ev.blurb)
+  && /rate-first greedy fallback/i.test(MODES.max_ev.blurb),
+  MODES.max_ev.blurb);
+
+const t4BadModes = ['constructor', 'toString', 'hasOwnProperty', '__proto__', 'bogus', null, undefined, 123, {}, ['max_ev']];
+check('T4 D4 prototype-key and non-string modes fall back to max_hit with the max_hit note (own-key string modes still accepted)',
+  t4BadModes.every(m => {
+    const r = plan({ budget: 5, candidates: [{ number: '1234', betType: 'ordinary', pool: 'big' }], mode: m });
+    return r.mode === 'max_hit' && r.note === MODES.max_hit.blurb && r.optimal === false && r.fallback === null;
+  })
+  && plan({ budget: 1, candidates: [{ number: '1234', betType: 'ordinary', pool: 'big' }], mode: 'max_ev' }).mode === 'max_ev',
+  JSON.stringify(t4BadModes.map(m => plan({ budget: 5, candidates: [{ number: '1234', betType: 'ordinary', pool: 'big' }], mode: m }).mode)));
+
+// B11 — portfolioStats per-draw contract: `cost` sums each original entry's
+// slipCost including its drawDays, while ev/sd/pAnyPrize/distinctNumbers
+// describe ONE draw with all supplied entries; order-independent; the merge
+// key normalizes drawDays the same way slipCost does so entries differing only
+// in drawDays stay distinct rather than collapsing.
+const t4PerDrawA = portfolioStats([
+  { ...duplicateBig, drawDays: 2 },
+  { ...duplicateBig, drawDays: 4 },
+]);
+const t4PerDrawB = portfolioStats([
+  { ...duplicateBig, drawDays: 4 },
+  { ...duplicateBig, drawDays: 2 },
+]);
+check('T4 B11 portfolioStats per-draw contract: $1×2d + $1×4d costs $6, per-draw EV stays 2 × 0.659, SD matches the $2 single-day entry, order-independent',
+  t4PerDrawA.cost === 6 && t4PerDrawB.cost === 6
+  && close(t4PerDrawA.ev, 2 * 0.659, 1e-12)
+  && close(t4PerDrawA.sd, psDouble.sd, 1e-12) && close(t4PerDrawA.sd, 48.57, 0.005)
+  && t4PerDrawA.distinctNumbers === 1 && t4PerDrawA.pAnyPrize === ps.pAnyPrize
+  && t4PerDrawA.ev === t4PerDrawB.ev && t4PerDrawA.sd === t4PerDrawB.sd
+  && t4PerDrawA.pAnyPrize === t4PerDrawB.pAnyPrize && t4PerDrawA.distinctNumbers === t4PerDrawB.distinctNumbers,
+  JSON.stringify({ a: t4PerDrawA, b: t4PerDrawB }));
+const t4DaysMixedAbsent = portfolioStats([
+  { ...duplicateBig, drawDays: 2 },
+  { ...duplicateBig },
+  { ...duplicateBig, drawDays: undefined },
+]);
+check('T4 B11 portfolioStats normalizes absent/undefined drawDays to 1 (cost $2 + $1 + $1 = $4, per-draw EV 3 × 0.659, SD matches the $3 single-day entry)',
+  t4DaysMixedAbsent.cost === 4 && close(t4DaysMixedAbsent.ev, 3 * 0.659, 1e-12)
+  && close(t4DaysMixedAbsent.sd, portfolioStats([{ ...duplicateBig, stake: 3 }]).sd, 1e-12)
+  && close(t4DaysMixedAbsent.sd, 3 * 24.2841, 0.01),
+  JSON.stringify(t4DaysMixedAbsent));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {

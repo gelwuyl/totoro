@@ -5,12 +5,19 @@
 // the SAME pool lands within ±0.7% of its pool rate — whole-dollar rounding in
 // the published tables). What the modes legitimately change is the SHAPE of
 // the outcome distribution — how often you win something, and how big the
-// swings are. The modes are bounded heuristics (greedy + local improvement),
-// not proven global optima.
-// Engine-only API today: consumed by scripts/test-engines.mjs; no UI component
-// mounts plan() yet (recorded deferral).
+// swings are. max_hit, min_variance and spread are bounded heuristics (greedy
+// + local improvement) on truthful objective proxies, not proven global
+// optima. max_ev runs a bounded whole-unit EV DP (exact within
+// MAX_DP_BUDGET) and falls back to rate-first greedy above the cap.
+// Engine-only API: consumed by scripts/test-engines.mjs; no UI component
+// mounts plan() yet — accepted deferral (wiring the planner into a UI would be
+// a new feature, out of scope for the deferred-minors sweep).
 
 import { slipCost, portfolioStats, expectedValue, ibetGroup, permCount, coveredNumbers } from './betMath.js';
+
+// max_ev budgets above this fall back to rate-first greedy (the DP's O(budget
+// × candidates) table would otherwise be unbounded).
+const MAX_DP_BUDGET = 100000;
 
 // Pool precedence when two candidates tie on score, cost and number: Big first.
 const POOL_RANK = { big: 0, small: 1 };
@@ -19,7 +26,7 @@ export const MODES = {
   max_ev: {
     id: 'max_ev',
     label: 'Max expected value',
-    blurb: 'Puts the whole budget on the highest expected-value-per-$1 entry first — as whole stake units in rank order, then the next-best rate that still fits. In 4D every bet type within the same pool lands within ±0.7% of that pool\'s EV per $1 (whole-dollar rounding in the published tables), so the choice reduces to the Big pool\'s 65.9¢ vs the Small pool\'s 58.0¢ per $1; the mode never splits the budget across numbers to chase coverage.',
+    blurb: 'Solves a bounded whole-unit knapsack over the ranked candidates: each whole stake unit is a ticket at its own EV per $1, and the DP may allocate across numbers and entries (any whole units of any candidate) to maximise total expected value within the budget. In 4D every bet type within the same pool lands within ±0.7% of that pool\'s EV per $1 (whole-dollar rounding in the published tables), so the choice mostly reduces to the Big pool\'s 65.9¢ vs the Small pool\'s 58.0¢ per $1 — though whole-unit fitting can still prefer a larger ticket at the same rate (e.g. a $12 system alone over a $10 roll plus small units). Exact within a 100,000-unit budget; above that a rate-first greedy fallback runs (reported as optimal false, fallback rate-first-greedy).',
   },
   max_hit: {
     id: 'max_hit',
@@ -43,8 +50,10 @@ export const MODES = {
 // generated set). `budget` is per draw, whole dollars.
 export function plan({ budget, candidates, mode = 'max_hit' }) {
   // Unknown objective modes fall back to the default instead of crashing on
-  // MODES[mode].blurb after scoring every candidate zero.
-  const safeMode = MODES[mode] ? mode : 'max_hit';
+  // MODES[mode].blurb after scoring every candidate zero. Own-key string
+  // lookup only: prototype keys ('constructor', 'toString', '__proto__', …)
+  // and non-strings are not modes.
+  const safeMode = typeof mode === 'string' && Object.hasOwn(MODES, mode) ? mode : 'max_hit';
   const rawBudget = Number(budget);
   const b = Number.isFinite(rawBudget) ? Math.max(0, Math.round(rawBudget)) : 0;
   const scored = candidates
@@ -53,8 +62,13 @@ export function plan({ budget, candidates, mode = 'max_hit' }) {
     .map(c => ({ ...c, score: scoreEntry(c, safeMode) }));
 
   // Rank: best first. Ties broken by cheaper cost, then bet type, pool (Big
-  // before Small), number and roll position — deterministic and independent of
-  // candidate input order even when two pools tie on score.
+  // before Small), number and roll position — a deterministic order independent
+  // of candidate input order even when two pools tie on score. max_ev's DP
+  // iterates this ranked list at each spend level and keeps the first candidate
+  // that strictly beats (beyond EPS) the incumbent, reconstructing from the
+  // stored pick chain; equal-EV allocations are not tie-broken beyond that
+  // ranked iteration. The over-cap greedy fallback consumes candidates in this
+  // same ranked order.
   scored.sort((a, b2) => b2.score - a.score || a.cost - b2.cost
     || String(a.betType).localeCompare(String(b2.betType))
     || (POOL_RANK[a.pool] ?? 2) - (POOL_RANK[b2.pool] ?? 2)
@@ -81,6 +95,11 @@ export function plan({ budget, candidates, mode = 'max_hit' }) {
   const allocation = [];
   const taken = [];
   let left = b;
+  // optimal is true only when the bounded whole-unit EV DP actually ran
+  // (max_ev within MAX_DP_BUDGET); heuristic modes and the over-cap max_ev
+  // greedy fallback report false. Over-cap max_ev also discloses the fallback.
+  let optimal = false;
+  let fallback = null;
   if (safeMode === 'max_ev') {
     // EV is linear in stake at each entry's own rate, so the maximal allocation
     // is an unbounded knapsack over whole stake units: choose non-negative
@@ -90,8 +109,6 @@ export function plan({ budget, candidates, mode = 'max_hit' }) {
     // plus two $1 Small units at 58.0¢/$1). DP over whole-dollar spend keeps
     // ranked-candidate order for ties; budgets beyond MAX_DP_BUDGET fall back
     // to the rate-first unit greedy.
-    const MAX_DP_BUDGET = 100000;
-    let solved = false;
     if (b <= MAX_DP_BUDGET) {
       const dp = new Array(b + 1).fill(-1);
       const pick = new Array(b + 1).fill(-1);
@@ -121,9 +138,9 @@ export function plan({ budget, candidates, mode = 'max_hit' }) {
         }
         left = b - bestX;
       }
-      solved = true;
-    }
-    if (!solved) {
+      optimal = true;
+    } else {
+      fallback = 'rate-first-greedy';
       for (const c of scored) {
         if (c.cost <= 0 || left < c.cost) continue;
         const take = Math.floor(left / c.cost);
@@ -331,7 +348,8 @@ export function plan({ budget, candidates, mode = 'max_hit' }) {
     unspent: left,
     allocation,
     ...stats,
-    optimal: false, // bounded heuristic search, not a proven global optimum
+    optimal, // true only when the bounded whole-unit EV DP actually ran
+    fallback, // 'rate-first-greedy' when over-cap max_ev used the fallback, else null
     note: MODES[safeMode].blurb,
     honestLine: `${rtpCents === null ? 'Nothing is staked yet' : `This allocation returns ${rtpCents.toFixed(1)}¢ per $1 on average`} — Big-pool tickets return 65.9¢/$1 and Small-pool 58.0¢/$1 (every bet type within a pool stays within ±0.7% of its pool rate from published-table rounding). Modes only change the shape of the outcomes, never the odds.`,
   };
