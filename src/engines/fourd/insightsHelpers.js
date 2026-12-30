@@ -2,19 +2,22 @@
 // harness can pin near-share classification, p-value formatting, fairness
 // scopes and mobile inline-drawer host selection.
 
-// The recurrence hero opens the displayed exact/family subject. Only the
-// overview may fall back to the window leader; a focus without a representative
-// exact/family has no target and is disabled rather than changing subjects.
-export function heroExactCardTarget({ linkedFocus, heroExact, heroFamily, topExact }) {
+// The recurrence hero opens the displayed exact/family subject, read from the
+// linked focus itself so the card's label and its click target cannot disagree.
+// Only the overview may fall back to the window leader; a focus without a
+// representative exact has no target and is disabled rather than changing
+// subjects (the card renders `heroFamily` only for a family focus, never as a
+// last-resort target for another focus kind).
+export function heroExactCardTarget({ linkedFocus, topExact }) {
+  const heroExact = linkedFocus?.exact || null;
+  const heroFamily = linkedFocus?.family || null;
   const target = linkedFocus?.focusKind === 'family' && heroFamily
     ? { kind: 'family', key: heroFamily.familyKey }
     : heroExact
       ? { kind: 'exact', key: heroExact.number }
       : !linkedFocus?.isFocused && topExact
         ? { kind: 'exact', key: topExact.number }
-        : heroFamily
-          ? { kind: 'family', key: heroFamily.familyKey }
-          : null;
+        : null;
   return { disabled: target === null, target };
 }
 

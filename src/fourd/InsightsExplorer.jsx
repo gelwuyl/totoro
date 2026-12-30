@@ -1477,7 +1477,7 @@ export default function InsightsExplorer({
 
   const heroExact = linkedFocus?.exact || null;
   const heroFamily = linkedFocus?.family || null;
-  const heroExactCard = heroExactCardTarget({ linkedFocus, heroExact, heroFamily, topExact });
+  const heroExactCard = heroExactCardTarget({ linkedFocus, topExact });
   const heroRoll = linkedFocus?.roll || null;
   const heroStructure = linkedFocus?.structure || null;
   const highlightDigits = linkedFocus?.highlightDigits || NO_HIGHLIGHTS;

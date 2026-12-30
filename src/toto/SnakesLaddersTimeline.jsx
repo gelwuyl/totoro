@@ -10,9 +10,9 @@
 import React, { useEffect, useMemo, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { computeLookbackRows, drawPool, MAX_K } from '../engines/toto/lookback.js';
-import { timelineInspectorState } from './timelineInspector.js';
 import {
   adjacentMatchedBalls, consumeSelectionRevision, effectiveChainLookbackK, nearestLagMap, showTimelineBody,
+  timelineInspectorState,
 } from './timelineInspector.js';
 
 const PAGE_STEP = 25;

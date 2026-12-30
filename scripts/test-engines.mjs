@@ -787,7 +787,7 @@ check('timeline inspector state: explicit selection outside the filter keeps the
 // (helper import, chain/top-slot/close-label placement, explicit-selection
 // block) which has no pure seam because the Node harness renders no JSX.
 check('timeline component wires the state helper: chain rendering is independent of selectedRow; top slot and close label come from the helper',
-  timelineSrc.includes("import { timelineInspectorState } from './timelineInspector.js';")
+  /import\s*\{[^}]*\btimelineInspectorState\b[^}]*\}\s*from\s*'\.\/timelineInspector\.js';/.test(timelineSrc)
   && timelineSrc.includes('timelineInspectorState({')
   && timelineSrc.includes('{chainActive ? (() => {')
   && timelineSrc.includes('{mobileTopSlot && !isDesktop ? <div ref={setMobileInspectorSlot} /> : null}')
@@ -3171,6 +3171,12 @@ const wheelIndependentLowerBound = (t, m) => {
   const perLine = subsets.filter((s) => s.filter((x) => wheelRepresentativeLine.includes(x)).length >= t).length;
   return { total: subsets.length, perLine, lowerBound: Math.ceil(subsets.length / perLine) };
 };
+// Inclusion oracle note: the candidate lines below come from buildCoveringWheel
+// itself (coveringLineCount delegates to the same solver), so this is NOT
+// independent stake discovery. What IS independent is the brute-force check
+// that those emitted lines cover every m-subset at threshold t — paired with
+// the lower-bound exclusions and the stake bounds, a faked `verified` flag or a
+// stake that disagrees with the emitted line count fails these checks.
 const wheelIndependentCoverProof = (t, m) => {
   const lines = buildCoveringWheel(wheel12, t, m, wheelChartCap).lines;
   const validLine = (line) => Array.isArray(line) && line.length === 6
@@ -3206,7 +3212,7 @@ check('wheelCoverageCurves(pool12) uses lower bounds only for over-cap exclusion
     return point.stake >= lb && point.stake <= wheelChartCap;
   })),
   JSON.stringify({ pairs: wheelCurvePairs, stakes: wheelCurves.map(curve => [curve.t, curve.points.map(point => [point.m, point.stake])]) }));
-check('wheelCoverageCurves(pool12) included (t,m) pairs are independently verified full m-subset covers matching each published stake',
+check('wheelCoverageCurves(pool12) published pairs equal the solver-emitted line sets that independently pass brute-force m-subset coverage at the published stake',
   sameArr(wheelCurvePairs, wheelProvenPairs)
   && wheelCurves.every(curve => curve.points.every(point => {
     const proof = wheelProofByPair.get(`${curve.t}:${point.m}`);
@@ -3231,8 +3237,10 @@ const wheelComplementaryCovered = (m) => {
   return subsets.every((subset) => wheelComplementaryLines.some((line) =>
     subset.filter((x) => line.includes(x)).length >= 3));
 };
-check('pool12 complementary-halves construction independently covers every 5- and 6-subset at t=3 while one line cannot',
+check('pool12 complementary-halves construction independently covers every 5- and 6-subset at t=3 and a concrete one-line witness misses each half',
   wheelComplementaryCovered(5) && wheelComplementaryCovered(6)
+  && [5, 6].every((m) => [0, 1].every((half) => wheelSubsetsOfSize(m).some((subset) =>
+    subset.every((x) => !wheelComplementaryLines[half].includes(x)))))
   && wheelIndependentLowerBound(3, 5).lowerBound === 2
   && wheelIndependentLowerBound(3, 6).lowerBound === 2
   && wheelSubsetsOfSize(5).length === 792 && wheelSubsetsOfSize(6).length === 924,
@@ -3405,16 +3413,14 @@ check('T1 overview keeps independent window leaders and no match badge while foc
 // acquire the unrelated overview leader (7777) when its hero card is clicked.
 const t1ZeroPair = deriveLinkedFocusSummary({ kind: 'pair', key: '09' }, t1FocusAnalysis);
 const t1ZeroHeroTargets = [t1ZeroPosition, t1ZeroDigit, t1ZeroPair].map(linkedFocus => heroExactCardTarget({
-  linkedFocus, heroExact: linkedFocus.exact, heroFamily: linkedFocus.family,
-  topExact: t1FocusAnalysis.exactNumbers[0],
+  linkedFocus, topExact: t1FocusAnalysis.exactNumbers[0],
 }));
 check('T1 heroExactCardTarget disables zero-hit digitPos, digit and pair focus instead of targeting the window leader',
   t1ZeroHeroTargets.every(card => card.disabled === true && card.target === null),
   JSON.stringify(t1ZeroHeroTargets));
 
 const t1OverviewHeroTarget = heroExactCardTarget({
-  linkedFocus: { isFocused: false }, heroExact: null, heroFamily: null,
-  topExact: { number: '7777' },
+  linkedFocus: { isFocused: false }, topExact: { number: '7777' },
 });
 const t1MissingFocusHeroTarget = heroExactCardTarget({ topExact: { number: '7777' } });
 const t1EmptyHeroTarget = heroExactCardTarget({ linkedFocus: { isFocused: false } });
@@ -3425,28 +3431,22 @@ check('T1 heroExactCardTarget keeps the overview topExact fallback enabled and d
   && t1EmptyHeroTarget.disabled === true && t1EmptyHeroTarget.target === null,
   JSON.stringify({ overview: t1OverviewHeroTarget, missing: t1MissingFocusHeroTarget, empty: t1EmptyHeroTarget }));
 
-const t1ExactHeroTarget = heroExactCardTarget({
-  linkedFocus: t1FocusedSummaries[0], heroExact: { number: '1234' },
-  heroFamily: { familyKey: '1234' }, topExact: { number: '7777' },
+const t1ExactHeroTarget = heroExactCardTarget({ linkedFocus: t1FocusedSummaries[0], topExact: { number: '7777' } });
+const t1FamilyHeroTarget = heroExactCardTarget({ linkedFocus: t1FocusedSummaries[1], topExact: { number: '7777' } });
+const t1UnobservedExactFocus = deriveLinkedFocusSummary({ kind: 'exact', key: '0000' }, t1FocusAnalysis);
+const t1UnobservedExactHeroTarget = heroExactCardTarget({ linkedFocus: t1UnobservedExactFocus, topExact: { number: '7777' } });
+// Round-2 review: the card renders a family subject only for a family focus, so
+// a non-family focus must never target a stray family when its exact is null.
+const t1StrayFamilyHeroTarget = heroExactCardTarget({
+  linkedFocus: { isFocused: true, focusKind: 'pair', exact: null, family: { familyKey: '1234' } },
+  topExact: { number: '7777' },
 });
-const t1FamilyHeroTarget = heroExactCardTarget({
-  linkedFocus: t1FocusedSummaries[1], heroExact: { number: '4321' },
-  heroFamily: { familyKey: '1234' }, topExact: { number: '7777' },
-});
-const t1FamilyOnlyHeroTarget = heroExactCardTarget({
-  linkedFocus: { isFocused: true, focusKind: 'pair' }, heroExact: null,
-  heroFamily: { familyKey: '1234' }, topExact: { number: '7777' },
-});
-const t1UnobservedExactHeroTarget = heroExactCardTarget({
-  linkedFocus: { isFocused: true, focusKind: 'exact' }, heroExact: { number: '0000', hits: 0 },
-  heroFamily: null, topExact: { number: '7777' },
-});
-check('T1 heroExactCardTarget opens the focused exact or family, including family-only and unobserved exact subjects',
+check('T1 heroExactCardTarget opens the focused exact or family (derived summaries incl. unobserved exact) and never falls back to a stray family',
   t1ExactHeroTarget.disabled === false && t1ExactHeroTarget.target.kind === 'exact' && t1ExactHeroTarget.target.key === '1234'
   && t1FamilyHeroTarget.disabled === false && t1FamilyHeroTarget.target.kind === 'family' && t1FamilyHeroTarget.target.key === '1234'
-  && t1FamilyOnlyHeroTarget.disabled === false && t1FamilyOnlyHeroTarget.target.kind === 'family' && t1FamilyOnlyHeroTarget.target.key === '1234'
-  && t1UnobservedExactHeroTarget.disabled === false && t1UnobservedExactHeroTarget.target.kind === 'exact' && t1UnobservedExactHeroTarget.target.key === '0000',
-  JSON.stringify([t1ExactHeroTarget, t1FamilyHeroTarget, t1FamilyOnlyHeroTarget, t1UnobservedExactHeroTarget]));
+  && t1UnobservedExactHeroTarget.disabled === false && t1UnobservedExactHeroTarget.target.kind === 'exact' && t1UnobservedExactHeroTarget.target.key === '0000'
+  && t1StrayFamilyHeroTarget.disabled === true && t1StrayFamilyHeroTarget.target === null,
+  JSON.stringify([t1ExactHeroTarget, t1FamilyHeroTarget, t1UnobservedExactHeroTarget, t1StrayFamilyHeroTarget]));
 
 // Source wiring only (no JSX renderer in Node): the button and click handler
 // must share the behavior-tested target decision, with no inline fallback.
@@ -3454,7 +3454,7 @@ const t1HeroCardStart = insightsSrc.indexOf('aria-label="Linked focus cards"');
 const t1HeroCardEnd = insightsSrc.indexOf('</button>', t1HeroCardStart);
 const t1HeroCardSource = insightsSrc.slice(t1HeroCardStart, t1HeroCardEnd);
 check('T1 recurrence hero button shares heroExactCardTarget for disabled state and clicks with no inline topExact fallback',
-  insightsSrc.includes('const heroExactCard = heroExactCardTarget({ linkedFocus, heroExact, heroFamily, topExact });')
+  insightsSrc.includes('const heroExactCard = heroExactCardTarget({ linkedFocus, topExact });')
   && t1HeroCardSource.includes('disabled={heroExactCard.disabled}')
   && t1HeroCardSource.includes("onClick={() => handleHeroCardClick('recurrence', heroExactCard.target)}")
   && !t1HeroCardSource.includes('const target =') && !t1HeroCardSource.includes('topExact.number'),
@@ -4090,14 +4090,14 @@ const t4BoxedBigRows = [new Number(0), 0n].map((position) => {
   const row = rt.perEntry[0];
   return {
     position: label,
-    rowPosition: row.position, rtPosition: row.position,
+    rowPosition: row.position,
     payout: payoutFor('0715', d5518, 'roll', 1, 'big', row.position),
     covered: coveredNumbers(row).length, slipCost: slipCost(row),
     psCost: portfolioStats([row]).cost, replayStake: replay({ entries: [row], draws: [d5518] }).perEntry[0].staked,
   };
 });
 check('T4 D1 boxed Number(0) and BigInt Roll positions emit sentinel -1 and JSON round-trip priced 0',
-  t4BoxedBigRows.every(x => !x.error && x.rowPosition === -1 && x.rtPosition === -1
+  t4BoxedBigRows.every(x => !x.error && x.rowPosition === -1
     && x.payout === 0 && x.covered === 0 && x.slipCost === 0
     && x.psCost === 0 && x.replayStake === 0),
   JSON.stringify(t4BoxedBigRows));

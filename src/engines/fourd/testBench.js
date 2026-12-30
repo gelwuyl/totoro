@@ -40,10 +40,10 @@ export function replay({ entries, draws, excludeSweep = false }) {
       // numbers from the row itself (same contract as plan() allocations).
       // A rejected invalid position is preserved as-is (never normalised to
       // slot 0), so re-feeding this row keeps it priced at 0 everywhere —
-      // except non-finite numbers (NaN, ±Infinity), which JSON.stringify turns
-      // into null and rollPosition(null) reads as slot 0. Emit the JSON-safe
-      // invalid sentinel -1 for those so a JSON round-trip cannot revive the
-      // roll as priced position 0; -1 is still invalid to rollPosition.
+      // except values JSON cannot round-trip safely (NaN/±Infinity become
+      // null = slot 0, boxed numbers become plain numbers, BigInt/symbols/
+      // functions throw or vanish). jsonSafeRollPosition emits the invalid
+      // sentinel -1 for those; JSON-safe invalid primitives stay as-is.
       ...(e.betType === 'roll'
         ? { position: invalidRoll ? jsonSafeRollPosition(e.position) : rollPosition(e.position) }
         : {}),
