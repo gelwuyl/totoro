@@ -26,6 +26,15 @@
 // rounded to 5 decimals (scripts/signal_lab.py base_ll).
 export const UNIFORM_4D_LOG_LOSS = Math.log(10);
 
+// Publisher v2 numeric constants (scripts/signal_lab.py): the baseline is
+// round(ln 10, 5); scored probabilities are floored at 1e-12 so the raw model
+// log-loss is at most -ln(1e-12) = ln(1e12); liftPct is round(lift, 3).
+const PUBLISHER_BASELINE_5DP = 2.30259;
+const PUBLISHER_MAX_RAW_LOSS = Math.log(1e12);
+const PUBLISHER_MAX_MODEL_LOSS_5DP = Number(PUBLISHER_MAX_RAW_LOSS.toFixed(5));
+const onDecimalGrid = (value, scale) => Number.isFinite(value)
+  && Math.abs(value * scale - Math.round(value * scale)) <= 1e-6;
+
 // The publisher always emits these three models (3 models x 4 digit positions).
 const REQUIRED_MODELS = ['frequency', 'markov', 'mlp'];
 
@@ -91,14 +100,25 @@ export function validateReport(report) {
     // liftPct 0.001, whose raw lift is at most 0.000438% and rounds to zero).
     let liftOk;
     if (!legacyReport && metricOk) {
+      // The publisher can only emit baseline 2.30259, a 5-decimal model loss
+      // no larger than the 1e-12 probability floor allows, and a 3-decimal
+      // liftPct; reject values off those grids so no impossible tuple slips
+      // through via rounding slack. The endpoint check is cushion-free: an
+      // on-grid liftPct must sit inside [liftMin, liftMax] expanded by exactly
+      // its own 3-decimal rounding half-ulp, never the next decimal value.
+      need(b.metric.baseline === PUBLISHER_BASELINE_5DP,
+        `battery[${i}] ${label}: v2 baseline must equal the publisher's rounded ln(10) (2.30259)`);
+      need(onDecimalGrid(b.metric.model, 1e5) && b.metric.model <= PUBLISHER_MAX_MODEL_LOSS_5DP,
+        `battery[${i}] ${label}: v2 model log-loss must be a 5-decimal value within the publisher's probability floor`);
       const unroundedBaseline = Math.log(10);
-      const rawLossHigh = b.metric.model + 0.000005;
+      const rawLossHigh = Math.min(PUBLISHER_MAX_RAW_LOSS, b.metric.model + 0.000005);
       const rawLossLow = Math.max(0, b.metric.model - 0.000005);
       const liftMin = 100 * (1 - rawLossHigh / unroundedBaseline);
       const liftMax = 100 * (1 - rawLossLow / unroundedBaseline);
-      liftOk = Number.isFinite(b.liftPct) && Number.isFinite(liftMin) && Number.isFinite(liftMax)
-        && b.liftPct + 0.0005 + 1e-9 >= liftMin
-        && b.liftPct - 0.0005 - 1e-9 <= liftMax;
+      liftOk = Number.isFinite(b.liftPct) && onDecimalGrid(b.liftPct, 1000)
+        && Number.isFinite(liftMin) && Number.isFinite(liftMax)
+        && b.liftPct - 0.0005 <= liftMax
+        && b.liftPct + 0.0005 >= liftMin;
     } else {
       // Publisher rounding budget for legacy reports: model/baseline are
       // rounded to 5 decimals (half-ulp 5e-6) and liftPct to 3 decimals

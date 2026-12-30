@@ -4552,7 +4552,7 @@ const overflowLiftReport = liftReportFor(v2GoodReport, ['frequency', 'markov', '
   metric: { metricName: 'log-loss', model: 2e306, baseline: 2.30259 },
   liftPct: 1, fdrQ: 0.01, verdict: 'suspicious',
 })), 'suspicious');
-check('overflowing lift range (model 2e306) rejects the tuple instead of accepting any lift',
+check('extreme model loss (2e306) rejects the tuple instead of accepting any lift',
   !overflowLiftReport.ok && overflowLiftReport.errors.some(e => e.includes('liftPct')),
   JSON.stringify(overflowLiftReport.errors));
 
@@ -4569,6 +4569,50 @@ check('v2 requires testSteps for both empty-battery and full-battery shapes; leg
   && !validateReport(fullNoSteps).ok && validateReport(fullNoSteps).errors.some(e => e.includes('testSteps'))
   && validateReport(legacyLowNoSteps).ok,
   JSON.stringify({ low: validateReport(lowNoSteps).errors, full: validateReport(fullNoSteps).errors, legacy: validateReport(legacyLowNoSteps).errors }));
+
+// Round-7 review: v2 requires on-grid publisher values (baseline 2.30259,
+// 5-decimal model loss capped by the 1e-12 probability floor, 3-decimal
+// liftPct) and checks liftPct against the rounding bucket with no slack into
+// the next decimal.
+const v2OffGridLift = liftReportFor(v2GoodReport, liftBattery(0.0004, 2.30258, 0.01, 'suspicious'), 'suspicious');
+const v2NextDecimal = liftReportFor(v2GoodReport, liftBattery(-77.614, 4.08973), 'no-edge');
+const v2InBucket = liftReportFor(v2GoodReport, liftBattery(-77.615, 4.08973), 'no-edge');
+check('v2 rejects off-grid liftPct (0.0004) and the next-decimal lift outside the bucket (4.08973 cannot emit -77.614), accepts -77.615',
+  !v2OffGridLift.ok && v2OffGridLift.errors.some(e => e.includes('liftPct'))
+  && !v2NextDecimal.ok && v2NextDecimal.errors.some(e => e.includes('liftPct'))
+  && v2InBucket.ok,
+  JSON.stringify({ offGrid: v2OffGridLift.errors, next: v2NextDecimal.errors, inBucket: v2InBucket.errors }));
+const v2MetricFor = (model, baseline, liftPct) => liftReportFor(v2GoodReport, ['frequency', 'markov', 'mlp'].map((name) => ({
+  ...liftRoundingEntry(liftPct, model, baseline), name,
+})));
+const badBaseline = v2MetricFor(2.30259, 2.3035, 0);
+const offGridModel = v2MetricFor(2.3025801, 2.30259, 0);
+const lossAboveFloor = v2MetricFor(30, 2.30259, -1202.883);
+check('v2 rejects publisher-impossible baseline (2.3035), off-grid model loss (2.3025801), and model loss above the 1e-12 floor cap (30)',
+  !badBaseline.ok && badBaseline.errors.some(e => e.includes('baseline'))
+  && !offGridModel.ok && offGridModel.errors.some(e => e.includes('model log-loss'))
+  && !lossAboveFloor.ok && lossAboveFloor.errors.some(e => e.includes('model log-loss'))
+  && validateReport({ ...goodReport, battery: ['frequency', 'markov', 'mlp'].map((name) => ({
+    ...liftRoundingEntry(-1202.883, 30, 2.30259), name })) }).ok,
+  JSON.stringify({ baseline: badBaseline.errors, offGrid: offGridModel.errors, floor: lossAboveFloor.errors }));
+
+// Round-7 review: isolate the cutoff from the draws/steps relation with an
+// empty battery whose (drawsAnalyzed, testSteps) = (90, 30) satisfies the
+// relation; only the <30-step cutoff can reject it.
+const emptyAtCutoff = validateReport({ ...lowDataReport, reportVersion: 2, drawsAnalyzed: 90, testSteps: 30 });
+check('v2 empty battery at (drawsAnalyzed, testSteps) = (90, 30) rejected by the cutoff alone',
+  !emptyAtCutoff.ok && emptyAtCutoff.errors.some(e => e.includes('fewer than 30 testSteps')),
+  JSON.stringify(emptyAtCutoff.errors));
+
+// Round-7 review: separate overflow probe with 1e307 (2e306 now fails v2 grid
+// checks before arithmetic overflow; 1e307 exercises the finiteness guard).
+const overflowLegacyReport = validateReport({ ...goodReport, battery: ['frequency', 'markov', 'mlp'].map((name) => ({
+  ...liftRoundingEntry(1, 1e307, 2.30259, 0.01, 'suspicious'), name })) });
+const overflowV2Report = v2MetricFor(1e307, 2.30259, 1);
+check('overflowing lift range (model 1e307) rejects the tuple in legacy and v2 instead of accepting any lift',
+  !overflowLegacyReport.ok && overflowLegacyReport.errors.some(e => e.includes('liftPct'))
+  && !overflowV2Report.ok && overflowV2Report.errors.some(e => e.includes('model log-loss')),
+  JSON.stringify({ legacy: overflowLegacyReport.errors, v2: overflowV2Report.errors }));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {
