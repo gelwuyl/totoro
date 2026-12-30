@@ -73,3 +73,15 @@ export function consumeSelectionRevision({ selectedDrawNo, lastRevision, revisio
 export function showTimelineBody({ hasAnyWindow, countBasisLength, chainActive }) {
   return !!hasAnyWindow || countBasisLength > 0 || !!chainActive;
 }
+
+// Nearest (smallest-lag) link per ball across a draw's lookback links, used by
+// the Reversed Cards basket view and the inspector chips. On equal lags the
+// first link in `links` order wins (strict < comparison).
+export function nearestLagMap(links) {
+  const map = {};
+  links.forEach((lk) => {
+    const cur = map[lk.num];
+    if (!cur || lk.lag < cur.lag) map[lk.num] = lk;
+  });
+  return map;
+}

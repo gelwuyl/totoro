@@ -209,3 +209,24 @@ export function inlineDrawerState({
     },
   };
 }
+
+// Bet-fit pills shown on each 4D structure card. A single arrangement (4 alike,
+// permCount 1) supports only Ordinary and Roll; System entries / iBet need
+// multiple permutations (Rule 2.5), so they show as unavailable. Every
+// multi-permutation structure (1 pair, 2 pairs, triple, 4 distinct) supports
+// iBet, System N, Ordinary and Roll.
+export function betFitPillsForStructure(permCount) {
+  if (permCount === 1) {
+    return [
+      { label: 'Ord', ok: true },
+      { label: 'Roll', ok: true },
+      { label: 'Sys/iBet: Rule 2.5', ok: false },
+    ];
+  }
+  return [
+    { label: 'iBet', ok: true },
+    { label: `Sys ${permCount}`, ok: true },
+    { label: 'Ord', ok: true },
+    { label: 'Roll', ok: true },
+  ];
+}

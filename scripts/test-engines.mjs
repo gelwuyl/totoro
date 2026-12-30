@@ -16,13 +16,13 @@ import {
   deriveLinkedFocusSummary, pairsOfNumber,
 } from '../src/engines/fourd/drawStats.js';
 import {
-  fairnessScopeLabels, formatPValue, inlineDrawerState, isNearUniform, summarizeFairness,
+  betFitPillsForStructure, fairnessScopeLabels, formatPValue, inlineDrawerState, isNearUniform, summarizeFairness,
 } from '../src/engines/fourd/insightsHelpers.js';
 import fs from 'node:fs';
 import { plan, MODES } from '../src/engines/fourd/budgetPlanner.js';
 import { replay } from '../src/engines/fourd/testBench.js';
 import {
-  timelineInspectorState, adjacentMatchedBalls, consumeSelectionRevision, showTimelineBody,
+  timelineInspectorState, adjacentMatchedBalls, consumeSelectionRevision, showTimelineBody, nearestLagMap,
 } from '../src/toto/timelineInspector.js';
 import {
   legNotOffered, legEmpty, legEntries, legCostPerDraw, legCoveredNumbers,
@@ -34,8 +34,9 @@ import {
 } from '../src/engines/fourd/slip.js';
 import { validateReport, verdictCopy } from '../src/engines/fourd/signalLab.js';
 import {
-  distributeDigitInput, sweepDaysInReplay, isSweepCalendarDay,
+  distributeDigitInput, nextDrawDate, sweepDaysInReplay, isSweepCalendarDay,
 } from '../src/engines/fourd/fourdSlipUi.js';
+import { FOURD_CSV_HEADER, parse4dCsv } from '../src/engines/fourd/fourdCsv.js';
 import { FOURD_SEED_DRAWS } from '../src/fourd/seedDraws.js';
 import {
   isValidDraw as totoIsValidDraw, parseTotoCSV, csvField, drawPool, computeLookbackRows,
@@ -44,7 +45,7 @@ import {
 } from '../src/engines/toto/lookback.js';
 import {
   countCombinations, maxSubsetsCoveredByLine, coveringLineCount, wheelCoverageCurves,
-  buildCoveringWheel, exactHitProbability,
+  buildCoveringWheel, exactHitProbability, overlapPct,
 } from '../src/engines/toto/wheelMath.js';
 
 // Preview-only K=6 module is gitignored. Resolve it dynamically so a clean
@@ -738,11 +739,14 @@ check('max_hit 380-candidate pool stays fast (budget 10 + 50 under 2s, cost inva
   JSON.stringify({ ms: perfMs, b10: [pPerf10.cost, pPerf10.unspent, pPerf10.allocation.length], b50: [pPerf50.cost, pPerf50.unspent, pPerf50.allocation.length] }));
 // Round-32: focused-ball pill counts that ball's echo occurrences (one per
 // lag), matching the chips listed beside it instead of collapsing to 1.
+// Source-string check: echoCount is computed inline inside SnakeRow JSX, and
+// the Node harness has no JSX renderer, so the component source is the only
+// available seam for this render expression.
 const timelineSrc = fs.readFileSync(new URL('../src/toto/SnakesLaddersTimeline.jsx', import.meta.url), 'utf8');
 check('timeline focused-ball echoCount counts that ball\'s echo occurrences',
   /row\.links\.filter\(\(lk\) => lk\.num === focusedBall\)\.length/.test(timelineSrc)
   && !/new Set\(row\.links\.filter/.test(timelineSrc),
-  'source check');
+  'source check (JSX render expression; no JSX renderer in the Node harness)');
 // Round-37/38: the inspector never auto-selects a draw outside the current
 // results, an open Repeat-Chain trace renders and closes independently of draw
 // selection, and the jump affordance belongs to an explicit selection only.
@@ -775,6 +779,10 @@ check('timeline inspector state: explicit selection outside the filter keeps the
   && tiOverview.canJumpToSelected === false && tiOverview.mobileTopSlot === false
   && tiFloorSnakes.selectedRow === row3892 && tiFloorSnakes.selectedVisible === true && tiFloorSnakes.canJumpToSelected === false,
   JSON.stringify({ explicit: [tiExplicitExcluded.canJumpToSelected, tiExplicitExcluded.mobileTopSlot], overview: [tiOverview.selectedRow?.draw.drawNo, tiOverview.canJumpToSelected] }));
+// Source-string check: the selection/jump/trace decisions are covered as
+// behavior above by timelineInspectorState; what remains here is JSX wiring
+// (helper import, chain/top-slot/close-label placement, explicit-selection
+// block) which has no pure seam because the Node harness renders no JSX.
 check('timeline component wires the state helper: chain rendering is independent of selectedRow; top slot and close label come from the helper',
   timelineSrc.includes("import { timelineInspectorState } from './timelineInspector.js';")
   && timelineSrc.includes('timelineInspectorState({')
@@ -784,15 +792,18 @@ check('timeline component wires the state helper: chain rendering is independent
   && timelineSrc.includes('{explicitRow && !selectedVisible && (')
   && !timelineSrc.includes('effectiveFocusedBall !== null && selectedRow')
   && !timelineSrc.includes('filteredRows[0] || viewRows[0]'),
-  'source check');
+  'source check (JSX wiring; decisions covered by timelineInspectorState tests; no JSX renderer in Node)');
 // Round-38 (R2 round-37): the overview hero subtitle appends the tie count
 // independently of the family label (the corrected overview always supplies
 // the exact number's own family, which used to hide the "+N tied" disclosure).
+// Source-string check: the subtitle is a JSX template literal with no pure
+// helper seam; the Node harness cannot render JSX, so the template source is
+// the available check.
 const insightsSrc = fs.readFileSync(new URL('../src/fourd/InsightsExplorer.jsx', import.meta.url), 'utf8');
 check('insights hero subtitle appends the overview tie count independently of the family label',
   insightsSrc.includes("${heroFamily ? ` · Fam ${heroFamily.familyKey}` : ''}${!linkedFocus?.isFocused && topExactTied > 1 ? ` · +${topExactTied - 1} tied` : ''}")
   && !insightsSrc.includes("${heroFamily ? ` · Fam ${heroFamily.familyKey}` : (!linkedFocus?.isFocused"),
-  'source check');
+  'source check (JSX template copy; no pure seam and no JSX renderer in the Node harness)');
 // Regression (critic finding 2): min_variance ranks by SD PER DOLLAR — a $24
 // System entry (exact SD ≈ 118.83 → 4.95/$) must outscore a $1 Ordinary (SD 24.28/$).
 const pMinVar = plan({
@@ -3118,9 +3129,65 @@ const wheelKnown = wheelT5.points[0];
 check('wheelCoverageCurves exact-hit probabilities match hypergeometric; known m=6 point 924/13983816 (<0.1%)',
   wheelProbOk && close(wheelKnown.exactHitProbability, 924 / 13983816, 1e-15)
   && wheelKnown.exactHitProbability < 0.001 && wheelKnown.exactHitProbability > 0);
-check('wheelCoverageCurves every point stake comes from coveringLineCount (shared helper)',
-  wheelCurves.every(curve => curve.points.every(point =>
-    point.stake === coveringLineCount(wheel12, curve.t, point.m, 120))));
+// B10 (T6): independent oracle for the pool-12 coverage chart. Nothing in these
+// two checks calls coveringLineCount or buildCoveringWheel: the expected facts
+// are derived by brute-force subset enumeration and a hand-proven construction.
+//
+// Lower-bound + omission rule (cap 120). A 6-number line in a 12-number pool
+// covers the same number of m-subsets with >=t overlap regardless of which line
+// it is (relabelling symmetry), so one representative line {1..6} is counted
+// against every m-subset of 1..12:
+//   t=5,m=5: a line covers exactly the C(6,5)=6 five-subsets inside it;
+//            C(12,5)=792 total -> ceil(792/6)=132 > 120 -> must be omitted.
+//   t=6,m=6: a line covers only itself; C(12,6)=924 -> 924 > 120 -> omitted
+//            (so the t=6 curve is empty).
+// Every published point must have stake >= its lower bound, and exactly the
+// (t,m) pairs whose lower bound fits under the cap must appear on the chart.
+const wheelSubsetsOfSize = (m) => {
+  const out = [];
+  (function pick(start, k, acc) {
+    if (k === 0) { out.push(acc.slice()); return; }
+    for (let i = start; i <= 12 - k + 1; i++) {
+      acc.push(i);
+      pick(i + 1, k - 1, acc);
+      acc.pop();
+    }
+  })(1, m, []);
+  return out;
+};
+const wheelRepresentativeLine = [1, 2, 3, 4, 5, 6];
+const wheelIndependentLowerBound = (t, m) => {
+  const subsets = wheelSubsetsOfSize(m);
+  const perLine = subsets.filter((s) => s.filter((x) => wheelRepresentativeLine.includes(x)).length >= t).length;
+  return { total: subsets.length, perLine, lowerBound: Math.ceil(subsets.length / perLine) };
+};
+const wheelCurvePairs = wheelCurves.flatMap(curve => curve.points.map(point => `${curve.t}:${point.m}`));
+const wheelExpectedPairs = [];
+for (let t = 3; t <= 6; t++) {
+  for (let m = t; m <= 6; m++) {
+    if (wheelIndependentLowerBound(t, m).lowerBound <= 120) wheelExpectedPairs.push(`${t}:${m}`);
+  }
+}
+check('wheelCoverageCurves(pool12) obeys the independent lower-bound + omission rule (omits (5,5) LB 132 and (6,6) LB 924)',
+  wheelIndependentLowerBound(5, 5).lowerBound === 132
+  && wheelIndependentLowerBound(6, 6).lowerBound === 924
+  && wheelCurves.every(curve => curve.points.every(point =>
+    wheelIndependentLowerBound(curve.t, point.m).lowerBound <= 120
+    && point.stake >= wheelIndependentLowerBound(curve.t, point.m).lowerBound))
+  && sameArr(wheelCurvePairs, wheelExpectedPairs),
+  JSON.stringify({ pairs: wheelCurvePairs, expected: wheelExpectedPairs }));
+
+// Complementary-halves construction: split 1..12 into L1={1..6} and L2={7..12}.
+// Any 5- or 6-subset S of 1..12 has |S∩L1| + |S∩L2| = |S|, so one half holds at
+// least ceil(|S|/2) = 3 of S -> two lines (L1, L2) cover every 5- and 6-subset
+// with t=3. One line cannot: the opposite half contains an m-subset with 0
+// overlap with it. The optimum is therefore exactly 2 lines for (t=3,m=5) and
+// (t=3,m=6); the chart must publish stake 2 for both.
+const wheelT3Points = wheelCurves.find(curve => curve.t === 3).points;
+const wheelT3Optimal = wheelT3Points.filter(point => point.m === 5 || point.m === 6).map(point => point.stake);
+check('wheelCoverageCurves(pool12) publishes the provably optimal 2-line stake for (t=3,m=5) and (t=3,m=6)',
+  wheelT3Optimal.length === 2 && wheelT3Optimal.every(stake => stake === 2),
+  JSON.stringify(wheelT3Points.map(point => [point.m, point.stake])));
 check('exactHitProbability helper matches hypergeometric and the curve points (shared by summary card + chart)',
   close(exactHitProbability(12, 6), 924 / 13983816, 1e-15)
   && exactHitProbability(12, 6) < 0.001 && exactHitProbability(6, 3) > 0
@@ -3167,10 +3234,6 @@ check('buildCoveringWheel(pool 12, 6, 6, 300): valid lower-bound refusal (verifi
   && wheelT6Build.totalCases === 924 && wheelT6Build.minLinesNeeded === 924
   && wheelT6Build.uncoveredCount === 924 && wheelT6Build.cap === 300,
   JSON.stringify(wheelT6Build));
-
-check('wheelCoverageCurves(pool12) every point stake === buildCoveringWheel(pool, t, m, 120).lineCount',
-  wheelCurves.every(curve => curve.points.every(point =>
-    point.stake === buildCoveringWheel(wheel12, curve.t, point.m, 120).lineCount)));
 
 check('buildCoveringWheel feasible counts match coveringLineCount (4 / 12 / 8)',
   [[7, 3, 3, 4], [9, 4, 4, 12], [12, 3, 4, 8]].every(([n, t, m, expected]) => {
@@ -3565,6 +3628,10 @@ const t2ResetBlock = (() => {
   const end = timelineSrc.indexOf('}, [selectionResetRevision]);', start);
   return start >= 0 && end > start ? timelineSrc.slice(start, end) : '';
 })();
+// Source-string check: the reset decision itself is covered as behavior above
+// by consumeSelectionRevision; this check pins the JSX effect/prop wiring
+// (which component bumps the revision, the prop name, no remount key, the
+// Clear-filter jump sequence). JSX effects cannot run in the Node harness.
 check('T2 selection revision wiring: analyzer bumps it only in the KPI jump and passes it as a prop; timeline consumes it before paint without remounting or closing the Repeat-Chain',
   /const handleSelectMatchFilter = \(matchNum\) => \{\s*setHistorySelectionRevision\(\(rev\) => rev \+ 1\);/.test(analyzerSrc)
   && analyzerSrc.includes('selectionResetRevision={historySelectionRevision}')
@@ -3581,6 +3648,8 @@ check('T2 selection revision wiring: analyzer bumps it only in the KPI jump and 
 
 // C2 — Adjacent-mode wording says "previous loaded draw" everywhere (no
 // contiguity promise); the old drawNo-1 phrasing is gone.
+// Source-string check: user-facing JSX copy has no runnable pure seam (the
+// Node harness cannot render JSX), so the component source is the available check.
 check('T2 adjacent wording uses previous loaded draw across chip, inspector, Pair Echoes and card copy',
   timelineSrc.includes('#D ⬅ prev loaded')
   && timelineSrc.includes('Adjacent mode: compared with the single previous loaded draw · ')
@@ -3597,6 +3666,8 @@ check('T2 adjacent wording uses previous loaded draw across chip, inspector, Pai
 // B3 — Window K pills exist only where lookbackK applies (not adjacent mode);
 // switching revMode never touches lookbackK, so the analyzer-owned value is
 // retained. Empty-match copy is mode-aware.
+// Source-string check: JSX conditional visibility and the analyzer-owned
+// useState pair have no pure seam in Node (no JSX renderer, no component state).
 check('T2 Window K pills are hidden in adjacent mode (K value retained) and the empty-match copy is mode-aware',
   timelineSrc.includes('{!adjacentMode && (')
   && timelineSrc.includes("adjacentMode ? 'No balls matched the previous loaded draw.' : 'None in this window.'")
@@ -3633,16 +3704,21 @@ check('T2 adjacentMatchedBalls compares with the single previous loaded draw (no
   && t2Adj95Bonus.length === 0
   && adjacentMatchedBalls({ draw: t2AdjDraws[0], priorDraws: [] }, true).length === 0,
   JSON.stringify({ bonus: t2Adj100Bonus, noBonus: t2Adj100NoBonus, k1Matched: t2AdjRowsK1[0].matched, d97: t2Adj97Bonus, floor: t2Adj95Bonus }));
+// Source-string check: adjacentMatchedBalls behavior is covered above; the
+// remaining assertion is component wiring (every view calls the shared helper
+// and no inline duplicate remains) with no JSX seam in Node.
 check('T2 ReversedCard and the adjacent-mode counts/inspector share the one adjacentMatchedBalls helper',
   !timelineSrc.includes('adjacentMatchedOf')
   && (timelineSrc.match(/adjacentMatchedBalls\(/g) || []).length >= 4
   && !/drawPool\(d, includeBonus\)\.filter/.test(timelineSrc),
-  'source check (component wiring; match behavior covered above)');
+  'source check (component wiring; match behavior covered above; no JSX renderer in Node)');
 
 // D3 — one-draw history gate. With one loaded draw there is no comparison
 // window and, after clearing the search, no filterable row; an open
 // Repeat-Chain trace (focusedBall) must still render and be closeable, while
 // the not-enough-history banner stays when neither a comparison nor a trace exists.
+// showTimelineBody is tested as behavior here; the two timelineSrc assertions
+// are a source-string wiring check (no JSX renderer in the Node harness).
 check('T2 one-draw history gate renders an open Repeat-Chain trace but keeps the banner when neither comparison nor trace exists',
   showTimelineBody({ hasAnyWindow: false, countBasisLength: 0, chainActive: true }) === true
   && showTimelineBody({ hasAnyWindow: false, countBasisLength: 0, chainActive: false }) === false
@@ -3708,6 +3784,8 @@ const t2ParseEnd = analyzerSrc.indexOf('const handleFileUpload', t2ParseStart);
 const t2ParseBlock = t2ParseStart >= 0 && t2ParseEnd > t2ParseStart ? analyzerSrc.slice(t2ParseStart, t2ParseEnd) : '';
 const t2UploadEnd = analyzerSrc.indexOf('const exportToCSV', t2ParseEnd);
 const t2UploadBlock = t2ParseEnd >= 0 && t2UploadEnd > t2ParseEnd ? analyzerSrc.slice(t2ParseEnd, t2UploadEnd) : '';
+// Source-string check: JSX handler wiring has no pure seam in Node (no JSX
+// renderer, no textarea events); parser semantics are covered by parseTotoCSV tests.
 check('T2 CSV paste box loads only on the explicit button (no per-keystroke parse, no mid-edit navigation)',
   analyzerSrc.includes('onChange={(e) => setCsvRawText(e.target.value)}')
   && !analyzerSrc.includes('setCsvRawText(e.target.value); parseCSVData')
@@ -3717,6 +3795,8 @@ check('T2 CSV paste box loads only on the explicit button (no per-keystroke pars
   && t2UploadBlock.includes('parseCSVData(content);')
   && t2UploadBlock.includes('setCsvRawText(content);'),
   'source check (JSX handler wiring; parser semantics unchanged and covered by parseTotoCSV tests)');
+// Source-string check: the state-setter ordering inside parseCSVData and the
+// banner placement are JSX/component state, with no pure helper seam in Node.
 check('T2 CSV load with zero valid rows keeps the previous dataset and stays put; partial errors surface outside the Data tab',
   t2ParseBlock.length > 0
   && t2ParseBlock.indexOf('setCsvError(errors[errors.length - 1]);') >= 0
@@ -3728,6 +3808,8 @@ check('T2 CSV load with zero valid rows keeps the previous dataset and stays put
   'source check (parseCSVData ordering and banner placement have no pure seam)');
 
 // C4 — stale activeTab comment corrected; the three lookback K states remain.
+// Source-string check: a comment-only correction and three useState declarations
+// have no runtime seam in Node (no JSX component state).
 check('T2 activeTab comment lists the real tabs while the three lookback K states stay intact',
   analyzerSrc.includes("// 'overview', 'planner', 'data'")
   && !analyzerSrc.includes("// 'overview', 'history', 'planner', 'stats', 'data'")
@@ -3742,6 +3824,8 @@ check('T2 activeTab comment lists the real tabs while the three lookback K state
 // by overflow) and pointer cursors.
 const t2TabStrip = analyzerSrc.slice(analyzerSrc.indexOf('overflow-x-auto pb-1'), analyzerSrc.indexOf('{syncMessage && activeTab !=='));
 const t2ChainList = timelineSrc.slice(timelineSrc.indexOf('max-h-72 overflow-y-auto'), timelineSrc.indexOf('{closeTraceLabel}'));
+// Source-string check: Tailwind classes are JSX styling with no pure seam in
+// Node; the live keyboard-focus check is deferred to the fresh verifier.
 check('T2 overflow strips: desktop tab buttons and Repeat-Chain entries carry inset focus rings and pointer affordance',
   (t2TabStrip.match(/focus-visible:ring-inset/g) || []).length === 3
   && (t2TabStrip.match(/cursor-pointer/g) || []).length === 3
@@ -3921,6 +4005,145 @@ check('T4 B11 portfolioStats normalizes absent/undefined drawDays to 1 (cost $2 
   && close(t4DaysMixedAbsent.sd, portfolioStats([{ ...duplicateBig, stake: 3 }]).sd, 1e-12)
   && close(t4DaysMixedAbsent.sd, 3 * 24.2841, 0.01),
   JSON.stringify(t4DaysMixedAbsent));
+
+// ===========================================================================
+// Deferred-minors T6 (#23) — JSX helper coverage closure (B9)
+// ===========================================================================
+console.log('\n== Deferred-minors T6: extracted JSX helper behavior tests ==');
+
+// betFitPillsForStructure: the structure card's bet-fit rule. A single
+// arrangement (permCount 1, 4 alike) cannot support System/iBet (Rule 2.5) —
+// only Ordinary and Roll; every multi-permutation structure lists iBet,
+// System N, Ordinary and Roll in order.
+const t6Perm1 = betFitPillsForStructure(1);
+const t6Perm6 = betFitPillsForStructure(6);
+const t6Perm12 = betFitPillsForStructure(12);
+const t6Perm24 = betFitPillsForStructure(24);
+const t6PillSig = (pills) => pills.map(p => `${p.label}:${p.ok}`).join('|');
+check('T6 betFitPillsForStructure: permCount 1 shows Ord/Roll only with Sys/iBet Rule 2.5 flagged unavailable; multi-permutation structures show iBet, Sys N, Ord, Roll',
+  t6PillSig(t6Perm1) === 'Ord:true|Roll:true|Sys/iBet: Rule 2.5:false'
+  && [6, 12, 24].every((n, i) => t6PillSig([t6Perm6, t6Perm12, t6Perm24][i]) === `iBet:true|Sys ${n}:true|Ord:true|Roll:true`),
+  JSON.stringify([t6Perm1, t6Perm6, t6Perm12, t6Perm24]));
+
+// nearestLagMap: picks the smallest-lag link for each ball across a row's
+// lookback links; equal lags keep the first link in order.
+const t6Lag2 = { num: 6, lag: 2, drawNo: 100 };
+const t6Lag1 = { num: 6, lag: 1, drawNo: 99 };
+const t6Lag7 = { num: 7, lag: 3, drawNo: 98 };
+const t6Lag7b = { num: 7, lag: 4, drawNo: 97 };
+const t6LagTie1 = { num: 8, lag: 2, drawNo: 1 };
+const t6LagTie2 = { num: 8, lag: 2, drawNo: 2 };
+const t6LagMap = nearestLagMap([t6Lag2, t6Lag1, t6Lag7, t6Lag7b, t6LagTie1, t6LagTie2]);
+const t6LagEmpty = nearestLagMap([]);
+check('T6 nearestLagMap keeps the nearest (smallest-lag) link per ball, first link on equal lags, and returns an empty map for no links',
+  t6LagMap[6] === t6Lag1 && t6LagMap[7] === t6Lag7 && t6LagMap[8] === t6LagTie1
+  && Object.keys(t6LagMap).length === 3
+  && Object.keys(t6LagEmpty).length === 0,
+  JSON.stringify(t6LagMap));
+
+// overlapPct: exact hypergeometric overlap model. Independent oracle:
+// - the probability mass over all k sums to 100% for a 6-ball and 7-ball set;
+// - P(all s match) = 1 / C(49,s) -> 100/13983816 (s=6) and 100/85900584 (s=7);
+// - P(exactly k of a 6-ball set match) = C(6,k)*C(43,6-k)/C(49,6)*100, e.g.
+//   k=1: 6*962598*100/13983816; k=0: 6096454*100/13983816.
+const t6OverlapSum6 = [0, 1, 2, 3, 4, 5, 6].reduce((sum, k) => sum + overlapPct(k, 6), 0);
+const t6OverlapSum7 = [0, 1, 2, 3, 4, 5, 6, 7].reduce((sum, k) => sum + overlapPct(k, 7), 0);
+check('T6 overlapPct matches the exact hypergeometric overlap model (mass sums to 100%, hand-computed k=0/k=1/all-match points)',
+  Math.abs(t6OverlapSum6 - 100) < 1e-9
+  && Math.abs(t6OverlapSum7 - 100) < 1e-9
+  && Math.abs(overlapPct(6, 6) - 100 / 13983816) < 1e-12
+  && Math.abs(overlapPct(7, 7) - 100 / 85900584) < 1e-12
+  && Math.abs(overlapPct(1, 6) - (6 * 962598 * 100) / 13983816) < 1e-9
+  && Math.abs(overlapPct(0, 6) - (6096454 * 100) / 13983816) < 1e-9
+  && overlapPct(7, 6) === 0,
+  JSON.stringify({ sum6: t6OverlapSum6, sum7: t6OverlapSum7, all6: overlapPct(6, 6), k1: overlapPct(1, 6), k0: overlapPct(0, 6) }));
+
+// nextDrawDate: 4D cadence is Wed/Sat/Sun, no cut-off (today on a draw day is
+// today). Fixed calendar oracles: Tue 29 Dec 2026 -> Wed 30 Dec 2026 (not
+// today, not Sweep: date 30 > 7); Wed 30 Dec 2026 -> today; Thu 31 Dec 2026 ->
+// Sat 02 Jan 2027; Sun 03 Jan 2027 -> today; Mon 04 Jan 2027 -> first Wed 06
+// Jan 2027 (today false, Sweep true: Wednesday with date <= 7).
+const t6Date = (y, m, d) => new Date(y, m - 1, d);
+const t6NextTue = nextDrawDate(t6Date(2026, 12, 29));
+const t6NextWed = nextDrawDate(t6Date(2026, 12, 30));
+const t6NextThu = nextDrawDate(t6Date(2026, 12, 31));
+const t6NextSun = nextDrawDate(t6Date(2027, 1, 3));
+const t6NextMon = nextDrawDate(t6Date(2027, 1, 4));
+const t6NextFirstWed = nextDrawDate(t6Date(2027, 1, 6));
+check('T6 nextDrawDate follows the Wed/Sat/Sun 4D cadence, marks today on draw days and sweeps first-Wednesday draws',
+  t6NextTue.label === '30 Dec 2026' && t6NextTue.today === false && t6NextTue.sweep === false
+  && t6NextWed.label === '30 Dec 2026' && t6NextWed.today === true && t6NextWed.sweep === false
+  && t6NextThu.label === '02 Jan 2027' && t6NextThu.today === false && t6NextThu.sweep === false
+  && t6NextSun.label === '03 Jan 2027' && t6NextSun.today === true && t6NextSun.sweep === false
+  && t6NextMon.label === '06 Jan 2027' && t6NextMon.today === false && t6NextMon.sweep === true
+  && t6NextFirstWed.label === '06 Jan 2027' && t6NextFirstWed.today === true && t6NextFirstWed.sweep === true,
+  JSON.stringify({ tue: t6NextTue, wed: t6NextWed, thu: t6NextThu, sun: t6NextSun, mon: t6NextMon, firstWed: t6NextFirstWed }));
+
+// parse4dCsv: 4D CSV import parser. Independent header literal spelled out in
+// the test (26 columns: drawNo,date,isSweepDay, three prize columns, s1..s10,
+// c1..c10); rows are built from scratch, never from the production header.
+const t6CsvHeader = 'drawNo,date,isSweepDay,d1st,d2nd,d3rd,'
+  + Array.from({ length: 10 }, (_, i) => `s${i + 1}`).join(',') + ','
+  + Array.from({ length: 10 }, (_, i) => `c${i + 1}`).join(',');
+const t6CsvRow = (drawNo, date, sweep, first) => [
+  drawNo, date, sweep, first, '5678', '9012',
+  ...Array(10).fill('1111'), ...Array(10).fill('2222'),
+].join(',');
+check('T6 parse4dCsv header constant matches the parse_4d.py schema and canonical header row validates',
+  FOURD_CSV_HEADER.join(',') === t6CsvHeader
+  && t6CsvHeader.split(',').length === 26,
+  t6CsvHeader);
+const t6CsvOk = parse4dCsv(`${t6CsvHeader}\n${t6CsvRow(9001, '08 Nov 2026', 'true', '1234')}`);
+check('T6 parse4dCsv accepts the canonical header and returns the validated draw with all prizes',
+  t6CsvOk.error === null && t6CsvOk.skipped === 0 && t6CsvOk.duplicates === 0
+  && t6CsvOk.draws.length === 1
+  && t6CsvOk.draws[0].drawNo === 9001 && t6CsvOk.draws[0].date === '08 Nov 2026'
+  && t6CsvOk.draws[0].isSweepDay === true
+  && t6CsvOk.draws[0]['1st'] === '1234' && t6CsvOk.draws[0].starter.length === 10
+  && t6CsvOk.draws[0].starter[0] === '1111' && t6CsvOk.draws[0].consolation[9] === '2222',
+  JSON.stringify({ ...t6CsvOk, draws: t6CsvOk.draws.length }));
+
+const t6CsvCaseHeader = 'DRAWNO,"Date",ISSweepDay,D1ST,d2nd,d3rd,'
+  + Array.from({ length: 10 }, (_, i) => `S${i + 1}`).join(',') + ','
+  + Array.from({ length: 10 }, (_, i) => `C${i + 1}`).join(',');
+const t6CsvCase = parse4dCsv(`${t6CsvCaseHeader}\n${t6CsvRow(9002, '08 Nov 2026', 'false', '0000')}`);
+const t6CsvNoHeader = parse4dCsv(t6CsvRow(9003, '08 Nov 2026', 'false', '0715'));
+check('T6 parse4dCsv accepts a case-varied quoted header and headerless data rows',
+  t6CsvCase.error === null && t6CsvCase.draws.length === 1 && t6CsvCase.draws[0].drawNo === 9002
+  && t6CsvNoHeader.error === null && t6CsvNoHeader.draws.length === 1 && t6CsvNoHeader.draws[0].drawNo === 9003,
+  JSON.stringify({ case: t6CsvCase.error, headerless: t6CsvNoHeader.error }));
+
+const t6CsvBadHeader = parse4dCsv(`${t6CsvHeader.replace('d1st', 'first')}\n${t6CsvRow(9004, '08 Nov 2026', 'false', '1234')}`);
+const t6CsvGarbage = parse4dCsv(`nonsense\n${t6CsvRow(9005, '08 Nov 2026', 'false', '1234')}`);
+const t6CsvEmpty = parse4dCsv('');
+const t6CsvHeaderOnly = parse4dCsv(t6CsvHeader);
+check('T6 parse4dCsv rejects a renamed header, garbage first cell, empty input and header-only input with its documented errors',
+  t6CsvBadHeader.draws.length === 0 && t6CsvBadHeader.error === `CSV header must be ${t6CsvHeader}.`
+  && t6CsvGarbage.draws.length === 0
+  && t6CsvGarbage.error === `CSV must start with the header ${t6CsvHeader} or with draw rows (drawNo first).`
+  && t6CsvEmpty.error === 'CSV needs a header and at least one draw row.'
+  && t6CsvHeaderOnly.error === 'CSV needs a header and at least one draw row.',
+  JSON.stringify({ badHeader: t6CsvBadHeader.error, garbage: t6CsvGarbage.error, empty: t6CsvEmpty.error, headerOnly: t6CsvHeaderOnly.error }));
+
+const t6CsvMixed = parse4dCsv([
+  t6CsvHeader,
+  t6CsvRow(9010, '08 Nov 2026', 'false', '1234'),
+  t6CsvRow(9010, '08 Nov 2026', 'false', '9999'),
+  [9011, '08 Nov 2026', '1', '1234', '5678', '9012', ...Array(10).fill('1111'), ...Array(10).fill('2222')].join(','),
+  [9012, 'not-a-date', 'false', '1234', '5678', '9012', ...Array(10).fill('1111'), ...Array(10).fill('2222')].join(','),
+  [9013, '08 Nov 2026', 'false', '1234', '5678'].join(','),
+].join('\n'));
+const t6CsvNoValid = parse4dCsv([
+  t6CsvHeader,
+  [9014, 'not-a-date', 'false', '1234', '5678', '9012', ...Array(10).fill('1111'), ...Array(10).fill('2222')].join(','),
+].join('\n'));
+check('T6 parse4dCsv counts duplicate draw numbers and skipped rows (bad sweep flag/date/column count) and errors when no row is valid',
+  t6CsvMixed.error === null && t6CsvMixed.draws.length === 1 && t6CsvMixed.draws[0].drawNo === 9010
+  && t6CsvMixed.draws[0]['1st'] === '1234'
+  && t6CsvMixed.duplicates === 1 && t6CsvMixed.skipped === 3
+  && t6CsvNoValid.draws.length === 0 && t6CsvNoValid.skipped === 1
+  && t6CsvNoValid.error === 'No valid 4D draw rows found. Expected the parse_4d.py schema: drawNo,date,isSweepDay,d1st,d2nd,d3rd,s1..s10,c1..c10.',
+  JSON.stringify({ mixed: { draws: t6CsvMixed.draws.length, skipped: t6CsvMixed.skipped, duplicates: t6CsvMixed.duplicates, error: t6CsvMixed.error }, noValid: { skipped: t6CsvNoValid.skipped, error: t6CsvNoValid.error } }));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {

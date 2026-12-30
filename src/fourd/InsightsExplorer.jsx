@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { validateReport, verdictCopy, liftCopy } from '../engines/fourd/signalLab.js';
 import { NUMBER_SPACE } from '../engines/fourd/constants.js';
 import {
+  betFitPillsForStructure,
   fairnessScopeLabels,
   formatPValue,
   inlineDrawerState,
@@ -1257,22 +1258,6 @@ function EvidenceInspector({
       <BetTradeoffsBlock sampleNumber={tradeoffSample} />
     </div>
   );
-}
-
-function betFitPillsForStructure(permCount) {
-  if (permCount === 1) {
-    return [
-      { label: 'Ord', ok: true },
-      { label: 'Roll', ok: true },
-      { label: 'Sys/iBet: Rule 2.5', ok: false },
-    ];
-  }
-  return [
-    { label: 'iBet', ok: true },
-    { label: `Sys ${permCount}`, ok: true },
-    { label: 'Ord', ok: true },
-    { label: 'Roll', ok: true },
-  ];
 }
 
 // ---------- Main Explorer ----------

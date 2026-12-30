@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 
 import { isValidDraw, parseTotoCSV, csvField } from './engines/toto/lookback.js';
-import { countCombinations, buildCoveringWheel, wheelCoverageCurves, exactHitProbability } from './engines/toto/wheelMath.js';
+import { countCombinations, buildCoveringWheel, wheelCoverageCurves, exactHitProbability, overlapPct } from './engines/toto/wheelMath.js';
 import PanelErrorBoundary from './toto/PanelErrorBoundary.jsx';
 import SnakesLaddersTimeline from './toto/SnakesLaddersTimeline.jsx';
 import RollingBasketHeatmap from './toto/RollingBasketHeatmap.jsx';
@@ -667,10 +667,7 @@ const BASE_HISTORICAL_DRAWS = [
 
 
 
-// Exact overlap probability (%) between two independent draws from the 49-ball
-// pool for an s-ball set (6 main, or 7 with the bonus ball — both mechanisms
-// are hypergeometric(s, k)). Shared by the overview cards and the match chart.
-const overlapPct = (k, s) => (countCombinations(s, k) * countCombinations(49 - s, s - k) / countCombinations(49, s)) * 100;
+// overlapPct (exact hypergeometric overlap probability) now lives in ./engines/toto/wheelMath.js (shared pure engine).
 
 const formatTheoryPct = (p) => (p >= 0.01 ? `${p.toFixed(2)}%` : '<0.01%');
 

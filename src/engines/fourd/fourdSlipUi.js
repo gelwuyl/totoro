@@ -1,6 +1,7 @@
 // fourdSlipUi — pure UI helpers for the 4D planner's slip surfaces:
 //   - distributeDigitInput: digit-box paste/typed/IME distribution
 //   - sweepDaysInReplay: Sweep-day count over the replay's draw basis
+//   - nextDrawDate: next 4D draw-day (Wed/Sat/Sun) label, today and Sweep flags
 // Kept dependency-free (no React/JSX) so the Node engine harness can test
 // the decision-rich behavior directly.
 
@@ -29,6 +30,26 @@ export function isSweepCalendarDay(dateStr) {
   }
   if (!d || Number.isNaN(d.getTime())) return false;
   return d.getDay() === 3 && d.getDate() <= 7;
+}
+
+// Next draw-day from the 4D cadence (Wed/Sat/Sun — matches the archive's
+// dates). Deliberately NO cut-off time: the exact sales cut-off is not
+// hardcoded anywhere in this app, so "today on a draw day" simply says today.
+// `isSweep` defaults to the pure calendar mirror; the UI passes DigitBox's
+// isSweepDay so production keeps one calendar source.
+export function nextDrawDate(from = new Date(), isSweep = isSweepCalendarDay) {
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const DAY = 24 * 60 * 60 * 1000;
+  const start = new Date(from.getFullYear(), from.getMonth(), from.getDate());
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(start.getTime() + i * DAY);
+    const wd = d.getDay(); // 0 Sun · 3 Wed · 6 Sat
+    if (wd === 0 || wd === 3 || wd === 6) {
+      const label = `${String(d.getDate()).padStart(2, '0')} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+      return { label, today: i === 0, sweep: isSweep(label) };
+    }
+  }
+  return null;
 }
 
 // Sweep days included in the archive replay, counted over the SAME draw basis

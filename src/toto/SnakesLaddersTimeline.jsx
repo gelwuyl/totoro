@@ -11,7 +11,9 @@ import React, { useEffect, useMemo, useLayoutEffect, useRef, useState } from 're
 import { createPortal } from 'react-dom';
 import { computeLookbackRows, drawPool, MAX_K } from '../engines/toto/lookback.js';
 import { timelineInspectorState } from './timelineInspector.js';
-import { adjacentMatchedBalls, consumeSelectionRevision, showTimelineBody } from './timelineInspector.js';
+import {
+  adjacentMatchedBalls, consumeSelectionRevision, nearestLagMap, showTimelineBody,
+} from './timelineInspector.js';
 
 const PAGE_STEP = 25;
 
@@ -36,14 +38,6 @@ const ballBandClass = (num) => {
 
 const clampNum = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const plural = (n, word) => (n === 1 ? word : word === 'echo' ? 'echoes' : `${word}s`);
-const nearestLagMap = (links) => {
-  const map = {};
-  links.forEach((lk) => {
-    const cur = map[lk.num];
-    if (!cur || lk.lag < cur.lag) map[lk.num] = lk;
-  });
-  return map;
-};
 
 const sepCls = 'w-px h-6 bg-slate-700 mx-0.5 shrink-0';
 

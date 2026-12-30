@@ -1,4 +1,4 @@
-// Shared covering-wheel math for the TOTO analyzer and its design preview.
+// Shared covering-wheel and hypergeometric math for the TOTO analyzer and its design preview.
 // Zero React / DOM dependencies.
 
 export function countCombinations(a, b) {
@@ -135,6 +135,13 @@ export function coveringLineCount(pool, t, m, cap = 300) {
 export function exactHitProbability(n, m) {
   if (m < 0 || m > 6 || m > n) return 0;
   return (countCombinations(n, m) * countCombinations(49 - n, 6 - m)) / countCombinations(49, 6);
+}
+
+// Exact overlap probability (%) between two independent draws from the 49-ball
+// pool for an s-ball set (6 main, or 7 with the bonus ball — both mechanisms
+// are hypergeometric(s, k)). Shared by the overview cards and the match chart.
+export function overlapPct(k, s) {
+  return (countCombinations(s, k) * countCombinations(49 - s, s - k) / countCombinations(49, s)) * 100;
 }
 
 // Coverage curves for the chart: for each t in 3..6, sweep m from t..min(6, n)
