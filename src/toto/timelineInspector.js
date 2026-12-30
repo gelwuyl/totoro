@@ -50,6 +50,12 @@ export function adjacentMatchedBalls(row, includeBonus) {
   return drawPool(row.draw, includeBonus).filter((n) => prevPool.includes(n));
 }
 
+// Repeat-Chain gap highlighting follows the active comparison basis, not the
+// analyzer's stored basket K when adjacent mode compares one previous draw.
+export function effectiveChainLookbackK(lookbackK, adjacentMode) {
+  return adjacentMode ? 1 : lookbackK;
+}
+
 // Selection-reset revision seam (KPI-only). The analyzer's KPI jump bumps a
 // monotonic token; a strictly newer revision resets the explicit draw
 // selection, even when the filter value itself did not change (repeated clicks

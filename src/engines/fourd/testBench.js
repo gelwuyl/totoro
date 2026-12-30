@@ -91,11 +91,14 @@ function entryCostPerDraw(entry) {
 }
 
 // Replay rows must survive JSON serialisation without an invalid Roll turning
-// into slot 0: JSON.stringify(NaN/Infinity/-Infinity) gives null, and
-// rollPosition(null) means slot 0. Non-finite numeric positions become the
-// JSON-safe invalid sentinel -1; every other invalid position (4, -2, 1.5, …)
-// is already JSON-safe and is preserved as-is. The shared rollPosition
-// validator is unchanged (null/omitted still mean slot 0).
+// into slot 0: JSON.stringify(NaN/Infinity/-Infinity) gives null, boxed
+// Number(0) serialises as 0, and BigInt makes JSON.stringify throw. Every
+// non-JSON-safe invalid position becomes the invalid sentinel -1; finite
+// numbers and strings/booleans already round-trip to invalid values and are
+// preserved as-is. The shared rollPosition validator is unchanged
+// (null/omitted still mean slot 0).
 function jsonSafeRollPosition(position) {
-  return typeof position === 'number' && !Number.isFinite(position) ? -1 : position;
+  if (typeof position === 'number' && Number.isFinite(position)) return position;
+  if (typeof position === 'string' || typeof position === 'boolean') return position;
+  return -1;
 }

@@ -16,13 +16,13 @@ import {
   deriveLinkedFocusSummary, pairsOfNumber,
 } from '../src/engines/fourd/drawStats.js';
 import {
-  betFitPillsForStructure, fairnessScopeLabels, formatPValue, inlineDrawerState, isNearUniform, summarizeFairness,
+  betFitPillsForStructure, fairnessScopeLabels, formatPValue, heroExactCardTarget, inlineDrawerState, isNearUniform, summarizeFairness,
 } from '../src/engines/fourd/insightsHelpers.js';
 import fs from 'node:fs';
 import { plan, MODES } from '../src/engines/fourd/budgetPlanner.js';
 import { replay } from '../src/engines/fourd/testBench.js';
 import {
-  timelineInspectorState, adjacentMatchedBalls, consumeSelectionRevision, showTimelineBody, nearestLagMap,
+  timelineInspectorState, adjacentMatchedBalls, consumeSelectionRevision, effectiveChainLookbackK, showTimelineBody, nearestLagMap,
 } from '../src/toto/timelineInspector.js';
 import {
   legNotOffered, legEmpty, legEntries, legCostPerDraw, legCoveredNumbers,
@@ -34,8 +34,11 @@ import {
 } from '../src/engines/fourd/slip.js';
 import { validateReport, verdictCopy } from '../src/engines/fourd/signalLab.js';
 import {
-  distributeDigitInput, nextDrawDate, sweepDaysInReplay, isSweepCalendarDay,
+  distributeDigitInput, nextDrawDate, sweepDaysInReplay,
 } from '../src/engines/fourd/fourdSlipUi.js';
+import {
+  isSweepDay, parseLocalDate,
+} from '../src/engines/fourd/sweepDay.js';
 import { FOURD_CSV_HEADER, parse4dCsv } from '../src/engines/fourd/fourdCsv.js';
 import { FOURD_SEED_DRAWS } from '../src/fourd/seedDraws.js';
 import {
@@ -3129,11 +3132,9 @@ const wheelKnown = wheelT5.points[0];
 check('wheelCoverageCurves exact-hit probabilities match hypergeometric; known m=6 point 924/13983816 (<0.1%)',
   wheelProbOk && close(wheelKnown.exactHitProbability, 924 / 13983816, 1e-15)
   && wheelKnown.exactHitProbability < 0.001 && wheelKnown.exactHitProbability > 0);
-// B10 (T6): independent oracle for the pool-12 coverage chart. Nothing in these
-// two checks calls coveringLineCount or buildCoveringWheel: the expected facts
-// are derived by brute-force subset enumeration and a hand-proven construction.
+// B10 (T6): independent oracle for the pool-12 coverage chart.
 //
-// Lower-bound + omission rule (cap 120). A 6-number line in a 12-number pool
+// Lower bounds are NECESSARY ONLY (cap 120). A 6-number line in a 12-number pool
 // covers the same number of m-subsets with >=t overlap regardless of which line
 // it is (relabelling symmetry), so one representative line {1..6} is counted
 // against every m-subset of 1..12:
@@ -3141,8 +3142,17 @@ check('wheelCoverageCurves exact-hit probabilities match hypergeometric; known m
 //            C(12,5)=792 total -> ceil(792/6)=132 > 120 -> must be omitted.
 //   t=6,m=6: a line covers only itself; C(12,6)=924 -> 924 > 120 -> omitted
 //            (so the t=6 curve is empty).
-// Every published point must have stake >= its lower bound, and exactly the
-// (t,m) pairs whose lower bound fits under the cap must appear on the chart.
+// A lower bound fitting under the cap is not proof a cover exists, so the
+// chart's included (t,m) pairs are never inferred from it.
+//
+// Inclusion is proved independently instead: take candidate lines produced
+// under the chart cap, validate each line, then brute-force check every
+// C(12,m) m-subset has >=t overlap with at least one line. buildCoveringWheel
+// is only asked for candidate `lines`; its own verified/lineCount fields and
+// coveringLineCount are never used as the oracle. Every published stake must
+// equal the line count of such an independently proven cover and satisfy
+// LB <= stake <= cap.
+const wheelChartCap = 120;
 const wheelSubsetsOfSize = (m) => {
   const out = [];
   (function pick(start, k, acc) {
@@ -3161,21 +3171,48 @@ const wheelIndependentLowerBound = (t, m) => {
   const perLine = subsets.filter((s) => s.filter((x) => wheelRepresentativeLine.includes(x)).length >= t).length;
   return { total: subsets.length, perLine, lowerBound: Math.ceil(subsets.length / perLine) };
 };
+const wheelIndependentCoverProof = (t, m) => {
+  const lines = buildCoveringWheel(wheel12, t, m, wheelChartCap).lines;
+  const validLine = (line) => Array.isArray(line) && line.length === 6
+    && new Set(line).size === 6
+    && line.every((x) => Number.isInteger(x) && x >= 1 && x <= 12);
+  if (!(lines.length > 0 && lines.length <= wheelChartCap && lines.every(validLine))) {
+    return { covered: false, lines };
+  }
+  const subsets = wheelSubsetsOfSize(m);
+  const lineSets = lines.map((line) => new Set(line));
+  const covered = subsets.length > 0 && subsets.every((subset) =>
+    lineSets.some((lineSet) => subset.filter((x) => lineSet.has(x)).length >= t));
+  return { covered, lines };
+};
 const wheelCurvePairs = wheelCurves.flatMap(curve => curve.points.map(point => `${curve.t}:${point.m}`));
-const wheelExpectedPairs = [];
+const wheelProofByPair = new Map();
+const wheelProvenPairs = [];
 for (let t = 3; t <= 6; t++) {
   for (let m = t; m <= 6; m++) {
-    if (wheelIndependentLowerBound(t, m).lowerBound <= 120) wheelExpectedPairs.push(`${t}:${m}`);
+    const key = `${t}:${m}`;
+    if (wheelIndependentLowerBound(t, m).lowerBound > wheelChartCap) continue;
+    const proof = wheelIndependentCoverProof(t, m);
+    wheelProofByPair.set(key, proof);
+    if (proof.covered) wheelProvenPairs.push(key);
   }
 }
-check('wheelCoverageCurves(pool12) obeys the independent lower-bound + omission rule (omits (5,5) LB 132 and (6,6) LB 924)',
+check('wheelCoverageCurves(pool12) uses lower bounds only for over-cap exclusions ((5,5) LB 132, (6,6) LB 924) and keeps every published stake between its LB and cap 120',
   wheelIndependentLowerBound(5, 5).lowerBound === 132
   && wheelIndependentLowerBound(6, 6).lowerBound === 924
-  && wheelCurves.every(curve => curve.points.every(point =>
-    wheelIndependentLowerBound(curve.t, point.m).lowerBound <= 120
-    && point.stake >= wheelIndependentLowerBound(curve.t, point.m).lowerBound))
-  && sameArr(wheelCurvePairs, wheelExpectedPairs),
-  JSON.stringify({ pairs: wheelCurvePairs, expected: wheelExpectedPairs }));
+  && !wheelCurvePairs.includes('5:5') && !wheelCurvePairs.includes('6:6')
+  && wheelCurves.every(curve => curve.points.every(point => {
+    const lb = wheelIndependentLowerBound(curve.t, point.m).lowerBound;
+    return point.stake >= lb && point.stake <= wheelChartCap;
+  })),
+  JSON.stringify({ pairs: wheelCurvePairs, stakes: wheelCurves.map(curve => [curve.t, curve.points.map(point => [point.m, point.stake])]) }));
+check('wheelCoverageCurves(pool12) included (t,m) pairs are independently verified full m-subset covers matching each published stake',
+  sameArr(wheelCurvePairs, wheelProvenPairs)
+  && wheelCurves.every(curve => curve.points.every(point => {
+    const proof = wheelProofByPair.get(`${curve.t}:${point.m}`);
+    return proof && proof.covered && proof.lines.length === point.stake;
+  })),
+  JSON.stringify({ pairs: wheelCurvePairs, proven: wheelProvenPairs, stakes: wheelCurves.map(curve => [curve.t, curve.points.map(point => [point.m, point.stake])]) }));
 
 // Complementary-halves construction: split 1..12 into L1={1..6} and L2={7..12}.
 // Any 5- or 6-subset S of 1..12 has |S∩L1| + |S∩L2| = |S|, so one half holds at
@@ -3188,6 +3225,18 @@ const wheelT3Optimal = wheelT3Points.filter(point => point.m === 5 || point.m ==
 check('wheelCoverageCurves(pool12) publishes the provably optimal 2-line stake for (t=3,m=5) and (t=3,m=6)',
   wheelT3Optimal.length === 2 && wheelT3Optimal.every(stake => stake === 2),
   JSON.stringify(wheelT3Points.map(point => [point.m, point.stake])));
+const wheelComplementaryLines = [wheel12.slice(0, 6), wheel12.slice(6)];
+const wheelComplementaryCovered = (m) => {
+  const subsets = wheelSubsetsOfSize(m);
+  return subsets.every((subset) => wheelComplementaryLines.some((line) =>
+    subset.filter((x) => line.includes(x)).length >= 3));
+};
+check('pool12 complementary-halves construction independently covers every 5- and 6-subset at t=3 while one line cannot',
+  wheelComplementaryCovered(5) && wheelComplementaryCovered(6)
+  && wheelIndependentLowerBound(3, 5).lowerBound === 2
+  && wheelIndependentLowerBound(3, 6).lowerBound === 2
+  && wheelSubsetsOfSize(5).length === 792 && wheelSubsetsOfSize(6).length === 924,
+  JSON.stringify({ m5: wheelComplementaryCovered(5), m6: wheelComplementaryCovered(6) }));
 check('exactHitProbability helper matches hypergeometric and the curve points (shared by summary card + chart)',
   close(exactHitProbability(12, 6), 924 / 13983816, 1e-15)
   && exactHitProbability(12, 6) < 0.001 && exactHitProbability(6, 3) > 0
@@ -3352,6 +3401,65 @@ check('T1 overview keeps independent window leaders and no match badge while foc
     && t1Overview.structure.id === '4-alike' && t1Overview.matchingStructureId === null
     && t1FocusedSummaries.every(f => f.roll.rollKey === '123_' && f.structure.id === '4-distinct'));
 
+// Round-1 review: a zero-hit focus has no recurrence subject. It must not
+// acquire the unrelated overview leader (7777) when its hero card is clicked.
+const t1ZeroPair = deriveLinkedFocusSummary({ kind: 'pair', key: '09' }, t1FocusAnalysis);
+const t1ZeroHeroTargets = [t1ZeroPosition, t1ZeroDigit, t1ZeroPair].map(linkedFocus => heroExactCardTarget({
+  linkedFocus, heroExact: linkedFocus.exact, heroFamily: linkedFocus.family,
+  topExact: t1FocusAnalysis.exactNumbers[0],
+}));
+check('T1 heroExactCardTarget disables zero-hit digitPos, digit and pair focus instead of targeting the window leader',
+  t1ZeroHeroTargets.every(card => card.disabled === true && card.target === null),
+  JSON.stringify(t1ZeroHeroTargets));
+
+const t1OverviewHeroTarget = heroExactCardTarget({
+  linkedFocus: { isFocused: false }, heroExact: null, heroFamily: null,
+  topExact: { number: '7777' },
+});
+const t1MissingFocusHeroTarget = heroExactCardTarget({ topExact: { number: '7777' } });
+const t1EmptyHeroTarget = heroExactCardTarget({ linkedFocus: { isFocused: false } });
+check('T1 heroExactCardTarget keeps the overview topExact fallback enabled and disables an empty overview',
+  t1OverviewHeroTarget.disabled === false
+  && t1OverviewHeroTarget.target.kind === 'exact' && t1OverviewHeroTarget.target.key === '7777'
+  && t1MissingFocusHeroTarget.disabled === false && t1MissingFocusHeroTarget.target.key === '7777'
+  && t1EmptyHeroTarget.disabled === true && t1EmptyHeroTarget.target === null,
+  JSON.stringify({ overview: t1OverviewHeroTarget, missing: t1MissingFocusHeroTarget, empty: t1EmptyHeroTarget }));
+
+const t1ExactHeroTarget = heroExactCardTarget({
+  linkedFocus: t1FocusedSummaries[0], heroExact: { number: '1234' },
+  heroFamily: { familyKey: '1234' }, topExact: { number: '7777' },
+});
+const t1FamilyHeroTarget = heroExactCardTarget({
+  linkedFocus: t1FocusedSummaries[1], heroExact: { number: '4321' },
+  heroFamily: { familyKey: '1234' }, topExact: { number: '7777' },
+});
+const t1FamilyOnlyHeroTarget = heroExactCardTarget({
+  linkedFocus: { isFocused: true, focusKind: 'pair' }, heroExact: null,
+  heroFamily: { familyKey: '1234' }, topExact: { number: '7777' },
+});
+const t1UnobservedExactHeroTarget = heroExactCardTarget({
+  linkedFocus: { isFocused: true, focusKind: 'exact' }, heroExact: { number: '0000', hits: 0 },
+  heroFamily: null, topExact: { number: '7777' },
+});
+check('T1 heroExactCardTarget opens the focused exact or family, including family-only and unobserved exact subjects',
+  t1ExactHeroTarget.disabled === false && t1ExactHeroTarget.target.kind === 'exact' && t1ExactHeroTarget.target.key === '1234'
+  && t1FamilyHeroTarget.disabled === false && t1FamilyHeroTarget.target.kind === 'family' && t1FamilyHeroTarget.target.key === '1234'
+  && t1FamilyOnlyHeroTarget.disabled === false && t1FamilyOnlyHeroTarget.target.kind === 'family' && t1FamilyOnlyHeroTarget.target.key === '1234'
+  && t1UnobservedExactHeroTarget.disabled === false && t1UnobservedExactHeroTarget.target.kind === 'exact' && t1UnobservedExactHeroTarget.target.key === '0000',
+  JSON.stringify([t1ExactHeroTarget, t1FamilyHeroTarget, t1FamilyOnlyHeroTarget, t1UnobservedExactHeroTarget]));
+
+// Source wiring only (no JSX renderer in Node): the button and click handler
+// must share the behavior-tested target decision, with no inline fallback.
+const t1HeroCardStart = insightsSrc.indexOf('aria-label="Linked focus cards"');
+const t1HeroCardEnd = insightsSrc.indexOf('</button>', t1HeroCardStart);
+const t1HeroCardSource = insightsSrc.slice(t1HeroCardStart, t1HeroCardEnd);
+check('T1 recurrence hero button shares heroExactCardTarget for disabled state and clicks with no inline topExact fallback',
+  insightsSrc.includes('const heroExactCard = heroExactCardTarget({ linkedFocus, heroExact, heroFamily, topExact });')
+  && t1HeroCardSource.includes('disabled={heroExactCard.disabled}')
+  && t1HeroCardSource.includes("onClick={() => handleHeroCardClick('recurrence', heroExactCard.target)}")
+  && !t1HeroCardSource.includes('const target =') && !t1HeroCardSource.includes('topExact.number'),
+  'source check (JSX wiring; target and disabled behavior covered above)');
+
 const t1NoExactAnalysis = analyzeDraws([
   mkDraw(8504, '12 Nov 2026', false, { all: [
     '1203', '1203', '1203',
@@ -3501,9 +3609,58 @@ const t5FallbackRows = [
 ];
 check('T5 sweep count falls back to the calendar only where the row flag is absent',
   sweepDaysInReplay(t5FallbackRows) === 2
-    && isSweepCalendarDay('04 Nov 2026') === true
-    && isSweepCalendarDay('05 Nov 2026') === false,
+    && isSweepDay('04 Nov 2026') === true
+    && isSweepDay('05 Nov 2026') === false,
   String(sweepDaysInReplay(t5FallbackRows)));
+
+// Shared Sweep predicate: first Wednesday of the month in both database and ISO
+// formats, rejecting the following Thursday, later Wednesdays, malformed input
+// and non-strings. parseLocalDate keeps those forms on the same local date.
+const t5SharedSweepDates = [
+  ['04 Nov 2026', true], ['05 Nov 2026', false],
+  ['2026-11-04', true], ['2026-11-05', false],
+  ['07 Oct 2026', true], ['14 Oct 2026', false],
+  ['01 Apr 2026', true], [' 04 Nov 2026 ', true],
+  ['', false], ['not a date', false], [null, false], [undefined, false],
+];
+check('T5 shared isSweepDay recognizes first Wednesdays in DD Mon YYYY and ISO YYYY-MM-DD forms and rejects non-Sweep dates',
+  t5SharedSweepDates.every(([date, expected]) => isSweepDay(date) === expected)
+  && parseLocalDate('04 Nov 2026').getFullYear() === 2026
+  && parseLocalDate('04 Nov 2026').getMonth() === 10
+  && parseLocalDate('04 Nov 2026').getDate() === 4
+  && parseLocalDate('2026-11-04').getFullYear() === 2026
+  && parseLocalDate('2026-11-04').getMonth() === 10
+  && parseLocalDate('2026-11-04').getDate() === 4
+  && parseLocalDate('not a date') === null,
+  JSON.stringify(t5SharedSweepDates.map(([date, expected]) => [date, isSweepDay(date), expected])));
+
+check('T5 shared Sweep predicate defaults and row flags retain precedence in replay counting',
+  sweepDaysInReplay(t5FallbackRows) === 2
+    && sweepDaysInReplay([{ drawNo: 1, date: '05 Nov 2026' }]) === 0
+    && sweepDaysInReplay([{ drawNo: 1, date: '2026-11-04' }]) === 1
+    && sweepDaysInReplay([{ drawNo: 1, date: '05 Nov 2026', isSweepDay: true }]) === 1
+    && sweepDaysInReplay([{ drawNo: 1, date: '04 Nov 2026', isSweepDay: false }]) === 0
+    && sweepDaysInReplay([{ drawNo: 1, date: '05 Nov 2026' }], { calendarFallback: () => true }) === 1,
+  JSON.stringify({
+    fallback: sweepDaysInReplay(t5FallbackRows),
+    iso: sweepDaysInReplay([{ drawNo: 1, date: '2026-11-04' }]),
+    flagTrue: sweepDaysInReplay([{ drawNo: 1, date: '05 Nov 2026', isSweepDay: true }]),
+    flagFalse: sweepDaysInReplay([{ drawNo: 1, date: '04 Nov 2026', isSweepDay: false }]),
+    customOverride: sweepDaysInReplay([{ drawNo: 1, date: '05 Nov 2026' }], { calendarFallback: () => true }),
+  }));
+
+const t5DigitBoxSrc = fs.readFileSync(new URL('../src/shell/DigitBox.jsx', import.meta.url), 'utf8');
+const t5FourdSlipUiSrc = fs.readFileSync(new URL('../src/engines/fourd/fourdSlipUi.js', import.meta.url), 'utf8');
+// Source-string check: the shared predicate behavior is exercised above; this
+// pins the single implementation wiring behind Node's inability to import JSX.
+check('T5 DigitBox and fourdSlipUi both use the one shared Sweep predicate with no duplicate calendar implementation',
+  /export\s+\{\s*isSweepDay,\s*parseLocalDate\s*\}\s+from\s+'\.\.\/engines\/fourd\/sweepDay\.js'/.test(t5DigitBoxSrc)
+  && /import\s+\{\s*isSweepDay\s*\}\s+from\s+'\.\/sweepDay\.js'/.test(t5FourdSlipUiSrc)
+  && t5FourdSlipUiSrc.includes('export function nextDrawDate(from = new Date(), isSweep = isSweepDay)')
+  && t5FourdSlipUiSrc.includes('calendarFallback = isSweepDay')
+  && !t5DigitBoxSrc.includes('function isSweepDay') && !t5FourdSlipUiSrc.includes('isSweepCalendarDay')
+  && !t5FourdSlipUiSrc.includes('d.getDay() === 3 && d.getDate() <= 7'),
+  'source check (JSX re-export and shared module wiring; predicate behavior covered above)');
 
 check('T5 sweep count is zero with no Sweep rows (flags false, empty, or non-array)',
   sweepDaysInReplay([]) === 0
@@ -3675,6 +3832,26 @@ check('T2 Window K pills are hidden in adjacent mode (K value retained) and the 
   && !/setRevMode\('(?:basket|adjacent)'\)[^\n]*onChangeLookbackK/.test(timelineSrc)
   && analyzerSrc.includes('const [historyK, setHistoryK] = useState(3);'),
   'source check (JSX control visibility; state ownership verified in analyzer)');
+
+// Round-1 review: adjacent Repeat-Chain gaps use a one-draw comparison even
+// when the analyzer retains K=3/5 for basket mode. Snakes/basket keep stored K.
+check('T2 effectiveChainLookbackK fixes adjacent Repeat-Chain highlighting at L1 and preserves stored K outside adjacent mode',
+  effectiveChainLookbackK(5, true) === 1 && effectiveChainLookbackK(3, true) === 1
+  && effectiveChainLookbackK(1, true) === 1
+  && effectiveChainLookbackK(5, false) === 5 && effectiveChainLookbackK(3, false) === 3
+  && effectiveChainLookbackK(1, false) === 1);
+
+// Source wiring only: JSX has no renderer in Node. The decision behavior is
+// checked above; the chain still lists every archive appearance, and the other
+// adjacent comparison paths remain restricted to the previous loaded draw.
+check('T2 Repeat-Chain gap styling uses effectiveChainLookbackK while adjacent cards and Pair Echoes remain L1-only',
+  timelineSrc.includes('const chainLookbackK = effectiveChainLookbackK(lookbackK, adjacentMode);')
+  && timelineSrc.includes("gap <= chainLookbackK ? 'text-emerald-300 font-bold' : 'text-slate-500'")
+  && !timelineSrc.includes('gap <= lookbackK')
+  && timelineSrc.includes("const maxLag = revMode === 'adjacent' ? 1 : lookbackK;")
+  && timelineSrc.includes('selectedRow.pairEchoes.filter((p) => p.lag === 1 && prevDraw && p.drawNo === prevDraw.drawNo)')
+  && timelineSrc.includes('const hits = rows.filter((r) => drawPool(r.draw, includeBonus).includes(ball));'),
+  'source check (JSX wiring; comparison-window decision covered by pure helper)');
 
 // B4 — shared adjacent-match helper. Draw 100's single previous LOADED draw is
 // 97 (draw numbers are non-contiguous: 100, 97, 95). Hand-derived oracles:
@@ -3896,6 +4073,73 @@ check('T4 D1 finite JSON-safe invalid Roll positions (4, -2, 1.5) stay as-is and
   t4FiniteRows.every(x => x.rowPosition === x.position && x.rtPosition === x.position
     && x.payout === 0 && x.covered === 0 && x.slipCost === 0 && x.psCost === 0 && x.replayStake === 0),
   JSON.stringify(t4FiniteRows));
+
+// Boxed numbers serialise as plain numbers, and BigInt is not JSON-safe at all.
+// Both rejections must emit the invalid sentinel so neither revives as slot 0.
+const t4BoxedBigRows = [new Number(0), 0n].map((position) => {
+  const label = typeof position === 'bigint' ? 'BigInt' : `boxed ${Number(position)}`;
+  let rt;
+  try {
+    rt = JSON.parse(JSON.stringify(replay({
+      entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position }],
+      draws: [d5518],
+    })));
+  } catch (error) {
+    return { position: label, error: error.message };
+  }
+  const row = rt.perEntry[0];
+  return {
+    position: label,
+    rowPosition: row.position, rtPosition: row.position,
+    payout: payoutFor('0715', d5518, 'roll', 1, 'big', row.position),
+    covered: coveredNumbers(row).length, slipCost: slipCost(row),
+    psCost: portfolioStats([row]).cost, replayStake: replay({ entries: [row], draws: [d5518] }).perEntry[0].staked,
+  };
+});
+check('T4 D1 boxed Number(0) and BigInt Roll positions emit sentinel -1 and JSON round-trip priced 0',
+  t4BoxedBigRows.every(x => !x.error && x.rowPosition === -1 && x.rtPosition === -1
+    && x.payout === 0 && x.covered === 0 && x.slipCost === 0
+    && x.psCost === 0 && x.replayStake === 0),
+  JSON.stringify(t4BoxedBigRows));
+
+const t4OtherUnsafeRows = [
+  ['object', { slot: 0 }], ['symbol', Symbol('slot')], ['function', () => 0],
+].map(([label, position]) => {
+  const row = replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position }], draws: [d5518] }).perEntry[0];
+  let rt;
+  try {
+    rt = JSON.parse(JSON.stringify(row));
+  } catch (error) {
+    return { label, error: error.message };
+  }
+  return {
+    label, rowPosition: row.position, rtPosition: rt.position,
+    payout: payoutFor('0715', d5518, 'roll', 1, 'big', rt.position),
+    covered: coveredNumbers(rt).length, slipCost: slipCost(rt),
+    psCost: portfolioStats([rt]).cost, replayStake: replay({ entries: [rt], draws: [d5518] }).perEntry[0].staked,
+  };
+});
+check('T4 D1 object, symbol and function rejected Roll positions emit sentinel -1 and survive JSON round-trip priced 0',
+  t4OtherUnsafeRows.every(x => !x.error && x.rowPosition === -1 && x.rtPosition === -1
+    && x.payout === 0 && x.covered === 0 && x.slipCost === 0
+    && x.psCost === 0 && x.replayStake === 0),
+  JSON.stringify(t4OtherUnsafeRows));
+
+const t4PrimitiveInvalid = ['2', true, false];
+const t4PrimitiveRows = t4PrimitiveInvalid.map((position) => {
+  const row = replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position }], draws: [d5518] }).perEntry[0];
+  const rt = JSON.parse(JSON.stringify(row));
+  return {
+    position, rowPosition: row.position, rtPosition: rt.position,
+    payout: payoutFor('0715', d5518, 'roll', 1, 'big', rt.position),
+    covered: coveredNumbers(rt).length, slipCost: slipCost(rt),
+    psCost: portfolioStats([rt]).cost, replayStake: replay({ entries: [rt], draws: [d5518] }).perEntry[0].staked,
+  };
+});
+check('T4 D1 string and boolean invalid Roll positions stay as-is and JSON round-trip priced 0',
+  t4PrimitiveRows.every(x => Object.is(x.rowPosition, x.position) && Object.is(x.rtPosition, x.position)
+    && x.payout === 0 && x.covered === 0 && x.slipCost === 0 && x.psCost === 0 && x.replayStake === 0),
+  JSON.stringify(t4PrimitiveRows));
 check('T4 D1 null/omitted Roll positions still emit slot 0 and valid 0..3 positions stay unchanged',
   replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position: null }], draws: [d5518] }).perEntry[0].position === 0
   && replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1 }], draws: [d5518] }).perEntry[0].position === 0

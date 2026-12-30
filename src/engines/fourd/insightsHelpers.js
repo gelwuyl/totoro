@@ -2,6 +2,22 @@
 // harness can pin near-share classification, p-value formatting, fairness
 // scopes and mobile inline-drawer host selection.
 
+// The recurrence hero opens the displayed exact/family subject. Only the
+// overview may fall back to the window leader; a focus without a representative
+// exact/family has no target and is disabled rather than changing subjects.
+export function heroExactCardTarget({ linkedFocus, heroExact, heroFamily, topExact }) {
+  const target = linkedFocus?.focusKind === 'family' && heroFamily
+    ? { kind: 'family', key: heroFamily.familyKey }
+    : heroExact
+      ? { kind: 'exact', key: heroExact.number }
+      : !linkedFocus?.isFocused && topExact
+        ? { kind: 'exact', key: topExact.number }
+        : heroFamily
+          ? { kind: 'family', key: heroFamily.familyKey }
+          : null;
+  return { disabled: target === null, target };
+}
+
 // Inclusive near band around the uniform 10% baseline: ±0.2 percentage points.
 // The epsilon absorbs binary floating-point noise at the exact 9.8% / 10.2%
 // edges (0.098 - 0.1 is -0.0020000000000000088 in JS).

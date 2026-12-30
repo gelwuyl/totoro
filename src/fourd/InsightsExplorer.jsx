@@ -5,6 +5,7 @@ import {
   betFitPillsForStructure,
   fairnessScopeLabels,
   formatPValue,
+  heroExactCardTarget,
   inlineDrawerState,
   isNearUniform,
   summarizeFairness,
@@ -1476,6 +1477,7 @@ export default function InsightsExplorer({
 
   const heroExact = linkedFocus?.exact || null;
   const heroFamily = linkedFocus?.family || null;
+  const heroExactCard = heroExactCardTarget({ linkedFocus, heroExact, heroFamily, topExact });
   const heroRoll = linkedFocus?.roll || null;
   const heroStructure = linkedFocus?.structure || null;
   const highlightDigits = linkedFocus?.highlightDigits || NO_HIGHLIGHTS;
@@ -1736,20 +1738,9 @@ export default function InsightsExplorer({
       <section ref={kpiRef} aria-label="Linked focus cards" className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3 scroll-mt-20">
         <button
           type="button"
-          disabled={!heroExact && !topExact && !heroFamily}
+          disabled={heroExactCard.disabled}
           aria-current={activeLens === 'recurrence' ? 'true' : undefined}
-          onClick={() => {
-            const target = linkedFocus?.focusKind === 'family' && heroFamily
-              ? { kind: 'family', key: heroFamily.familyKey }
-              : heroExact
-                ? { kind: 'exact', key: heroExact.number }
-                : topExact
-                  ? { kind: 'exact', key: topExact.number }
-                  : heroFamily
-                    ? { kind: 'family', key: heroFamily.familyKey }
-                    : null;
-            handleHeroCardClick('recurrence', target);
-          }}
+          onClick={() => handleHeroCardClick('recurrence', heroExactCard.target)}
           className={`text-left rounded-xl p-3 sm:p-3.5 border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-60 ${
             activeLens === 'recurrence'
               ? 'border-emerald-500 bg-emerald-500/10'

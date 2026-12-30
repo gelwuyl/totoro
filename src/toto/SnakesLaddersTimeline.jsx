@@ -12,7 +12,7 @@ import { createPortal } from 'react-dom';
 import { computeLookbackRows, drawPool, MAX_K } from '../engines/toto/lookback.js';
 import { timelineInspectorState } from './timelineInspector.js';
 import {
-  adjacentMatchedBalls, consumeSelectionRevision, nearestLagMap, showTimelineBody,
+  adjacentMatchedBalls, consumeSelectionRevision, effectiveChainLookbackK, nearestLagMap, showTimelineBody,
 } from './timelineInspector.js';
 
 const PAGE_STEP = 25;
@@ -409,6 +409,7 @@ export default function SnakesLaddersTimeline({
   // draw (priorDraws[0], not drawNo - 1), so their match chips/counts and the
   // inspector use the same 1-draw basis instead of the K-draw matchCount.
   const adjacentMode = viewMode === 'reversed' && revMode === 'adjacent';
+  const chainLookbackK = effectiveChainLookbackK(lookbackK, adjacentMode);
 
   // Rows the current view can render as cards: Reversed Cards only compare a
   // draw that has at least one prior; Snakes also renders the archive floor
@@ -824,7 +825,7 @@ export default function SnakesLaddersTimeline({
                               <span className="text-slate-500"> ({h.draw.date})</span> · {role}
                               {gap != null && (
                                 <>
-                                  {' '}· <span className={gap <= lookbackK ? 'text-emerald-300 font-bold' : 'text-slate-500'}>L{gap}</span>
+                                  {' '}· <span className={gap <= chainLookbackK ? 'text-emerald-300 font-bold' : 'text-slate-500'}>L{gap}</span>
                                 </>
                               )}
                             </button>

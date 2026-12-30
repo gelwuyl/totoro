@@ -6,38 +6,14 @@
 // the decision-rich behavior directly.
 
 import { statsDraws } from './drawStats.js';
-
-// First-Wednesday-of-the-month calendar fallback for Singapore Sweep days,
-// mirroring DigitBox.jsx's isSweepDay (which is a .jsx module the Node harness
-// cannot import). Callers in the UI pass that existing helper via
-// `calendarFallback` so production has one calendar source; this copy keeps
-// the pure module self-contained.
-export function isSweepCalendarDay(dateStr) {
-  if (typeof dateStr !== 'string') return false;
-  const s = dateStr.trim();
-  const MONTHS = {
-    jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
-    jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
-  };
-  let d = null;
-  let m = s.match(/^(\d{1,2}) ([A-Za-z]{3}) (\d{4})$/);
-  if (m) {
-    const mo = MONTHS[m[2].toLowerCase()];
-    if (mo !== undefined) d = new Date(Number(m[3]), mo, Number(m[1]));
-  } else {
-    m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
-    if (m) d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-  }
-  if (!d || Number.isNaN(d.getTime())) return false;
-  return d.getDay() === 3 && d.getDate() <= 7;
-}
+import { isSweepDay } from './sweepDay.js';
 
 // Next draw-day from the 4D cadence (Wed/Sat/Sun — matches the archive's
 // dates). Deliberately NO cut-off time: the exact sales cut-off is not
 // hardcoded anywhere in this app, so "today on a draw day" simply says today.
-// `isSweep` defaults to the pure calendar mirror; the UI passes DigitBox's
-// isSweepDay so production keeps one calendar source.
-export function nextDrawDate(from = new Date(), isSweep = isSweepCalendarDay) {
+// `isSweep` defaults to the shared Sweep calendar predicate, which the UI also
+// uses through DigitBox's re-export.
+export function nextDrawDate(from = new Date(), isSweep = isSweepDay) {
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const DAY = 24 * 60 * 60 * 1000;
   const start = new Date(from.getFullYear(), from.getMonth(), from.getDate());
@@ -59,7 +35,7 @@ export function nextDrawDate(from = new Date(), isSweep = isSweepCalendarDay) {
 // fallback for rows where the flag is absent (null/undefined).
 export function sweepDaysInReplay(draws, {
   excludeSweep = false,
-  calendarFallback = isSweepCalendarDay,
+  calendarFallback = isSweepDay,
 } = {}) {
   const rows = statsDraws(draws, { excludeSweep });
   let count = 0;
