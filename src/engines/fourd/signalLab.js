@@ -80,16 +80,21 @@ export function validateReport(report) {
       need(Math.abs(b.metric.baseline - UNIFORM_4D_LOG_LOSS) <= 0.001,
         `battery[${i}] ${label}: uniform 4D baseline log-loss must be ln(10) ≈ 2.30259`);
     }
-    const liftExpected = metricOk ? ((b.metric.baseline - b.metric.model) / b.metric.baseline) * 100 : null;
+    const liftExpected = metricOk ? (100 - (100 * b.metric.model) / b.metric.baseline) : null;
     // Publisher rounding budget: model/baseline are rounded to 5 decimals
     // (half-ulp 5e-6) and liftPct to 3 decimals (half-ulp 5e-4). With
     // lift = 100·(B−M)/B, dLift/dM = −100/B and dLift/dB = 100·M/B², so the
     // tolerance is derived from those terms rather than a fixed 0.001 (a
     // correctly rounded 5-decimal tuple can exceed a fixed 0.001 slightly).
+    // Extreme but finite metrics can overflow the tolerance to Infinity (which
+    // would accept any lift), so both the expected lift and the tolerance must
+    // be finite for the tuple to validate.
     const liftTolerance = metricOk
       ? 0.0005 + 0.000005 * (100 / b.metric.baseline + (100 * b.metric.model) / (b.metric.baseline ** 2)) + 1e-9
       : 0;
-    const liftOk = Number.isFinite(b.liftPct) && liftExpected !== null && Math.abs(b.liftPct - liftExpected) <= liftTolerance;
+    const liftOk = Number.isFinite(b.liftPct) && liftExpected !== null
+      && Number.isFinite(liftExpected) && Number.isFinite(liftTolerance)
+      && Math.abs(b.liftPct - liftExpected) <= liftTolerance;
     need(liftOk, `battery[${i}] ${label}: liftPct missing/invalid`);
     need(b.calibration && Number.isFinite(b.calibration.ece) && b.calibration.ece >= 0 && b.calibration.ece <= 1,
       `battery[${i}] ${label}: calibration ECE missing`);
@@ -120,11 +125,16 @@ export function validateReport(report) {
   }
   // v2 mirrors the publisher's 30-step cutoff: the full battery runs only when
   // the walk-forward has at least 30 test steps; below that the publisher
-  // emits the empty-battery low-data report. Legacy v1 reports keep the
-  // tolerant shape check.
-  if (!legacyReport && Number.isSafeInteger(report.testSteps)) {
-    if (battery.length === 0) need(report.testSteps < 30, 'v2 low-data report (empty battery) must have fewer than 30 testSteps');
-    else need(report.testSteps >= 30, 'v2 battery results require at least 30 testSteps');
+  // emits the empty-battery low-data report. The publisher always emits
+  // testSteps, so v2 requires it for BOTH shapes (omitting it must not bypass
+  // the cutoff). Legacy v1 reports keep the tolerant shape check.
+  if (!legacyReport) {
+    const stepsOk = Number.isSafeInteger(report.testSteps) && report.testSteps >= 0;
+    need(stepsOk, 'v2 reports must include a nonnegative integer testSteps');
+    if (stepsOk) {
+      if (battery.length === 0) need(report.testSteps < 30, 'v2 low-data report (empty battery) must have fewer than 30 testSteps');
+      else need(report.testSteps >= 30, 'v2 battery results require at least 30 testSteps');
+    }
   }
   if (overallOk && verdictsAllValid) {
     let expectedOverall = 'no-edge';

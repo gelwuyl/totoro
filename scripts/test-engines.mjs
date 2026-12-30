@@ -4527,10 +4527,37 @@ check('v2 enforces the publisher 30-step cutoff: empty battery requires <30 step
 // publisher, so pin its raw-q emission and strict q < 0.05 verdict rule at the
 // source level (live publisher runs — full battery and low-data — are recorded
 // in the stage-b evidence).
-const publisherRulePattern = /entry\["fdrQ"\] = float\(q\)[\s\S]*?if not beats:\s+entry\["verdict"\] = "no-edge"\s+elif q < 0\.05:\s+entry\["verdict"\] = "suspicious"\s+else:\s+entry\["verdict"\] = "inconclusive"/;
-check('publisher emits raw float q and applies the strict q < 0.05 suspicious rule (source check)',
+const publisherRulePattern = /q = best_q\.get\(entry\["name"\], 1\.0\)\s+entry\["fdrQ"\] = float\(q\)\s+beats = entry\["liftPct"\] > 0\s+if not beats:\s+entry\["verdict"\] = "no-edge"\s+elif q < 0\.05:\s+entry\["verdict"\] = "suspicious"\s+else:\s+entry\["verdict"\] = "inconclusive"/;
+check('publisher emits the unrounded best_q value directly and applies the strict q < 0.05 suspicious rule (source check)',
   publisherRulePattern.test(reportPublisherSrc),
   'signal_lab.py raw-q/verdict rule source check (live publisher runs covered outside the Node harness)');
+
+// Round-5 review: extreme finite metrics can overflow the derived tolerance to
+// Infinity — that must never accept an arbitrary lift.
+const overflowLiftReport = validateReport({
+  ...goodReport,
+  reportVersion: 2,
+  battery: ['frequency', 'markov', 'mlp'].map((name) => ({
+    ...goodReport.battery[0], name,
+    metric: { metricName: 'log-loss', model: 2e306, baseline: 2.30259 },
+    liftPct: 1, fdrQ: 0.01, verdict: 'suspicious',
+  })),
+  overall: { verdict: 'suspicious', note: '' },
+});
+check('overflowing lift tolerance (model 2e306) rejects the tuple instead of accepting any lift',
+  !overflowLiftReport.ok && overflowLiftReport.errors.some(e => e.includes('liftPct')),
+  JSON.stringify(overflowLiftReport.errors));
+
+// Round-5 review: v2 must require testSteps for BOTH shapes so omitting the
+// field cannot bypass the 30-step cutoff; legacy omission stays valid.
+const lowNoSteps = { ...lowDataReport, drawsAnalyzed: 400, reportVersion: 2 };
+delete lowNoSteps.testSteps;
+const legacyLowNoSteps = { ...lowDataReport, drawsAnalyzed: 400 };
+delete legacyLowNoSteps.testSteps;
+check('v2 requires testSteps for both shapes (omitting it cannot bypass the 30-step cutoff); legacy omission stays valid',
+  !validateReport(lowNoSteps).ok && validateReport(lowNoSteps).errors.some(e => e.includes('testSteps'))
+  && validateReport(legacyLowNoSteps).ok,
+  JSON.stringify({ v2: validateReport(lowNoSteps).errors, legacy: validateReport(legacyLowNoSteps).errors }));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {
