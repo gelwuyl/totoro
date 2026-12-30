@@ -4389,6 +4389,94 @@ check('T6 parse4dCsv counts duplicate draw numbers and skipped rows (bad sweep f
   && t6CsvNoValid.error === 'No valid 4D draw rows found. Expected the parse_4d.py schema: drawNo,date,isSweepDay,d1st,d2nd,d3rd,s1..s10,c1..c10.',
   JSON.stringify({ mixed: { draws: t6CsvMixed.draws.length, skipped: t6CsvMixed.skipped, duplicates: t6CsvMixed.duplicates, error: t6CsvMixed.error }, noValid: { skipped: t6CsvNoValid.skipped, error: t6CsvNoValid.error } }));
 
+// ===========================================================================
+// Deferred-minors report versioning (Stage B exit extension)
+// ===========================================================================
+console.log('\n== Deferred-minors report versioning (Stage B exit extension) ==');
+
+// Literal rounded log-losses give 1% positive lift, independent of the
+// validator's lift calculation. Keep the complete three-model report shape.
+const versionedVerdictReport = (fdrQ, verdict) => ({
+  ...goodReport,
+  reportVersion: 2,
+  battery: goodReport.battery.map((entry) => ({
+    ...entry,
+    metric: { metricName: 'log-loss', model: 2.27956, baseline: 2.30259 },
+    liftPct: 1, fdrQ, verdict,
+  })),
+  overall: { verdict, note: '' },
+});
+const currentBoundarySuspicious = validateReport(versionedVerdictReport(0.05, 'suspicious'));
+check('v2 positive lift at q=0.05 rejects suspicious',
+  !currentBoundarySuspicious.ok && currentBoundarySuspicious.errors.some(e => e.includes('contradicts liftPct/fdrQ')),
+  JSON.stringify(currentBoundarySuspicious));
+
+const unsupportedVersion = validateReport({ ...goodReport, reportVersion: 3 });
+check('unsupported reportVersion 3 rejected with a version error',
+  !unsupportedVersion.ok && unsupportedVersion.errors.some(e => e.includes('unsupported reportVersion')),
+  JSON.stringify(unsupportedVersion));
+
+const reportPublisherSrc = fs.readFileSync(new URL('./signal_lab.py', import.meta.url), 'utf8');
+const versionedPublisherPaths = reportPublisherSrc.match(/report = \{\s*"generatedAt": [^\n]+\n\s*"reportVersion": 2,/g) || [];
+check('publisher declares reportVersion 2 in both low-data and full-battery paths (source check)',
+  versionedPublisherPaths.length === 2, `${versionedPublisherPaths.length} versioned report paths found`);
+
+const publishedVersionCheck = validateReport(publishedReport);
+check('committed Edge Tester report validates as reportVersion 2',
+  publishedVersionCheck.ok && publishedReport.reportVersion === 2,
+  JSON.stringify({ reportVersion: publishedReport.reportVersion, ...publishedVersionCheck }));
+
+for (const [fdrQ, verdict, expectedOk] of [
+  [0.05, 'inconclusive', true],
+  [0.049999999999999996, 'suspicious', true],
+  [0.05000000000000001, 'inconclusive', true],
+  [0.049999999999999996, 'inconclusive', false],
+  [0.05000000000000001, 'suspicious', false],
+  [0.05, 'no-edge', false],
+]) {
+  const result = validateReport(versionedVerdictReport(fdrQ, verdict));
+  check(`v2 positive lift at q=${fdrQ} ${expectedOk ? 'accepts' : 'rejects'} ${verdict}`,
+    result.ok === expectedOk && (expectedOk || result.errors.some(e => e.includes('contradicts liftPct/fdrQ'))),
+    JSON.stringify(result));
+}
+for (const verdict of ['suspicious', 'inconclusive']) {
+  const legacy = versionedVerdictReport(0.05, verdict);
+  delete legacy.reportVersion;
+  const result = validateReport(legacy);
+  check(`unversioned legacy positive lift at q=0.05 accepts ${verdict}`, result.ok, JSON.stringify(result));
+}
+for (const reportVersion of [1, '2', null, true, {}, []]) {
+  const result = validateReport({ ...goodReport, reportVersion });
+  check(`unsupported reportVersion ${JSON.stringify(reportVersion)} rejected with a version error`,
+    !result.ok && result.errors.some(e => e.includes('unsupported reportVersion')),
+    JSON.stringify(result));
+}
+for (const [format, base] of [['v2', { ...goodReport, reportVersion: 2 }], ['legacy', goodReport]]) {
+  for (const [liftPct, model] of [[0, 2.30259], [-1, 2.32562]]) {
+    for (const verdict of ['no-edge', 'suspicious', 'inconclusive']) {
+      const result = validateReport({
+        ...base,
+        battery: base.battery.map((entry) => ({
+          ...entry,
+          metric: { metricName: 'log-loss', model, baseline: 2.30259 },
+          liftPct, fdrQ: 0.05, verdict,
+        })),
+        overall: { verdict, note: '' },
+      });
+      check(`${format} lift=${liftPct} at q=0.05 ${verdict === 'no-edge' ? 'accepts' : 'rejects'} ${verdict}`,
+        result.ok === (verdict === 'no-edge')
+        && (verdict === 'no-edge' || result.errors.some(e => e.includes('contradicts liftPct/fdrQ'))),
+        JSON.stringify(result));
+    }
+  }
+}
+const currentLowDataCheck = validateReport({ ...lowDataReport, reportVersion: 2 });
+check('v2 low-data report with empty battery remains valid', currentLowDataCheck.ok, JSON.stringify(currentLowDataCheck));
+const unsupportedLowDataCheck = validateReport({ ...lowDataReport, reportVersion: 3 });
+check('unsupported reportVersion also rejects an otherwise-valid low-data report',
+  !unsupportedLowDataCheck.ok && unsupportedLowDataCheck.errors.some(e => e.includes('unsupported reportVersion')),
+  JSON.stringify(unsupportedLowDataCheck));
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {
   console.log('\nFAILURES:');

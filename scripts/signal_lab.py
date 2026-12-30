@@ -242,6 +242,7 @@ def main():
     if n_test < 30:
         report = {
             "generatedAt": os.environ.get("RUN_STAMP", ""),
+            "reportVersion": 2,
             "drawsAnalyzed": n_draws,
             "sweepDaysExcluded": "schema flag; excluded by loader",
             "trainWindow": WINDOW,
@@ -328,6 +329,7 @@ def main():
 
     report = {
         "generatedAt": os.environ.get("RUN_STAMP", ""),
+        "reportVersion": 2,
         "drawsAnalyzed": n_draws,
         "sweepDaysExcluded": "schema flag; excluded by loader",
         "trainWindow": WINDOW,

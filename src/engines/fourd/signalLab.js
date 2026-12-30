@@ -6,7 +6,9 @@
 //
 // Report contract (produced by the Python battery):
 // {
-//   generatedAt, drawsAnalyzed, sweepDaysExcluded,
+//   generatedAt,
+//   reportVersion,                  // absent = legacy v1 (five-decimal q); 2 = current (raw-float q)
+//   drawsAnalyzed, sweepDaysExcluded,
 //   battery: [{
 //     name,                       // 'frequency' | 'markov' | 'mlp'
 //     walkForward: true,          // mandatory
@@ -31,6 +33,8 @@ export function validateReport(report) {
   const errors = [];
   if (!report || typeof report !== 'object') return { ok: false, errors: ['report is not an object'] };
   const need = (cond, msg) => { if (!cond) errors.push(msg); };
+  const legacyReport = report.reportVersion === undefined;
+  need(legacyReport || report.reportVersion === 2, 'unsupported reportVersion (expected 2 or absent)');
   need(typeof report.generatedAt === 'string', 'missing generatedAt');
   const drawsOk = Number.isSafeInteger(report.drawsAnalyzed) && report.drawsAnalyzed >= 0;
   need(drawsOk, 'drawsAnalyzed invalid');
@@ -88,12 +92,12 @@ export function validateReport(report) {
     need(verdictOk, `battery[${i}] ${label}: invalid verdict`);
     if (!verdictOk) { verdictsAllValid = false; continue; }
     if (qOk) {
-      // Publisher rule: no-edge when liftPct <= 0; suspicious when liftPct > 0
-      // and q < 0.05; otherwise inconclusive. fdrQ now retains the raw float;
-      // exact 0.05 still allows either verdict for legacy five-decimal reports.
+      // Both formats require no-edge when liftPct <= 0. For positive lift,
+      // v2 uses the publisher's strict q < 0.05 suspicious threshold; only
+      // unversioned v1 allows either verdict at the rounded q = 0.05 boundary.
       const positiveLift = Number.isFinite(b.liftPct) && b.liftPct > 0;
       const allowed = positiveLift
-        ? (b.fdrQ < 0.05 ? ['suspicious'] : b.fdrQ > 0.05 ? ['inconclusive'] : ['suspicious', 'inconclusive'])
+        ? (b.fdrQ < 0.05 ? ['suspicious'] : legacyReport && b.fdrQ === 0.05 ? ['suspicious', 'inconclusive'] : ['inconclusive'])
         : ['no-edge'];
       need(allowed.includes(b.verdict),
         `battery[${i}] ${label}: verdict ${b.verdict} contradicts liftPct/fdrQ (expected ${allowed.join(' or ')})`);

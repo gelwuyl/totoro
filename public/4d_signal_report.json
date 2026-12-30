@@ -1,5 +1,6 @@
 {
-  "generatedAt": "2026-12-30T10:30:04Z",
+  "generatedAt": "2026-12-30T17:01:08Z",
+  "reportVersion": 2,
   "drawsAnalyzed": 483,
   "sweepDaysExcluded": "schema flag; excluded by loader",
   "trainWindow": 150,
