@@ -16,6 +16,7 @@ import {
   numberContextFromAnalysis,
   pct,
 } from '../engines/fourd/drawStats.js';
+import { distributeDigitInput, sweepDaysInReplay } from '../engines/fourd/fourdSlipUi.js';
 import InsightsExplorer from './InsightsExplorer.jsx';
 
 // 4D analyzer — full UI over the verified engines. Every displayed number is
@@ -142,46 +143,10 @@ function DigitInputs({ digits, setDigits }) {
   };
 
   const handle = (i, raw, verb, fromPaste = false) => {
-    const clean = raw.replace(/\D/g, '');
-    if (!clean) {
-      setDigits(ds => { const next = ds.slice(); next[i] = ''; return next; });
-      setPasteNote(null);
-      return;
-    }
-    // A single typed digit — or an IME/append that leaves the box's old digit in
-    // front (raw "88" from old "8" + typed "8") — touches only this box, so one
-    // keystroke can never clobber the next box. Pasted text always distributes,
-    // even when its first digit happens to equal the focused box's digit.
-    if (!fromPaste && (clean.length === 1 || (clean.length === 2 && clean[0] === digits[i]))) {
-      const d = clean.slice(-1);
-      setDigits(ds => { const next = ds.slice(); next[i] = d; return next; });
-      setPasteNote(null);
-      if (i < 3) focusBox(i + 1);
-      return;
-    }
-    if (clean.length >= 4) {
-      // Any 4+ digit string is a whole 4D number: fill all four boxes, ignore extras.
-      const next = clean.slice(0, 4).split('');
-      const extra = clean.length - 4;
-      setDigits(next);
-      setPasteNote(extra > 0
-        ? { text: `${verb} "${clean}" — filled ${next.join('')}; ${extra} extra digit${extra === 1 ? '' : 's'} ignored`, key: next.join('') }
-        : null);
-      focusBox(3);
-      return;
-    }
-    // 1–3 digits: fill from the focused box forward; anything past box 4 is ignored.
-    const take = Math.min(clean.length, 4 - i);
-    const next = digits.slice();
-    for (let k = 0; k < take; k += 1) next[i + k] = clean[k];
-    const overflow = clean.slice(take);
-    setDigits(next);
-    setPasteNote(overflow.length > 0
-      ? { text: `${verb} "${clean}" into ${take === 1 ? 'box' : 'boxes'} ${i + 1}${take > 1 ? `–${i + take}` : ''} — "${overflow}" doesn't fit, ignored`, key: next.join('') }
-      : null);
-    // Continue at the next empty box so the next typed digit appends rather
-    // than overwriting the digit just filled; if the fill reached box 4, stay there.
-    focusBox(i + take < 4 ? i + take : i + take - 1);
+    const result = distributeDigitInput({ digits, index: i, raw, verb, fromPaste });
+    setDigits(result.digits);
+    setPasteNote(result.noteText ? { text: result.noteText, key: result.digits.join('') } : null);
+    if (result.focusIndex != null) focusBox(result.focusIndex);
   };
 
   const onPaste = (i, e) => {
@@ -467,6 +432,13 @@ function PlannerTab({
     () => slipReplayCurve({ number: n, legs, draws }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [n, gridKey, draws],
+  );
+  // Sweep-day count over the same draw basis slipReplayCurve walks (engine
+  // default excludeSweep=false): row flags authoritative, calendar fallback
+  // only where a row has no flag.
+  const replaySweepDays = useMemo(
+    () => sweepDaysInReplay(draws, { calendarFallback: isSweepDay }),
+    [draws],
   );
   const next = nextDrawDate();
 
@@ -763,8 +735,8 @@ function PlannerTab({
         </div>
         <p className="text-xs text-slate-300 leading-snug">
           {frontier.isMixed
-            ? `Mixed slip — comparing one Big unit ticket of each bet type on ${n} (Small-only bets excluded from Big unit). Hit chance is per ticket; SD and return are per $1. Hit and SD assume the 23 prize slots hold distinct numbers.`
-            : `One unit ticket of each of the 4 bet types on ${n}. Hit chance is per ticket and unit costs differ (Unit $ in each row); SD and return are per $1. Hit and SD assume the 23 prize slots hold distinct numbers.`}
+            ? `Mixed slip — comparing one Big unit ticket of each bet type on ${n} (Small-only bets excluded from Big unit). Hit chance is per ticket; SD and return are per $1. Hit and SD are estimates assuming the 23 prize slots hold distinct numbers; repeats across slots are still paid per slot.`
+            : `One unit ticket of each of the 4 bet types on ${n}. Hit chance is per ticket and unit costs differ (Unit $ in each row); SD and return are per $1. Hit and SD are estimates assuming the 23 prize slots hold distinct numbers; repeats across slots are still paid per slot.`}
           {days > 1 && ` Multi-day (${days}d) scaling is in This slip.`}
         </p>
         {(() => {
@@ -892,7 +864,7 @@ function PlannerTab({
         </div>
         {summary.costPerDraw > 0 && (
           <div className="mt-2 text-[12px] text-slate-400 leading-snug">
-            Chances and SD assume each draw's 23 prize slots hold distinct numbers. If a draw lists one number in several slots, every slot it fills pays (the replay pays per slot), so treat the chance and risk figures as estimates.
+            Chances and SD are estimates assuming each draw's 23 prize slots hold distinct numbers; repeats across slots are still paid per slot (the replay pays per slot). If a draw lists one number in several slots, every slot it fills pays, so treat the chance and risk figures as estimates.
           </div>
         )}
       </div>
@@ -1075,6 +1047,14 @@ function PlannerTab({
           <div className="flex justify-between items-baseline gap-2">
             <span className="text-[12px] font-extrabold tracking-wider uppercase text-slate-400">
               {replayResult.drawsPlayed} archived draws
+              <span
+                className="text-slate-500"
+                title="Sweep-day draws are included in this replay (real draws you could have bet on)."
+              >
+                {' · '}{replaySweepDays > 0
+                  ? `incl. ${replaySweepDays} Sweep day${replaySweepDays === 1 ? '' : 's'}`
+                  : 'no Sweep days'}
+              </span>
             </span>
             <span className={`text-lg font-extrabold font-mono tabular-nums ${!hasActive ? 'text-slate-700' : replayResult.net < 0 ? 'text-rose-400' : 'text-emerald-300'}`}>
               {!hasActive ? '—' : (replayResult.net < 0 ? '–' : '+') + money(Math.abs(replayResult.net))}
@@ -1545,8 +1525,9 @@ export default function FourDAnalyzer() {
       const old = prevByNo.get(d.drawNo);
       return !old || JSON.stringify(old) !== JSON.stringify(d);
     }).length;
-    const nextNosSet = new Set(valid.map(d => d.drawNo));
-    const removedCount = [...prevByNo.keys()].filter(no => !nextNosSet.has(no)).length;
+    // shouldAcceptHostedArchive already rejects any payload that drops a
+    // previously loaded draw, so a valid payload can only advance, change,
+    // or leave the archive unchanged.
 
     setHostedDraws(valid);
     setInvalidHostedCount(invalid);
@@ -1558,7 +1539,7 @@ export default function FourDAnalyzer() {
         : prev));
       return;
     }
-    if (nextMax > prevMax || changedCount > 0 || removedCount > 0) {
+    if (nextMax > prevMax || changedCount > 0) {
       setRefreshState({
         status: 'advanced',
         lastCheckedAt: checkedAt,
@@ -1742,8 +1723,9 @@ export default function FourDAnalyzer() {
             <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-3 sm:p-4 text-xs text-slate-400">
               Showing {shownRecords.length} of {sortedRecords.length} loaded draws (newest first){importCount > 0 ? `, including ${importCount} local import override${importCount === 1 ? '' : 's'}` : ''}. Amber badges mark
               Singapore Sweep days, whose results are Sweep-prize endings rather than machine draws; the
-              official public archive (rolling 3 years, no gaps) is fetched automatically on open from the
-              pipeline-hosted database.
+              official public archive is fetched automatically on open from the pipeline-hosted database.
+              A hosted payload that is missing previously loaded draws, older than the loaded archive,
+              contains duplicates, or shrinks the archive is rejected and the loaded archive is kept.
             </div>
             {shownRecords.map(d => <DrawCard key={d.drawNo} draw={d} />)}
             {(remainingRecords > 0 || recordsLimit > 10) && (

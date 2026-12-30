@@ -31,6 +31,9 @@ import {
   rebalanceBetGrid, applyAddIbet, serializeBetGrid, draftForValue, offerForSlip,
 } from '../src/engines/fourd/slip.js';
 import { validateReport, verdictCopy } from '../src/engines/fourd/signalLab.js';
+import {
+  distributeDigitInput, sweepDaysInReplay, isSweepCalendarDay,
+} from '../src/engines/fourd/fourdSlipUi.js';
 import { FOURD_SEED_DRAWS } from '../src/fourd/seedDraws.js';
 import {
   isValidDraw as totoIsValidDraw, parseTotoCSV, csvField, drawPool, computeLookbackRows,
@@ -3402,6 +3405,127 @@ check('T1 drawer helper separates structures fallback, digits vs digitPos blocks
     && t1DrawerDigitsAllBlock.digits === 'digitpos-block'
     && Object.values(t1DrawerNone).every(v => v === null),
   JSON.stringify({ t1DrawerStructAttached, t1DrawerStructFallback, t1DrawerDigitBlock, t1DrawerDigitPosBlock, t1DrawerDigitsFallback, t1DrawerDigitsGated, t1DrawerDigitsAllBlock, t1DrawerNone }));
+
+// ===========================================================================
+// Deferred-minors T5 (#20) — 4D slip: Sweep replay disclosure and digit paste
+// ===========================================================================
+console.log('\n== Deferred-minors T5: 4D slip Sweep disclosure and paste distribution ==');
+
+// Row flags are authoritative over the calendar heuristic (first Wednesday):
+// row 1 is a first Wednesday flagged false, row 3 is a Thursday flagged true.
+const t5FlagRows = [
+  { drawNo: 1, date: '04 Nov 2026', isSweepDay: false },
+  { drawNo: 2, date: '05 Aug 2026', isSweepDay: true },
+  { drawNo: 3, date: '05 Nov 2026', isSweepDay: true },
+  { drawNo: 4, date: '02 Aug 2026', isSweepDay: false },
+];
+check('T5 sweep count trusts the row isSweepDay flag over the calendar heuristic',
+  sweepDaysInReplay(t5FlagRows) === 2,
+  String(sweepDaysInReplay(t5FlagRows)));
+
+// Calendar fallback only where the flag is absent (missing or null).
+const t5FallbackRows = [
+  { drawNo: 10, date: '04 Nov 2026' },
+  { drawNo: 11, date: '05 Nov 2026' },
+  { drawNo: 12, date: '07 Oct 2026', isSweepDay: null },
+  { drawNo: 13, date: '01 Apr 2026', isSweepDay: false },
+];
+check('T5 sweep count falls back to the calendar only where the row flag is absent',
+  sweepDaysInReplay(t5FallbackRows) === 2
+    && isSweepCalendarDay('04 Nov 2026') === true
+    && isSweepCalendarDay('05 Nov 2026') === false,
+  String(sweepDaysInReplay(t5FallbackRows)));
+
+check('T5 sweep count is zero with no Sweep rows (flags false, empty, or non-array)',
+  sweepDaysInReplay([]) === 0
+    && sweepDaysInReplay(null) === 0
+    && sweepDaysInReplay(t5FlagRows.filter(d => d.drawNo !== 2 && d.drawNo !== 3)) === 0,
+  JSON.stringify({
+    empty: sweepDaysInReplay([]),
+    nonArray: sweepDaysInReplay(null),
+    none: sweepDaysInReplay(t5FlagRows.filter(d => d.drawNo !== 2 && d.drawNo !== 3)),
+  }));
+
+// A Sweep day that pays the slip nothing is still part of the replay basis.
+const t5ReplayDraws = [
+  mkDraw(8602, '05 Nov 2026', true, { all: Array(23).fill('9999') }),
+  mkDraw(8601, '01 Nov 2026', false, { all: Array(23).fill('1234') }),
+];
+const t5Replay = slipReplayCurve({
+  number: '1234',
+  legs: [{ type: 'ordinary', big: 1, small: 0 }],
+  draws: t5ReplayDraws,
+});
+check('T5 replay disclosure counts a Sweep draw that paid nothing over the replay draw basis',
+  sweepDaysInReplay(t5ReplayDraws) === 1
+    && t5Replay.drawsPlayed === 2
+    && t5Replay.points.length === 2
+    && t5Replay.perDraw.every(d => d.drawNo !== 8602)
+    && t5Replay.perDraw.some(d => d.drawNo === 8601),
+  JSON.stringify({
+    sweep: sweepDaysInReplay(t5ReplayDraws),
+    drawsPlayed: t5Replay.drawsPlayed,
+    perDraw: t5Replay.perDraw.map(d => d.drawNo),
+  }));
+
+const t5Paste1 = distributeDigitInput({
+  digits: ['', '', '', ''], index: 0, raw: '1234', verb: 'Pasted', fromPaste: true,
+});
+check('T5 paste of 4 digits into box 1 fills all four boxes and focuses box 4',
+  t5Paste1.digits.join('') === '1234' && t5Paste1.noteText === null && t5Paste1.focusIndex === 3,
+  JSON.stringify(t5Paste1));
+
+const t5PasteMid = distributeDigitInput({
+  digits: ['7', '', '', ''], index: 1, raw: '1234', verb: 'Pasted', fromPaste: true,
+});
+check('T5 paste of 4 digits into box 2 keeps box 1, fills boxes 2–4, and discloses the ignored digit',
+  t5PasteMid.digits.join('') === '7123'
+    && t5PasteMid.noteText === 'Pasted "1234" into boxes 2–4 — "4" doesn\'t fit, ignored'
+    && t5PasteMid.focusIndex === 3,
+  JSON.stringify(t5PasteMid));
+
+const t5PasteLast = distributeDigitInput({
+  digits: ['7', '8', '9', ''], index: 3, raw: '56', verb: 'Pasted', fromPaste: true,
+});
+check('T5 paste into the last box fills it and discloses overflow',
+  t5PasteLast.digits.join('') === '7895'
+    && t5PasteLast.noteText === 'Pasted "56" into box 4 — "6" doesn\'t fit, ignored'
+    && t5PasteLast.focusIndex === 3,
+  JSON.stringify(t5PasteLast));
+
+// Round-20 regression: pasted text bypasses the IME-append guard even when its
+// first digit equals the focused box's digit. A paste of "12" into box 1
+// showing "1" must fill box 2, not collapse to the single box ("2___").
+const t5PasteLeading4 = distributeDigitInput({
+  digits: ['1', '', '', ''], index: 0, raw: '1234', verb: 'Pasted', fromPaste: true,
+});
+const t5PasteLeading2 = distributeDigitInput({
+  digits: ['1', '', '', ''], index: 0, raw: '12', verb: 'Pasted', fromPaste: true,
+});
+const t5ImeTyped = distributeDigitInput({
+  digits: ['1', '', '', ''], index: 0, raw: '19', verb: 'Entered', fromPaste: false,
+});
+const t5Typed4 = distributeDigitInput({
+  digits: ['7', '8', '', ''], index: 2, raw: '12345', verb: 'Entered', fromPaste: false,
+});
+const t5Typed3 = distributeDigitInput({
+  digits: ['7', '', '', ''], index: 1, raw: '12', verb: 'Entered', fromPaste: false,
+});
+check('T5 round-20 regression: same-leading-digit paste distributes as paste while typed/IME paths stay unchanged',
+  t5PasteLeading4.digits.join('') === '1234' && t5PasteLeading4.noteText === null && t5PasteLeading4.focusIndex === 3
+    && t5PasteLeading2.digits.join('') === '12' && t5PasteLeading2.noteText === null && t5PasteLeading2.focusIndex === 2
+    && t5ImeTyped.digits.join('') === '9' && t5ImeTyped.noteText === null && t5ImeTyped.focusIndex === 1
+    && t5Typed4.digits.join('') === '1234'
+    && t5Typed4.noteText === 'Entered "12345" — filled 1234; 1 extra digit ignored'
+    && t5Typed4.focusIndex === 3
+    && t5Typed3.digits.join('') === '712' && t5Typed3.noteText === null && t5Typed3.focusIndex === 3,
+  JSON.stringify({
+    paste4: t5PasteLeading4,
+    paste2: t5PasteLeading2,
+    ime: t5ImeTyped,
+    typed4: t5Typed4,
+    typed3: t5Typed3,
+  }));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {
