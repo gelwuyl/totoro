@@ -2,6 +2,15 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { validateReport, verdictCopy, liftCopy } from '../engines/fourd/signalLab.js';
 import { NUMBER_SPACE } from '../engines/fourd/constants.js';
 import {
+  betFitPillsForStructure,
+  fairnessScopeLabels,
+  formatPValue,
+  heroExactCardTarget,
+  inlineDrawerState,
+  isNearUniform,
+  summarizeFairness,
+} from '../engines/fourd/insightsHelpers.js';
+import {
   betTradeoffsFor,
   chiSquareByPosition,
   deriveLinkedFocusSummary,
@@ -30,6 +39,7 @@ const COLOR_BASELINE = '#3987e5';
 const CELL_PRIMARY = '#047857';
 const CELL_ACCENT = '#b93815';
 const CELL_BASELINE = '#2563eb';
+const COLOR_NEAR = '#475569'; // slate-600, matches the legend's near-10% swatch
 const MAX_VISIBLE_ROWS = 500;
 const NO_HIGHLIGHTS = [];
 
@@ -47,33 +57,28 @@ function VerdictBadge({ kind, children, title, compact = false }) {
   );
 }
 
-function FairnessScopePill({ count }) {
-  if (!(count > 0)) return null;
-  const scope = `Scope: all ${count} eligible non-Sweep draws — ignores the window filter`;
+function FairnessScopePill({ label }) {
+  if (!label) return null;
   return (
     <span
-      title={scope}
-      aria-label={scope}
+      title={label.title}
+      aria-label={label.title}
       className="text-[12px] px-2 py-0.5 whitespace-nowrap rounded-full border border-slate-700 bg-slate-950 text-slate-300 font-semibold"
     >
-      All {count} eligible
+      {label.text}
     </span>
   );
 }
 
-function WindowScopePill({ draws, allEligible = false }) {
-  if (!(draws > 0)) return null;
-  const text = allEligible ? `All ${draws} eligible` : `${draws}-draw window`;
-  const scope = allEligible
-    ? `Scope: all ${draws} eligible non-Sweep draws (window filter = All eligible)`
-    : `Scope: the selected ${draws}-draw window`;
+function WindowScopePill({ label }) {
+  if (!label) return null;
   return (
     <span
-      title={scope}
-      aria-label={scope}
+      title={label.title}
+      aria-label={label.title}
       className="text-[12px] px-2 py-0.5 whitespace-nowrap rounded-full border border-slate-700 bg-slate-950 text-slate-300 font-semibold"
     >
-      {text}
+      {label.text}
     </span>
   );
 }
@@ -89,60 +94,6 @@ function useEdgeReport() {
     return () => { cancelled = true; };
   }, []);
   return state;
-}
-
-// Format a p-value without letting rounding cross the 0.05 / 0.01 verdict
-// thresholds: if a 2-decimal (or 4-decimal) display would round across a
-// threshold or to 0.00, show extra decimals instead.
-function formatPValue(p, digits = 2) {
-  if (p === null || p === undefined) return '—';
-  if (p < 0.001) return p.toExponential(1);
-  const crosses = (v) => (p < 0.05 && v >= 0.05) || (p < 0.01 && v >= 0.01)
-    || (p >= 0.05 && v < 0.05) || (p >= 0.01 && v < 0.01);
-  const fmt = p.toFixed(digits);
-  const rounded = Number(fmt);
-  if (rounded !== 0 && !crosses(rounded)) return fmt;
-  // First fallback keeps the 4-decimal display; if that still rounds to 0 or
-  // across a threshold, keep adding decimals until the printed value agrees.
-  for (let d = digits + 2; d <= digits + 8; d += 1) {
-    const precise = p.toFixed(d);
-    const r = Number(precise);
-    if (r !== 0 && !crosses(r)) return precise;
-  }
-  return p.toExponential(1);
-}
-
-function summarizeFairness(chi, drawsCounted, scopeText) {
-  const pValues = chi.map(c => c.p).filter(p => p !== null);
-  if (drawsCounted === 0 || pValues.length === 0) {
-    return { kind: 'neutral', label: 'Withheld (0 eligible draws)', shortLabel: 'Withheld', minP: null };
-  }
-  const scope = scopeText || `all ${drawsCounted} eligible draws`;
-  const verdicts = chi.map(c => c.verdict).filter(Boolean);
-  const minP = Math.min(...pValues);
-  const pShort = formatPValue(minP, 2).replace(/^0\./, '.');
-  if (verdicts.includes('outlier')) {
-    return {
-      kind: 'bad',
-      label: `Outlier position (${scope} · min p = ${formatPValue(minP, 2)})`,
-      shortLabel: `Outlier · p=${pShort}`,
-      minP,
-    };
-  }
-  if (verdicts.includes('watch')) {
-    return {
-      kind: 'watch',
-      label: `Watch position (${scope} · min p = ${formatPValue(minP, 2)})`,
-      shortLabel: `Watch · p=${pShort}`,
-      minP,
-    };
-  }
-  return {
-    kind: 'good',
-    label: `No position flagged (${scope} · min p = ${formatPValue(minP, 2)})`,
-    shortLabel: `Consistent · p=${pShort}`,
-    minP,
-  };
 }
 
 // ---------- Mini Visual Illustrations ----------
@@ -1195,6 +1146,7 @@ function EvidenceInspector({
               className="text-left bg-slate-950/60 border border-slate-800 hover:border-emerald-500 rounded-xl p-3 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
             >
               <div className="text-xs text-slate-300">Most active family</div>
+              <div className="text-[12px] text-slate-400 mt-0.5">sorted-digit family</div>
               <div className="text-lg font-extrabold font-mono text-white mt-0.5">{topFamily.familyKey}</div>
               <div className="text-xs text-emerald-300 tabular-nums">{topFamily.hits} hits · {topFamily.drawCount} draws</div>
             </button>
@@ -1309,22 +1261,6 @@ function EvidenceInspector({
   );
 }
 
-function betFitPillsForStructure(permCount) {
-  if (permCount === 1) {
-    return [
-      { label: 'Ord', ok: true },
-      { label: 'Roll', ok: true },
-      { label: 'Sys/iBet: Rule 2.5', ok: false },
-    ];
-  }
-  return [
-    { label: 'iBet', ok: true },
-    { label: `Sys ${permCount}`, ok: true },
-    { label: 'Ord', ok: true },
-    { label: 'Roll', ok: true },
-  ];
-}
-
 // ---------- Main Explorer ----------
 
 export default function InsightsExplorer({
@@ -1379,6 +1315,11 @@ export default function InsightsExplorer({
   const windowDrawsCounted = analysis?.drawsAnalyzed || 0;
   const windowIsAll = insightsWindow === 'all';
   const windowScopeLabel = windowIsAll ? `All ${windowDrawsCounted} eligible` : `${windowDrawsCounted}-draw window`;
+  const scopeLabels = fairnessScopeLabels({
+    allEligibleCount: fairnessDrawsCounted,
+    windowCount: windowDrawsCounted,
+    windowIsAll,
+  });
   const fairnessSummary = summarizeFairness(eligChi, fairnessDrawsCounted);
   const windowFairnessSummary = summarizeFairness(
     windowChi,
@@ -1536,6 +1477,7 @@ export default function InsightsExplorer({
 
   const heroExact = linkedFocus?.exact || null;
   const heroFamily = linkedFocus?.family || null;
+  const heroExactCard = heroExactCardTarget({ linkedFocus, topExact });
   const heroRoll = linkedFocus?.roll || null;
   const heroStructure = linkedFocus?.structure || null;
   const highlightDigits = linkedFocus?.highlightDigits || NO_HIGHLIGHTS;
@@ -1581,41 +1523,15 @@ export default function InsightsExplorer({
   const showRoll = activeLens === 'all' || activeLens === 'roll';
   const showStructures = activeLens === 'all' || activeLens === 'structures';
   const showDigits = activeLens === 'all' || activeLens === 'digits';
-  const allowCombosDrawer = activeLens !== 'all' || mobileSection === 'combos';
-  const allowRollDrawer = activeLens !== 'all' || mobileSection === 'roll';
-  const allowStructuresDrawer = activeLens !== 'all' || mobileSection === 'structures';
-  const allowDigitsDrawer = activeLens !== 'all' || mobileSection === 'digits';
-  const recurrenceInlineMatched = Boolean(
-    activeSelection
-    && showRecurrence
-    && allowCombosDrawer
-    && visibleRows.some(row => {
-      const rowKey = isExactListMode ? row.number : row.familyKey;
-      return activeSelection.kind === (isExactListMode ? 'exact' : 'family') && activeSelection.key === rowKey;
-    }),
-  );
-  const rollInlineMatched = Boolean(
-    activeSelection
-    && showRoll
-    && allowRollDrawer
-    && visibleRolls.some(r => (
-      (activeSelection.kind === 'rollAnchor' && activeSelection.key === r.rollKey)
-      || (activeSelection.kind === 'exact' && activeSelection.key.startsWith(r.prefix))
-    )),
-  );
-  const structuresInlineMatched = Boolean(
-    activeSelection
-    && showStructures
-    && allowStructuresDrawer
-    && activeSelection.kind === 'structure'
-    && analysis.structures.some(s => s.id === activeSelection.key),
-  );
-  const digitsInlineMatched = Boolean(
-    activeSelection
-    && showDigits
-    && allowDigitsDrawer
-    && (activeSelection.kind === 'digit' || activeSelection.kind === 'digitPos'),
-  );
+  const drawerHosts = inlineDrawerState({
+    selection: activeSelection,
+    lens: activeLens,
+    mobileSection,
+    isExactListMode,
+    visibleRows,
+    visibleRolls,
+    structures: analysis.structures,
+  }).hosts;
 
   const mobilePlannerDock = useMemo(() => {
     if (!onUseInPlanner || !activeSelection || !analysis || analysis.drawsAnalyzed === 0) return null;
@@ -1653,7 +1569,7 @@ export default function InsightsExplorer({
       >
         <div className="flex items-center justify-between gap-1 sm:gap-2 flex-wrap sm:flex-nowrap">
           <div className="flex items-center gap-2 min-w-0 flex-wrap">
-            <FairnessScopePill count={fairnessDrawsCounted} />
+            <FairnessScopePill label={scopeLabels.allPill} />
             <VerdictBadge kind={fairnessSummary.kind} title={fairnessSummary.label} compact>
               {fairnessSummary.shortLabel}
             </VerdictBadge>
@@ -1822,20 +1738,9 @@ export default function InsightsExplorer({
       <section ref={kpiRef} aria-label="Linked focus cards" className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3 scroll-mt-20">
         <button
           type="button"
-          disabled={!heroExact && !topExact && !heroFamily}
+          disabled={heroExactCard.disabled}
           aria-current={activeLens === 'recurrence' ? 'true' : undefined}
-          onClick={() => {
-            const target = linkedFocus?.focusKind === 'family' && heroFamily
-              ? { kind: 'family', key: heroFamily.familyKey }
-              : heroExact
-                ? { kind: 'exact', key: heroExact.number }
-                : topExact
-                  ? { kind: 'exact', key: topExact.number }
-                  : heroFamily
-                    ? { kind: 'family', key: heroFamily.familyKey }
-                    : null;
-            handleHeroCardClick('recurrence', target);
-          }}
+          onClick={() => handleHeroCardClick('recurrence', heroExactCard.target)}
           className={`text-left rounded-xl p-3 sm:p-3.5 border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-60 ${
             activeLens === 'recurrence'
               ? 'border-emerald-500 bg-emerald-500/10'
@@ -1902,7 +1807,7 @@ export default function InsightsExplorer({
         >
           <div className="flex items-center justify-between gap-1.5">
             <span className="text-xs text-slate-300 font-semibold">
-              {linkedFocus?.isFocused ? '4D Roll prefix' : 'Top 4D Roll prefix'}
+              {linkedFocus?.isFocused ? '4D Roll prefix' : 'Window leader: Roll prefix'}
             </span>
             {activeLens === 'roll' && (
               <span className="text-xs font-semibold text-emerald-300">Viewing</span>
@@ -1940,7 +1845,7 @@ export default function InsightsExplorer({
         >
           <div className="flex items-center justify-between gap-1.5">
             <span className="text-xs text-slate-300 font-semibold">
-              {linkedFocus?.isFocused ? 'Structure in focus' : 'Top structure'}
+              {linkedFocus?.isFocused ? 'Structure in focus' : 'Window leader: structure'}
             </span>
             {activeLens === 'structures' && (
               <span className="text-xs font-semibold text-emerald-300">Viewing</span>
@@ -1955,7 +1860,9 @@ export default function InsightsExplorer({
                   const deltaPp = (heroStructure.share - heroStructure.spaceShare) * 100;
                   return `${pct(heroStructure.share, 1)} vs ${pct(heroStructure.spaceShare, 1)} exp (${deltaPp >= 0 ? '+' : ''}${deltaPp.toFixed(1)}pp)`;
                 })()
-              : 'No eligible draws'}
+              : linkedFocus?.isFocused
+                ? 'No matching numbers in this window'
+                : 'No eligible draws'}
           </div>
           {heroStructure && (
             <div className="mt-2 flex items-center justify-between gap-2 flex-wrap">
@@ -2124,7 +2031,7 @@ export default function InsightsExplorer({
                   )}
                 </div>
 
-                {activeSelection && !recurrenceInlineMatched && (activeLens === 'recurrence' || (activeLens === 'all' && mobileSection === 'combos')) && renderInlineDrawer()}
+                {drawerHosts.recurrence === 'fallback' && renderInlineDrawer()}
 
                 {visibleRows.length === 0 ? (
                   <div className="text-xs text-slate-300 py-3 flex flex-wrap items-center gap-2">
@@ -2263,7 +2170,7 @@ export default function InsightsExplorer({
                               </div>
                             )}
                           </button>
-                          {isSelected && allowCombosDrawer && renderInlineDrawer()}
+                          {isSelected && drawerHosts.recurrence === 'attached' && renderInlineDrawer()}
                         </div>
                       );
                     })}
@@ -2346,7 +2253,7 @@ export default function InsightsExplorer({
                   )}
                 </div>
 
-                {activeSelection && !rollInlineMatched && (activeLens === 'roll' || (activeLens === 'all' && mobileSection === 'roll')) && renderInlineDrawer()}
+                {drawerHosts.roll === 'fallback' && renderInlineDrawer()}
 
                 {visibleRolls.length === 0 ? (
                   <div className="text-xs text-slate-300 py-2 flex flex-wrap items-center gap-2">
@@ -2439,7 +2346,7 @@ export default function InsightsExplorer({
                                 })}
                               </div>
                             </div>
-                            {(isSelected || cardHasSelectedExact) && allowRollDrawer && renderInlineDrawer('mt-2')}
+                            {(isSelected || cardHasSelectedExact) && drawerHosts.roll === 'attached' && renderInlineDrawer('mt-2')}
                           </div>
                         );
                       })}
@@ -2523,7 +2430,7 @@ export default function InsightsExplorer({
                                     {r.hits}
                                   </td>
                                 </tr>
-                                {(isSelected || cardHasSelectedExact) && allowRollDrawer && (
+                                {(isSelected || cardHasSelectedExact) && drawerHosts.roll === 'attached' && (
                                   <tr className="lg:hidden">
                                     <td colSpan={13} className="pt-1 pb-2">
                                       {renderInlineDrawer()}
@@ -2591,7 +2498,7 @@ export default function InsightsExplorer({
                   </div>
                 </div>
 
-                {activeSelection && !structuresInlineMatched && (activeLens === 'structures' || (activeLens === 'all' && mobileSection === 'structures')) && renderInlineDrawer()}
+                {drawerHosts.structures === 'fallback' && renderInlineDrawer()}
 
                 <div className="space-y-2">
                   {analysis.structures.map(s => {
@@ -2678,7 +2585,7 @@ export default function InsightsExplorer({
                             />
                           </div>
                         </button>
-                        {isSelected && allowStructuresDrawer && renderInlineDrawer('mt-2')}
+                        {isSelected && drawerHosts.structures === 'attached' && renderInlineDrawer('mt-2')}
                       </div>
                     );
                   })}
@@ -2693,11 +2600,14 @@ export default function InsightsExplorer({
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <h3 className="text-lg font-bold text-white">Digits &amp; positions</h3>
-                      <WindowScopePill draws={windowDrawsCounted} allEligible={windowIsAll} />
+                      <WindowScopePill label={scopeLabels.windowPill} />
                       <VerdictBadge kind={windowFairnessSummary.kind} title={windowFairnessSummary.label} compact>{windowFairnessSummary.shortLabel}</VerdictBadge>
                     </div>
                     <p className="text-xs text-slate-300 mt-0.5">
                       How close are digits 0–9 to an even 10% split across positions?
+                    </p>
+                    <p className="text-[12px] text-slate-400 leading-snug mt-1">
+                      The all-eligible χ² table in Audit details tests every eligible draw; the Window χ² p-values here test the selected window only. When the window filter is All eligible, both use the same draws, so they agree.
                     </p>
                   </div>
                   <div className="flex items-center gap-3 text-xs text-slate-300 shrink-0 flex-wrap">
@@ -2707,7 +2617,7 @@ export default function InsightsExplorer({
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       <span className="w-2.5 h-2.5 rounded-sm inline-block bg-slate-600" />
-                      Near 10%
+                      Near 10% (±0.2pp)
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       <span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ backgroundColor: COLOR_ACCENT }} />
@@ -2716,7 +2626,7 @@ export default function InsightsExplorer({
                   </div>
                 </div>
 
-                {activeSelection && !digitsInlineMatched && (activeLens === 'digits' || (activeLens === 'all' && mobileSection === 'digits')) && renderInlineDrawer()}
+                {drawerHosts.digits === 'fallback' && renderInlineDrawer()}
 
                 {/* OpenUI Intervals 4-position fairness strip */}
                 {digitItems.length > 0 && (
@@ -2786,6 +2696,8 @@ export default function InsightsExplorer({
                       const devPp = dev * 100;
                       const barPx = Math.max(3, Math.round((Math.abs(dev) / maxDigitDev) * 26));
                       const above = dev >= 0;
+                      const near = isNearUniform(dev);
+                      const barColor = near ? COLOR_NEAR : (above ? COLOR_PRIMARY : COLOR_ACCENT);
                       return (
                         <button
                           key={d.digit}
@@ -2812,7 +2724,7 @@ export default function InsightsExplorer({
                               {above && (
                                 <div
                                   className="w-4 rounded-t"
-                                  style={{ height: `${barPx}px`, backgroundColor: COLOR_PRIMARY }}
+                                  style={{ height: `${barPx}px`, backgroundColor: barColor }}
                                 />
                               )}
                             </div>
@@ -2821,7 +2733,7 @@ export default function InsightsExplorer({
                               {!above && (
                                 <div
                                   className="w-4 rounded-b"
-                                  style={{ height: `${barPx}px`, backgroundColor: COLOR_ACCENT }}
+                                  style={{ height: `${barPx}px`, backgroundColor: barColor }}
                                 />
                               )}
                             </div>
@@ -2833,7 +2745,7 @@ export default function InsightsExplorer({
                   </div>
                 </div>
 
-                {activeSelection?.kind === 'digit' && allowDigitsDrawer && renderInlineDrawer()}
+                {drawerHosts.digits === 'digit-block' && renderInlineDrawer()}
 
                 {/* 10x4 Diverging Positional Heatmap (digits 0-9 as rows, 1st-4th as columns) */}
                 <div className="space-y-2">
@@ -2902,7 +2814,7 @@ export default function InsightsExplorer({
                                 const devPp = dev * 100;
                                 const strength = Math.min(1, Math.abs(dev) / maxPosDev);
                                 const alpha = (0.22 + strength * 0.63).toFixed(2);
-                                const cellBg = Math.abs(dev) <= 0.002
+                                const cellBg = isNearUniform(dev)
                                   ? 'rgba(51, 65, 85, 0.45)'
                                   : dev > 0
                                     ? `rgba(4, 120, 87, ${alpha})`
@@ -2969,7 +2881,7 @@ export default function InsightsExplorer({
                   </div>
                 </div>
 
-                {activeSelection?.kind === 'digitPos' && allowDigitsDrawer && renderInlineDrawer()}
+                {drawerHosts.digits === 'digitpos-block' && renderInlineDrawer()}
               </section>
             )}
           </div>

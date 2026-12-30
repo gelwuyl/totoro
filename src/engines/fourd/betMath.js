@@ -185,11 +185,11 @@ export function nextDrawProbabilities() {
 }
 
 // P(a set of k DISTINCT numbers hits at least once among the 23 winning
-// slots, next draw). Distinct-slot hypergeometric estimate: it assumes the 23
-// slots hold distinct numbers (machine draws nearly always do; a draw that
-// repeats a number across slots pays every slot it fills in payoutFor/replay),
-// so P(miss) = C(10000-k, 23) / C(10000, 23), computed in log space.
-// Verified anchors: k=10 -> 2.2800%, k=24 -> 5.3822%, k=100 -> 20.65%.
+// slots, next draw). Estimate assumption: the 23-distinct / independent-draw
+// model assumes the 23 slots hold distinct numbers (machine draws nearly
+// always do; repeats across slots are still paid per slot in payoutFor/replay). P(miss) = C(10000-k, 23) / C(10000, 23),
+// computed in log space. Verified anchors: k=10 -> 2.2800%, k=24 -> 5.3822%,
+// k=100 -> 20.65%.
 export function pAnyPrize(distinctCount, pool = 'big') {
   const k = Math.floor(Number(distinctCount));
   if (k <= 0) return 0;
@@ -216,9 +216,9 @@ function logChooseMiss(k, w, total = NUMBER_SPACE) {
 
 // Distinct-slot P(any prize) over one draw when Big entries cover `bigCount`
 // distinct numbers (eligible for all 23 slots) and the union of all entries
-// covers `unionCount` distinct numbers, with U = B ∪ S. Assumes the 23 slots
-// hold distinct numbers (estimate; repeats across slots are paid per slot by
-// the payout layer):
+// covers `unionCount` distinct numbers, with U = B ∪ S. Estimate assumption:
+// the 23-distinct / independent-draw model assumes the 23 slots hold distinct
+// numbers (repeats across slots are still paid per slot in the payout layer):
 // miss all = C(10000-|U|,3)/C(10000,3) [top-3 slots miss every entry's
 // numbers] × C(9997-|B|,20)/C(9997,20) [remaining 20 slots miss the Big-covered
 // numbers, which alone can pay starter/consolation].
@@ -254,9 +254,9 @@ export function expectedValue(betType, pool = 'big', permGroup = null) {
 }
 
 // Payout vectors follow the five prize categories, with 23 distinct-slot
-// winners sampled without replacement from NUMBER_SPACE — the distinct-slot
-// estimate used for variance; payoutFor/replay pay every slot a repeated
-// number fills.
+// winners sampled without replacement from NUMBER_SPACE — the 23-distinct /
+// independent-draw estimate assumption used for variance; a repeated number
+// is still paid per slot it fills in payoutFor/replay.
 const PRIZE_SLOTS = [['first', 1], ['second', 1], ['third', 1], ['starter', 10], ['consolation', 10]];
 
 function payoutVector(table, stake = 1) {
@@ -329,10 +329,26 @@ export function coveredNumbers(entry) {
   return permutationsOf(n);
 }
 
-// Aggregate stats for a list of entries: [{ betType, number, stake, pool }].
+// Aggregate stats for a list of entries:
+// [{ betType, number, stake, pool, position?, drawDays? }].
+//
+// Contract — ONE draw with ALL supplied entries:
+// - `cost` sums each ORIGINAL entry's slipCost, so it includes that entry's
+//   `drawDays` (e.g. $1×2d + $1×4d = $6). `ev`, `sd`, `pAnyPrize` and
+//   `distinctNumbers` are PER-DRAW figures for the combined entries (the
+//   $1×2d + $1×4d example stays 2 × 0.659 EV, SD of the $2 single-day entry).
+// - Callers whose entries span multiple days (e.g. slipSummary) scale cost and
+//   EV by their own day count; do NOT use this `ev` against a multi-day `cost`
+//   as an RTP.
+// - Cost is summed per validated original entry, not per merged entry, so
+//   order does not matter; entries are merged by normalized key (number,
+//   betType, pool, position, normalized drawDays), so entries differing only
+//   in drawDays are kept distinct rather than silently collapsed.
+//
 // P(any prize) uses distinct coverage. Variance combines every entry's payout
 // by number and category before applying the distinct-slot without-replacement
-// moments (an estimate; a repeated slot number is still paid per slot).
+// moments (estimate assumption for the 23-distinct / independent-draw model;
+// a repeated slot number is still paid per slot).
 export function portfolioStats(entries) {
   let ev = 0;
   let cost = 0;
@@ -350,10 +366,14 @@ export function portfolioStats(entries) {
     const rollPos = e.betType === 'roll' ? rollPosition(e.position) : null;
     if (e.betType === 'roll' && rollPos === null) continue;
     const position = e.betType === 'roll' ? rollPos : (e.position ?? 0);
+    // Same normalization slipCost uses: Math.max(1, Math.round(drawDays)),
+    // default 1 when absent. Included in the merge key so entries differing
+    // only in drawDays stay distinct instead of collapsing into one stake.
+    const drawDays = e.drawDays === undefined ? 1 : Math.max(1, Math.round(e.drawDays));
     // Cost is summed per validated original entry (not per merged entry) so
     // entries differing only in drawDays combine order-independently.
     cost += slipCost(e) ?? 0;
-    const key = JSON.stringify([number, e.betType, e.pool, position]);
+    const key = JSON.stringify([number, e.betType, e.pool, position, drawDays]);
     const previous = aggregated.get(key);
     aggregated.set(key, { ...e, number, position, stake: stake + (previous?.stake || 0) });
   }

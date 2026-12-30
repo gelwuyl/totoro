@@ -121,9 +121,10 @@ export function legPayoutTable(leg, number) {
 // - cost: sum of per-leg costs × days; costPerDraw stays per draw
 // - any-prize chance: distinct-slot mixed-pool estimate from portfolioStats
 //   over the UNION of covered numbers (a number with Ordinary + iBet legs
-//   covers its perms once, not twice; assumes the 23 prize slots hold distinct
-//   numbers); slips with no Big money can only win on the 3 top prizes, so
-//   they get the Small figure
+//   covers its perms once, not twice; estimate assumption of the 23-distinct /
+//   independent-draw model that the 23 prize slots hold distinct numbers,
+//   while repeats across slots are still paid per slot); slips with no Big
+//   money can only win on the 3 top prizes, so they get the Small figure
 // - bigSpend / smallSpend: dollars spent per draw in each pool
 // - upTo: every covered number placing 1st simultaneously at its leg's table
 // - rtp: exact expected return per $1 (ev ÷ cost, engine figures — iBet's
@@ -186,8 +187,10 @@ export function slipReplay({ number, legs, draws, excludeSweep = false }) {
 // type; SD and return alongside are normalized per $1). The
 // reference pool is SMALL only when the slip carries no Big money at all
 // (Small-only slips can't win starter/consolation); otherwise Big, since any
-// Big exposure participates in all 23 prize slots. Mixed slips get labeled
-// so the UI can flag that Big-inclusive figures ignore the Small money.
+// Big exposure participates in all 23 prize slots (23-distinct / independent-
+// draw estimate assumption; repeats across slots are still paid per slot).
+// Mixed slips get labeled so the UI can flag that Big-inclusive figures ignore
+// the Small money.
 export function slipFrontier({ number, legs }) {
   const n = String(number).padStart(4, '0');
   const entries = legs.flatMap(leg => legEntries(leg, n));

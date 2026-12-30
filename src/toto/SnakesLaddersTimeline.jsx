@@ -10,7 +10,10 @@
 import React, { useEffect, useMemo, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { computeLookbackRows, drawPool, MAX_K } from '../engines/toto/lookback.js';
-import { timelineInspectorState } from './timelineInspector.js';
+import {
+  adjacentMatchedBalls, consumeSelectionRevision, effectiveChainLookbackK, nearestLagMap, showTimelineBody,
+  timelineInspectorState,
+} from './timelineInspector.js';
 
 const PAGE_STEP = 25;
 
@@ -35,14 +38,6 @@ const ballBandClass = (num) => {
 
 const clampNum = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const plural = (n, word) => (n === 1 ? word : word === 'echo' ? 'echoes' : `${word}s`);
-const nearestLagMap = (links) => {
-  const map = {};
-  links.forEach((lk) => {
-    const cur = map[lk.num];
-    if (!cur || lk.lag < cur.lag) map[lk.num] = lk;
-  });
-  return map;
-};
 
 const sepCls = 'w-px h-6 bg-slate-700 mx-0.5 shrink-0';
 
@@ -226,8 +221,8 @@ function ReversedCard({ row, revMode, lookbackK, includeBonus, selected = false,
   const priors = row.priorDraws.slice(0, maxLag);
   if (priors.length === 0) return null;
 
-  const adjMatched = drawPool(d, includeBonus).filter((n) => drawPool(priors[0], includeBonus).includes(n));
-  const activeMatched = revMode === 'adjacent' ? adjMatched : row.matched;
+  // Adjacent mode compares with the single previous LOADED draw (priorDraws[0]).
+  const activeMatched = revMode === 'adjacent' ? adjacentMatchedBalls(row, includeBonus) : row.matched;
 
   const near = revMode === 'basket' ? nearestLagMap(row.links) : {};
 
@@ -298,7 +293,7 @@ function ReversedCard({ row, revMode, lookbackK, includeBonus, selected = false,
 
         <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 min-w-0">
           <div className="flex flex-wrap justify-between gap-2 text-[12px] text-slate-500 font-bold mb-2 min-w-0">
-            <span>{revMode === 'adjacent' ? `Prior Draw #${priors[0].drawNo}` : `Prior ${priors.length}-Draw Basket`}</span>
+            <span>{revMode === 'adjacent' ? `Prior loaded draw #${priors[0].drawNo}` : `Prior ${priors.length}-Draw Basket`}</span>
             <span className="tabular-nums">{revMode === 'adjacent' ? priors[0].date : `${priors[priors.length - 1].date} → ${priors[0].date}`}</span>
           </div>
           <div className="space-y-2 min-w-0">
@@ -334,7 +329,7 @@ function ShowMoreBar({ shown, total, remaining, onMore }) {
   return (
     <div className="flex flex-wrap justify-center items-center gap-2 pt-1">
       <span className="text-[12px] text-slate-500">Showing {shown} of {total}</span>
-      <button onClick={onMore} type="button" className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition">Show 25 more</button>
+      <button onClick={onMore} type="button" className="cursor-pointer px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400">Show 25 more</button>
     </div>
   );
 }
@@ -368,6 +363,7 @@ export default function SnakesLaddersTimeline({
   onChangeMatchFilter,
   searchQuery,
   onChangeSearchQuery,
+  selectionResetRevision = 0,
 }) {
   const [viewMode, setViewMode] = useState('snakes'); // 'snakes' | 'reversed'
   const [revMode, setRevMode] = useState('basket'); // 'basket' | 'adjacent'
@@ -409,16 +405,11 @@ export default function SnakesLaddersTimeline({
     return false;
   };
 
-  // Adjacent Reversed Cards compare a draw only with the one directly before it,
-  // so their match chips/counts and the inspector use the same 1-draw basis
-  // instead of the K-draw matchCount.
+  // Adjacent Reversed Cards compare a draw only with the single previous LOADED
+  // draw (priorDraws[0], not drawNo - 1), so their match chips/counts and the
+  // inspector use the same 1-draw basis instead of the K-draw matchCount.
   const adjacentMode = viewMode === 'reversed' && revMode === 'adjacent';
-  const adjacentMatchedOf = (row) => {
-    const prev = row.priorDraws[0];
-    if (!prev) return [];
-    const prevPool = drawPool(prev, includeBonus);
-    return drawPool(row.draw, includeBonus).filter((n) => prevPool.includes(n));
-  };
+  const chainLookbackK = effectiveChainLookbackK(lookbackK, adjacentMode);
 
   // Rows the current view can render as cards: Reversed Cards only compare a
   // draw that has at least one prior; Snakes also renders the archive floor
@@ -442,7 +433,7 @@ export default function SnakesLaddersTimeline({
     const counts = { all: countBasis.length, 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
     countBasis.forEach((r) => {
       if (r.priorDraws.length === 0) return; // Window floor: no comparison, not a 0-match result
-      const mc = adjacentMode ? adjacentMatchedOf(r).length : r.matchCount;
+      const mc = adjacentMode ? adjacentMatchedBalls(r, includeBonus).length : r.matchCount;
       const bucket = mc >= 5 ? 5 : mc;
       counts[bucket] += 1;
     });
@@ -453,7 +444,7 @@ export default function SnakesLaddersTimeline({
     if (selectedMatchFilter === null) return countBasis;
     return countBasis.filter((r) => {
       if (r.priorDraws.length === 0) return false; // floor row has no match count to filter on
-      const mc = adjacentMode ? adjacentMatchedOf(r).length : r.matchCount;
+      const mc = adjacentMode ? adjacentMatchedBalls(r, includeBonus).length : r.matchCount;
       return selectedMatchFilter === 5 ? mc >= 5 : mc === selectedMatchFilter;
     });
   }, [countBasis, selectedMatchFilter, adjacentMode, includeBonus]);
@@ -621,6 +612,24 @@ export default function SnakesLaddersTimeline({
     }
   };
 
+  // KPI-only selection reset (TotoAnalyzer's "View log" jump). A monotonic
+  // revision consumed before paint resets the explicit selection so the
+  // inspector follows the filtered results; repeated clicks on the same match
+  // bucket bump it again. Ordinary match-chip/search changes leave it alone
+  // ("Clear filter & jump" selections persist) and an open Repeat-Chain
+  // (focusedBall) stays open. The timeline is never remounted.
+  const selectionRevisionSeenRef = useRef(selectionResetRevision ?? 0);
+  useLayoutEffect(() => {
+    const next = consumeSelectionRevision({
+      selectedDrawNo,
+      lastRevision: selectionRevisionSeenRef.current,
+      revision: selectionResetRevision ?? 0,
+    });
+    selectionRevisionSeenRef.current = next.lastRevision;
+    if (next.reset) setSelectedDrawNo(next.selectedDrawNo);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectionResetRevision]);
+
   // Scroll the revealed draw row into view once it is rendered.
   useEffect(() => {
     if (scrollTarget == null) return;
@@ -774,7 +783,7 @@ export default function SnakesLaddersTimeline({
                 <button
                   type="button"
                   onClick={() => jumpToExcludedDraw(selectedRow.draw.drawNo)}
-                  className="underline underline-offset-2 hover:text-amber-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 rounded"
+                  className="cursor-pointer underline underline-offset-2 hover:text-amber-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 rounded"
                 >
                   Clear filter &amp; jump to #{selectedRow.draw.drawNo}
                 </button>
@@ -808,7 +817,7 @@ export default function SnakesLaddersTimeline({
                               type="button"
                               aria-current={chainSelected ? 'true' : undefined}
                               onClick={() => selectChainDraw(h.draw.drawNo)}
-                              className={`block w-full text-left px-2 py-1 rounded-md border transition min-w-0 ${
+                              className={`block w-full text-left px-2 py-1 rounded-md border transition min-w-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-inset ${
                                 chainSelected ? 'border-sky-500/70 bg-sky-950/30' : 'border-transparent hover:bg-slate-800/70'
                               }`}
                             >
@@ -816,7 +825,7 @@ export default function SnakesLaddersTimeline({
                               <span className="text-slate-500"> ({h.draw.date})</span> · {role}
                               {gap != null && (
                                 <>
-                                  {' '}· <span className={gap <= lookbackK ? 'text-emerald-300 font-bold' : 'text-slate-500'}>L{gap}</span>
+                                  {' '}· <span className={gap <= chainLookbackK ? 'text-emerald-300 font-bold' : 'text-slate-500'}>L{gap}</span>
                                 </>
                               )}
                             </button>
@@ -827,14 +836,14 @@ export default function SnakesLaddersTimeline({
                     <button
                       type="button"
                       onClick={() => { setFocusedBall(null); if (selectedRow) setFocusRowTarget(selectedRow.draw.drawNo); }}
-                      className="w-full px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition"
+                      className="cursor-pointer w-full px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
                     >
                       {closeTraceLabel}
                     </button>
                   </>
                 );
               })() : selectedRow ? (() => {
-                const adjMatched = adjacentMode ? adjacentMatchedOf(selectedRow) : null;
+                const adjMatched = adjacentMode ? adjacentMatchedBalls(selectedRow, includeBonus) : null;
                 const matchedList = adjMatched || selectedRow.matched;
                 const matchedCount = adjMatched ? adjMatched.length : selectedRow.matchCount;
                 const prevDraw = selectedRow.priorDraws[0] || null;
@@ -856,7 +865,7 @@ export default function SnakesLaddersTimeline({
                     ) : (
                       <>
                     <div className="font-bold">
-                      {adjacentMode ? 'Adjacent mode: compared with the single previous draw · ' : ''}
+                      {adjacentMode ? 'Adjacent mode: compared with the single previous loaded draw · ' : ''}
                       {matchedCount} matched {plural(matchedCount, 'ball')} from{' '}
                       {adjacentMode
                         ? (prevDraw ? `#${prevDraw.drawNo}` : '—')
@@ -871,20 +880,20 @@ export default function SnakesLaddersTimeline({
                             type="button"
                             onClick={() => toggleBall(n)}
                             title="Isolate this ball"
-                            className="px-2 py-0.5 rounded-lg text-[12px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/40 hover:bg-amber-500/25 transition tabular-nums"
+                            className="cursor-pointer px-2 py-0.5 rounded-lg text-[12px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/40 hover:bg-amber-500/25 transition tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                           >
                             {adjacentMode
                               ? `${n} (L1 · #${prevDraw ? prevDraw.drawNo : '—'})`
                               : `${n} (L${info.lag} · #${info.drawNo}${info.cross ? ' · cross' : ''})`}
                           </button>
                         );
-                      }) : <span className="text-[12px] text-slate-400">None in this window.</span>}
+                      }) : <span className="text-[12px] text-slate-400">{adjacentMode ? 'No balls matched the previous loaded draw.' : 'None in this window.'}</span>}
                     </div>
                       </>
                     )}
                   </div>
                   <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 text-xs text-slate-300 min-w-0">
-                    <div className="font-bold">{adjacentMode ? 'Pair Echoes (previous draw):' : 'Pair Echoes:'}</div>
+                    <div className="font-bold">{adjacentMode ? 'Pair Echoes (previous loaded draw):' : 'Pair Echoes:'}</div>
                     <div className="mt-1.5 space-y-1">
                       {pairEchoes.length
                         ? pairEchoes.map((p) => (
@@ -893,7 +902,7 @@ export default function SnakesLaddersTimeline({
                             <span className="font-bold tabular-nums">#{p.drawNo}</span> (L{p.lag})
                           </div>
                         ))
-                        : <span className="text-slate-400">{selectedRow.priorDraws.length === 0 ? 'No earlier draw to compare.' : adjacentMode ? 'No 2+ ball pair repeated intact in the previous draw.' : 'No 2+ ball pair repeated intact in this window.'}</span>}
+                        : <span className="text-slate-400">{selectedRow.priorDraws.length === 0 ? 'No earlier draw to compare.' : adjacentMode ? 'No 2+ ball pair repeated intact in the previous loaded draw.' : 'No 2+ ball pair repeated intact in this window.'}</span>}
                     </div>
                   </div>
                 </>
@@ -914,14 +923,14 @@ export default function SnakesLaddersTimeline({
         <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3 min-w-0">
           <div className="min-w-0">
             <h3 className="text-base sm:text-lg font-extrabold text-slate-100 leading-tight">
-              {viewMode === 'snakes' ? 'Snakes & Ladders Timeline (Newest at Top)' : 'Reversed Cards (#D ⬅ #D-1..K)'}
+              {viewMode === 'snakes' ? 'Snakes & Ladders Timeline (Newest at Top)' : 'Reversed Cards (#D ⬅ prior loaded draws)'}
             </h3>
             <p className="text-xs text-slate-400 mt-1 leading-snug">
               {viewMode === 'snakes'
                 ? `Each draw once — click a ball to trace L1–L${lookbackK} repeats.`
                 : revMode === 'basket'
-                  ? `Draw #D shown against its last ${lookbackK} draws.`
-                  : 'Shows each draw against the one directly before it.'}
+                  ? `Draw #D shown against its last ${lookbackK} loaded draws.`
+                  : 'Shows each draw against the single previous loaded draw.'}
             </p>
           </div>
           <div className="flex flex-col items-start lg:items-end gap-2 shrink-0">
@@ -930,7 +939,7 @@ export default function SnakesLaddersTimeline({
                 type="button"
                 aria-pressed={viewMode === 'snakes'}
                 onClick={() => setViewMode('snakes')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${viewMode === 'snakes' ? 'bg-blue-600 text-white border-blue-500 shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:text-slate-200 border-slate-700'}`}
+                className={`cursor-pointer px-3 py-1.5 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${viewMode === 'snakes' ? 'bg-blue-600 text-white border-blue-500 shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:text-slate-200 border-slate-700'}`}
               >
                 Snakes & Ladders
               </button>
@@ -938,7 +947,7 @@ export default function SnakesLaddersTimeline({
                 type="button"
                 aria-pressed={viewMode === 'reversed'}
                 onClick={() => setViewMode('reversed')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${viewMode === 'reversed' ? 'bg-blue-600 text-white border-blue-500 shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:text-slate-200 border-slate-700'}`}
+                className={`cursor-pointer px-3 py-1.5 rounded-lg text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${viewMode === 'reversed' ? 'bg-blue-600 text-white border-blue-500 shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:text-slate-200 border-slate-700'}`}
               >
                 Reversed Cards
               </button>
@@ -950,7 +959,7 @@ export default function SnakesLaddersTimeline({
                     type="button"
                     aria-pressed={revMode === 'basket'}
                     onClick={() => setRevMode('basket')}
-                    className={`px-2.5 py-1 rounded-lg text-[12px] font-semibold border transition ${revMode === 'basket' ? 'bg-sky-600 text-white border-sky-500' : 'bg-slate-800 text-slate-400 hover:text-slate-200 border-slate-700'}`}
+                    className={`cursor-pointer px-2.5 py-1 rounded-lg text-[12px] font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${revMode === 'basket' ? 'bg-sky-600 text-white border-sky-500' : 'bg-slate-800 text-slate-400 hover:text-slate-200 border-slate-700'}`}
                   >
                     #D ⬅ Last {lookbackK}
                   </button>
@@ -958,26 +967,31 @@ export default function SnakesLaddersTimeline({
                     type="button"
                     aria-pressed={revMode === 'adjacent'}
                     onClick={() => setRevMode('adjacent')}
-                    className={`px-2.5 py-1 rounded-lg text-[12px] font-semibold border transition ${revMode === 'adjacent' ? 'bg-sky-600 text-white border-sky-500' : 'bg-slate-800 text-slate-400 hover:text-slate-200 border-slate-700'}`}
+                    className={`cursor-pointer px-2.5 py-1 rounded-lg text-[12px] font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${revMode === 'adjacent' ? 'bg-sky-600 text-white border-sky-500' : 'bg-slate-800 text-slate-400 hover:text-slate-200 border-slate-700'}`}
                   >
-                    #D ⬅ #D-1
+                    #D ⬅ prev loaded
                   </button>
                 </>
               )}
-              <div className="flex items-center gap-1">
-                <span className="text-[12px] text-slate-500 font-semibold mr-1">Window K:</span>
-                {[1, 2, 3, 4, 5].slice(0, MAX_K).map((k) => (
-                  <button
-                    key={`k${k}`}
-                    type="button"
-                    aria-pressed={Number(lookbackK) === k}
-                    onClick={() => onChangeLookbackK(k)}
-                    className={`px-2 py-1 rounded-lg text-xs font-bold border transition ${Number(lookbackK) === k ? 'bg-blue-600 text-white border-blue-500' : 'bg-slate-800 text-slate-400 hover:text-slate-200 border-slate-700'}`}
-                  >
-                    {k}
-                  </button>
-                ))}
-              </div>
+              {/* Window K has no effect in adjacent mode (always the single
+                  previous loaded draw); historyK stays owned by the analyzer
+                  and is retained when switching back to basket mode. */}
+              {!adjacentMode && (
+                <div className="flex items-center gap-1">
+                  <span className="text-[12px] text-slate-500 font-semibold mr-1">Window K:</span>
+                  {[1, 2, 3, 4, 5].slice(0, MAX_K).map((k) => (
+                    <button
+                      key={`k${k}`}
+                      type="button"
+                      aria-pressed={Number(lookbackK) === k}
+                      onClick={() => onChangeLookbackK(k)}
+                      className={`cursor-pointer px-2 py-1 rounded-lg text-xs font-bold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${Number(lookbackK) === k ? 'bg-blue-600 text-white border-blue-500' : 'bg-slate-800 text-slate-400 hover:text-slate-200 border-slate-700'}`}
+                    >
+                      {k}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -990,7 +1004,7 @@ export default function SnakesLaddersTimeline({
               type="button"
               aria-pressed={selectedMatchFilter === null}
               onClick={() => onChangeMatchFilter(null)}
-              className={`px-2.5 py-1 rounded-lg text-[12px] font-semibold transition ${selectedMatchFilter === null ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:text-slate-200'}`}
+              className={`cursor-pointer px-2.5 py-1 rounded-lg text-[12px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${selectedMatchFilter === null ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:text-slate-200'}`}
             >
               All ({lookbackCounts.all})
             </button>
@@ -1000,7 +1014,7 @@ export default function SnakesLaddersTimeline({
                 type="button"
                 aria-pressed={selectedMatchFilter === n}
                 onClick={() => onChangeMatchFilter(n)}
-                className={`px-2.5 py-1 rounded-lg text-[12px] font-semibold transition ${selectedMatchFilter === n ? (n === 3 ? 'bg-amber-500 text-slate-950 font-bold shadow-lg shadow-amber-500/30' : 'bg-blue-600 text-white shadow-lg shadow-blue-600/30') : 'bg-slate-800 text-slate-400 hover:text-slate-200'}`}
+                className={`cursor-pointer px-2.5 py-1 rounded-lg text-[12px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${selectedMatchFilter === n ? (n === 3 ? 'bg-amber-500 text-slate-950 font-bold shadow-lg shadow-amber-500/30' : 'bg-blue-600 text-white shadow-lg shadow-blue-600/30') : 'bg-slate-800 text-slate-400 hover:text-slate-200'}`}
               >
                 {n} ({lookbackCounts[n]})
               </button>
@@ -1009,7 +1023,7 @@ export default function SnakesLaddersTimeline({
               type="button"
               aria-pressed={selectedMatchFilter === 5}
               onClick={() => onChangeMatchFilter(5)}
-              className={`px-2.5 py-1 rounded-lg text-[12px] font-semibold transition ${selectedMatchFilter === 5 ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:text-slate-200'}`}
+              className={`cursor-pointer px-2.5 py-1 rounded-lg text-[12px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${selectedMatchFilter === 5 ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:text-slate-200'}`}
             >
               5+ ({lookbackCounts[5]})
             </button>
@@ -1026,7 +1040,7 @@ export default function SnakesLaddersTimeline({
           </div>
         </div>
 
-        {!hasAnyWindow && countBasis.length === 0 ? (
+        {!showTimelineBody({ hasAnyWindow, countBasisLength: countBasis.length, chainActive }) ? (
           <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-10 text-center text-slate-400 text-sm">
             Not enough history for lookback links yet — at least 2 draws are needed.
           </div>
@@ -1058,7 +1072,7 @@ export default function SnakesLaddersTimeline({
                     aria-pressed={effectiveFocusedBall === n}
                     onClick={() => toggleBall(n)}
                     title={`Isolate ball ${n}`}
-                    className={`w-8 h-8 rounded-full text-xs font-extrabold border transition tabular-nums ${effectiveFocusedBall === n ? 'bg-sky-400 text-slate-950 border-sky-300 ring-2 ring-sky-400/40' : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'}`}
+                    className={`cursor-pointer w-8 h-8 rounded-full text-xs font-extrabold border transition tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${effectiveFocusedBall === n ? 'bg-sky-400 text-slate-950 border-sky-300 ring-2 ring-sky-400/40' : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'}`}
                   >
                     {n}
                   </button>

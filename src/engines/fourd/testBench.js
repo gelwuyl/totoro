@@ -39,8 +39,14 @@ export function replay({ entries, draws, excludeSweep = false }) {
       // Carry the roll's position so consumers label/re-derive the covered
       // numbers from the row itself (same contract as plan() allocations).
       // A rejected invalid position is preserved as-is (never normalised to
-      // slot 0), so re-feeding this row keeps it priced at 0 everywhere.
-      ...(e.betType === 'roll' ? { position: invalidRoll ? e.position : rollPosition(e.position) } : {}),
+      // slot 0), so re-feeding this row keeps it priced at 0 everywhere —
+      // except values JSON cannot round-trip safely (NaN/±Infinity become
+      // null = slot 0, boxed numbers become plain numbers, BigInt/symbols/
+      // functions throw or vanish). jsonSafeRollPosition emits the invalid
+      // sentinel -1 for those; JSON-safe invalid primitives stay as-is.
+      ...(e.betType === 'roll'
+        ? { position: invalidRoll ? jsonSafeRollPosition(e.position) : rollPosition(e.position) }
+        : {}),
       notOffered,
       drawsPlayed: rows.length,
       costPerDraw: dead ? 0 : costPerDraw,
@@ -82,4 +88,17 @@ function drawPayout(entry, draw) {
 function entryCostPerDraw(entry) {
   const cost = slipCost({ betType: entry.betType, number: entry.number, stake: entry.stake, drawDays: 1, position: entry.position });
   return cost === null ? 0 : cost;
+}
+
+// Replay rows must survive JSON serialisation without an invalid Roll turning
+// into slot 0: JSON.stringify(NaN/Infinity/-Infinity) gives null, boxed
+// Number(0) serialises as 0, and BigInt makes JSON.stringify throw. Every
+// non-JSON-safe invalid position becomes the invalid sentinel -1; finite
+// numbers and strings/booleans already round-trip to invalid values and are
+// preserved as-is. The shared rollPosition validator is unchanged
+// (null/omitted still mean slot 0).
+function jsonSafeRollPosition(position) {
+  if (typeof position === 'number' && Number.isFinite(position)) return position;
+  if (typeof position === 'string' || typeof position === 'boolean') return position;
+  return -1;
 }

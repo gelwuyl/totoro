@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 
 import { isValidDraw, parseTotoCSV, csvField } from './engines/toto/lookback.js';
-import { countCombinations, buildCoveringWheel, wheelCoverageCurves, exactHitProbability } from './engines/toto/wheelMath.js';
+import { countCombinations, buildCoveringWheel, wheelCoverageCurves, exactHitProbability, overlapPct } from './engines/toto/wheelMath.js';
 import PanelErrorBoundary from './toto/PanelErrorBoundary.jsx';
 import SnakesLaddersTimeline from './toto/SnakesLaddersTimeline.jsx';
 import RollingBasketHeatmap from './toto/RollingBasketHeatmap.jsx';
@@ -667,10 +667,7 @@ const BASE_HISTORICAL_DRAWS = [
 
 
 
-// Exact overlap probability (%) between two independent draws from the 49-ball
-// pool for an s-ball set (6 main, or 7 with the bonus ball — both mechanisms
-// are hypergeometric(s, k)). Shared by the overview cards and the match chart.
-const overlapPct = (k, s) => (countCombinations(s, k) * countCombinations(49 - s, s - k) / countCombinations(49, s)) * 100;
+// overlapPct (exact hypergeometric overlap probability) now lives in ./engines/toto/wheelMath.js (shared pure engine).
 
 const formatTheoryPct = (p) => (p >= 0.01 ? `${p.toFixed(2)}%` : '<0.01%');
 
@@ -787,7 +784,7 @@ function formatExactHitProbability(probability) {
 
 function TotoAnalyzerApp() {
 
-  const [activeTab, setActiveTab] = useState('overview'); // 'overview', 'history', 'planner', 'stats', 'data'
+  const [activeTab, setActiveTab] = useState('overview'); // 'overview', 'planner', 'data'
 
   const [includeBonus, setIncludeBonus] = useState(true);
 
@@ -804,6 +801,11 @@ function TotoAnalyzerApp() {
   const ratioRef = useRef(null);
 
   const [selectedMatchFilter, setSelectedMatchFilter] = useState(null); 
+
+  // Monotonic KPI-only selection-reset token consumed by SnakesLaddersTimeline:
+  // bumped on each "Actual vs Expected → View log" jump so repeated clicks on
+  // the same match bucket also reset the explicit draw selection.
+  const [historySelectionRevision, setHistorySelectionRevision] = useState(0);
 
   const [recentFilter, setRecentFilter] = useState(1); // 1 = >=1 match, 2 = >=2, 3 = >=3
 
@@ -989,6 +991,7 @@ function TotoAnalyzerApp() {
 
 
   const handleSelectMatchFilter = (matchNum) => {
+    setHistorySelectionRevision((rev) => rev + 1);
 
     setHistoryK(1);
 
@@ -1886,7 +1889,7 @@ function TotoAnalyzerApp() {
               key={id}
               onClick={() => setActiveTab(id)}
               aria-pressed={activeTab === id}
-              className={`min-w-0 whitespace-nowrap rounded-lg px-1 py-2 text-[12px] font-bold transition ${activeTab === id ? 'bg-blue-600/30 text-blue-200' : 'text-slate-400 hover:text-slate-200'}`}
+              className={`min-w-0 whitespace-nowrap rounded-lg px-1 py-2 text-[12px] font-bold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-inset ${activeTab === id ? 'bg-blue-600/30 text-blue-200' : 'text-slate-400 hover:text-slate-200'}`}
             >
               {label}
             </button>
@@ -1894,13 +1897,13 @@ function TotoAnalyzerApp() {
         </div>
         {/* Desktop tab row */}
         <div className="hidden sm:flex border-b border-slate-800 gap-2 overflow-x-auto pb-1">
-          <button onClick={() => setActiveTab('overview')} className={`px-5 py-3 font-semibold text-base rounded-t-xl transition-all border-b-2 flex items-center gap-2 whitespace-nowrap ${activeTab === 'overview' ? 'border-blue-500 text-blue-400 bg-slate-900/80' : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/40'}`}>
+          <button onClick={() => setActiveTab('overview')} className={`cursor-pointer px-5 py-3 font-semibold text-base rounded-t-xl transition-all border-b-2 flex items-center gap-2 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-inset ${activeTab === 'overview' ? 'border-blue-500 text-blue-400 bg-slate-900/80' : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/40'}`}>
             📊 Analytics & Stats
           </button>
-          <button onClick={() => setActiveTab('planner')} className={`px-5 py-3 font-semibold text-base rounded-t-xl transition-all border-b-2 flex items-center gap-2 whitespace-nowrap ${activeTab === 'planner' ? 'border-blue-500 text-blue-400 bg-slate-900/80' : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/40'}`}>
+          <button onClick={() => setActiveTab('planner')} className={`cursor-pointer px-5 py-3 font-semibold text-base rounded-t-xl transition-all border-b-2 flex items-center gap-2 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-inset ${activeTab === 'planner' ? 'border-blue-500 text-blue-400 bg-slate-900/80' : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/40'}`}>
             🎯 Next Bet & ROI
           </button>
-          <button onClick={() => setActiveTab('data')} className={`px-5 py-3 font-semibold text-base rounded-t-xl transition-all border-b-2 flex items-center gap-2 whitespace-nowrap ${activeTab === 'data' ? 'border-amber-500 text-amber-400 bg-slate-900/80' : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/40'}`}>
+          <button onClick={() => setActiveTab('data')} className={`cursor-pointer px-5 py-3 font-semibold text-base rounded-t-xl transition-all border-b-2 flex items-center gap-2 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-inset ${activeTab === 'data' ? 'border-amber-500 text-amber-400 bg-slate-900/80' : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/40'}`}>
             📂 Data & Sync
           </button>
         </div>
@@ -1911,6 +1914,16 @@ function TotoAnalyzerApp() {
           <div className={`p-3 rounded-lg text-xs border ${syncMessage.includes('fail') || syncMessage.includes('CORS') ? 'bg-rose-950/40 border-rose-800 text-rose-300' : 'bg-emerald-950/40 border-emerald-800 text-emerald-300'}`}>
 
             {syncMessage}
+
+          </div>
+
+        )}
+
+        {csvError && activeTab !== 'data' && (
+
+          <div className="p-3 bg-rose-950/50 border border-rose-800 text-rose-300 rounded-lg text-xs">
+
+            {csvError}
 
           </div>
 
@@ -2879,7 +2892,7 @@ function TotoAnalyzerApp() {
 
                 <PanelErrorBoundary name="Snakes & Ladders Timeline">
 
-                  <SnakesLaddersTimeline draws={activeDraws} lookbackK={historyK} onChangeLookbackK={setHistoryK} includeBonus={includeBonus} selectedMatchFilter={selectedMatchFilter} onChangeMatchFilter={setSelectedMatchFilter} searchQuery={searchQuery} onChangeSearchQuery={setSearchQuery} />
+                  <SnakesLaddersTimeline draws={activeDraws} lookbackK={historyK} onChangeLookbackK={setHistoryK} includeBonus={includeBonus} selectedMatchFilter={selectedMatchFilter} onChangeMatchFilter={setSelectedMatchFilter} searchQuery={searchQuery} onChangeSearchQuery={setSearchQuery} selectionResetRevision={historySelectionRevision} />
 
                 </PanelErrorBoundary>
 
@@ -2998,7 +3011,23 @@ function TotoAnalyzerApp() {
 
                   <label className="text-xs text-slate-400 font-semibold uppercase">Or Paste Raw CSV Data:</label>
 
-                  <textarea rows={6} value={csvRawText} onChange={(e) => { setCsvRawText(e.target.value); parseCSVData(e.target.value); }} placeholder="DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional&#10;4205,2026-08-03,9,29,30,35,36,40,11" className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs font-mono text-slate-300 focus:outline-none focus:border-blue-500" />
+                  <textarea rows={6} value={csvRawText} onChange={(e) => setCsvRawText(e.target.value)} placeholder="DrawNo,Date,N1,N2,N3,N4,N5,N6,Additional&#10;4205,2026-08-03,9,29,30,35,36,40,11" className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs font-mono text-slate-300 focus:outline-none focus:border-blue-500" />
+
+                  <button
+
+                    type="button"
+
+                    onClick={() => parseCSVData(csvRawText)}
+
+                    disabled={!csvRawText.trim()}
+
+                    className="cursor-pointer w-full px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-500 transition disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+
+                  >
+
+                    Load pasted CSV
+
+                  </button>
 
                 </div>
 

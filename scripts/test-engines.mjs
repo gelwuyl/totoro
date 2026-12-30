@@ -8,17 +8,22 @@ import {
 import {
   permCount, permutationsOf, ibetGroup, slipCost, rollNumbers, payoutFor, rollPosition,
   prizeTier, tiersWon, expectedValue, variance, standardDeviation, pAnyPrize, pAnyPrizeMixed,
-  nextDrawProbabilities, portfolioStats,
+  nextDrawProbabilities, portfolioStats, coveredNumbers,
 } from '../src/engines/fourd/betMath.js';
 import {
   chiSquareByPosition, chiSquareUpperTail, numberInsights, digitFrequencies,
   validateDrawRecord, shouldAcceptHostedArchive, analyzeDraws, numberContextFromAnalysis,
   deriveLinkedFocusSummary, pairsOfNumber,
 } from '../src/engines/fourd/drawStats.js';
+import {
+  betFitPillsForStructure, fairnessScopeLabels, formatPValue, heroExactCardTarget, inlineDrawerState, isNearUniform, summarizeFairness,
+} from '../src/engines/fourd/insightsHelpers.js';
 import fs from 'node:fs';
 import { plan, MODES } from '../src/engines/fourd/budgetPlanner.js';
 import { replay } from '../src/engines/fourd/testBench.js';
-import { timelineInspectorState } from '../src/toto/timelineInspector.js';
+import {
+  timelineInspectorState, adjacentMatchedBalls, consumeSelectionRevision, effectiveChainLookbackK, showTimelineBody, nearestLagMap,
+} from '../src/toto/timelineInspector.js';
 import {
   legNotOffered, legEmpty, legEntries, legCostPerDraw, legCoveredNumbers,
   legUpTo, legPayoutTable, slipSummary, slipReplay, slipFrontier,
@@ -28,6 +33,13 @@ import {
   rebalanceBetGrid, applyAddIbet, serializeBetGrid, draftForValue, offerForSlip,
 } from '../src/engines/fourd/slip.js';
 import { validateReport, verdictCopy } from '../src/engines/fourd/signalLab.js';
+import {
+  distributeDigitInput, nextDrawDate, sweepDaysInReplay,
+} from '../src/engines/fourd/fourdSlipUi.js';
+import {
+  isSweepDay, parseLocalDate,
+} from '../src/engines/fourd/sweepDay.js';
+import { FOURD_CSV_HEADER, parse4dCsv } from '../src/engines/fourd/fourdCsv.js';
 import { FOURD_SEED_DRAWS } from '../src/fourd/seedDraws.js';
 import {
   isValidDraw as totoIsValidDraw, parseTotoCSV, csvField, drawPool, computeLookbackRows,
@@ -36,7 +48,7 @@ import {
 } from '../src/engines/toto/lookback.js';
 import {
   countCombinations, maxSubsetsCoveredByLine, coveringLineCount, wheelCoverageCurves,
-  buildCoveringWheel, exactHitProbability,
+  buildCoveringWheel, exactHitProbability, overlapPct,
 } from '../src/engines/toto/wheelMath.js';
 
 // Preview-only K=6 module is gitignored. Resolve it dynamically so a clean
@@ -642,9 +654,12 @@ check('unknown mode falls back to max_hit (no throw, mode/note consistent)',
   pBogusMode.mode === 'max_hit' && pBogusMode.allocation.length === 1 && pBogusMode.cost === 1
   && pBogusMode.note === MODES.max_hit.blurb,
   JSON.stringify({ mode: pBogusMode.mode, n: pBogusMode.allocation.length }));
-// Round-36 (R2 round-35): the planner is a bounded heuristic (never claims a
-// proven maximum) and its disclaimer reports the allocation's actual expected
-// return per $1 with parity scoped to a pool (Big 65.9¢ vs Small 58.0¢).
+// Round-36 (R2 round-35) + T4 (#22): the heuristic modes never claim a proven
+// maximum and the disclaimer reports the allocation's actual expected return
+// per $1 with parity scoped to a pool (Big 65.9¢ vs Small 58.0¢). T4
+// intentional update: `optimal` now means the bounded whole-unit EV DP
+// actually ran (max_ev within MAX_DP_BUDGET), so this $1 max_ev plan reports
+// optimal=true; heuristic modes and the over-cap greedy fallback report false.
 const oPlanner = { number: '0437', betType: 'ordinary', pool: 'big' };
 const iPlannerSmall = { number: '0437', betType: 'ibet', pool: 'small' };
 const pHonestEv = plan({ budget: 1, candidates: [oPlanner, iPlannerSmall], mode: 'max_ev' });
@@ -658,8 +673,9 @@ const pHeur21 = plan({ budget: 21, mode: 'max_hit', candidates: [
   { number: '6244', betType: 'system', pool: 'big' },
   { number: '1604', betType: 'ordinary', pool: 'small' },
 ]});
-check('planner honesty: optimal=false, heuristic max_hit label/blurb, honestLine reports the allocation\'s own return per $1 (65.9¢ Big vs 57.8¢ Small) and scopes parity to a pool',
-  pHonestEv.mode === 'max_ev' && pHonestEv.allocation[0]?.pool === 'big' && pHonestEv.optimal === false
+check('planner honesty: optimal=true only for the bounded max_ev DP, heuristic max_hit label/blurb, honestLine reports the allocation\'s own return per $1 (65.9¢ Big vs 57.8¢ Small) and scopes parity to a pool',
+  pHonestEv.mode === 'max_ev' && pHonestEv.allocation[0]?.pool === 'big' && pHonestEv.optimal === true
+  && pHonestEv.fallback === null
   && pHonestEv.honestLine.startsWith('This allocation returns 65.9¢ per $1')
   && pHonestHit.allocation[0]?.pool === 'small' && close(pHonestHit.ev / pHonestHit.cost, 0.5784, 1e-9)
   && pHonestHit.honestLine.startsWith('This allocation returns 57.8¢ per $1')
@@ -726,11 +742,14 @@ check('max_hit 380-candidate pool stays fast (budget 10 + 50 under 2s, cost inva
   JSON.stringify({ ms: perfMs, b10: [pPerf10.cost, pPerf10.unspent, pPerf10.allocation.length], b50: [pPerf50.cost, pPerf50.unspent, pPerf50.allocation.length] }));
 // Round-32: focused-ball pill counts that ball's echo occurrences (one per
 // lag), matching the chips listed beside it instead of collapsing to 1.
+// Source-string check: echoCount is computed inline inside SnakeRow JSX, and
+// the Node harness has no JSX renderer, so the component source is the only
+// available seam for this render expression.
 const timelineSrc = fs.readFileSync(new URL('../src/toto/SnakesLaddersTimeline.jsx', import.meta.url), 'utf8');
 check('timeline focused-ball echoCount counts that ball\'s echo occurrences',
   /row\.links\.filter\(\(lk\) => lk\.num === focusedBall\)\.length/.test(timelineSrc)
   && !/new Set\(row\.links\.filter/.test(timelineSrc),
-  'source check');
+  'source check (JSX render expression; no JSX renderer in the Node harness)');
 // Round-37/38: the inspector never auto-selects a draw outside the current
 // results, an open Repeat-Chain trace renders and closes independently of draw
 // selection, and the jump affordance belongs to an explicit selection only.
@@ -763,8 +782,12 @@ check('timeline inspector state: explicit selection outside the filter keeps the
   && tiOverview.canJumpToSelected === false && tiOverview.mobileTopSlot === false
   && tiFloorSnakes.selectedRow === row3892 && tiFloorSnakes.selectedVisible === true && tiFloorSnakes.canJumpToSelected === false,
   JSON.stringify({ explicit: [tiExplicitExcluded.canJumpToSelected, tiExplicitExcluded.mobileTopSlot], overview: [tiOverview.selectedRow?.draw.drawNo, tiOverview.canJumpToSelected] }));
+// Source-string check: the selection/jump/trace decisions are covered as
+// behavior above by timelineInspectorState; what remains here is JSX wiring
+// (helper import, chain/top-slot/close-label placement, explicit-selection
+// block) which has no pure seam because the Node harness renders no JSX.
 check('timeline component wires the state helper: chain rendering is independent of selectedRow; top slot and close label come from the helper',
-  timelineSrc.includes("import { timelineInspectorState } from './timelineInspector.js';")
+  /import\s*\{[^}]*\btimelineInspectorState\b[^}]*\}\s*from\s*'\.\/timelineInspector\.js';/.test(timelineSrc)
   && timelineSrc.includes('timelineInspectorState({')
   && timelineSrc.includes('{chainActive ? (() => {')
   && timelineSrc.includes('{mobileTopSlot && !isDesktop ? <div ref={setMobileInspectorSlot} /> : null}')
@@ -772,15 +795,18 @@ check('timeline component wires the state helper: chain rendering is independent
   && timelineSrc.includes('{explicitRow && !selectedVisible && (')
   && !timelineSrc.includes('effectiveFocusedBall !== null && selectedRow')
   && !timelineSrc.includes('filteredRows[0] || viewRows[0]'),
-  'source check');
+  'source check (JSX wiring; decisions covered by timelineInspectorState tests; no JSX renderer in Node)');
 // Round-38 (R2 round-37): the overview hero subtitle appends the tie count
 // independently of the family label (the corrected overview always supplies
 // the exact number's own family, which used to hide the "+N tied" disclosure).
+// Source-string check: the subtitle is a JSX template literal with no pure
+// helper seam; the Node harness cannot render JSX, so the template source is
+// the available check.
 const insightsSrc = fs.readFileSync(new URL('../src/fourd/InsightsExplorer.jsx', import.meta.url), 'utf8');
 check('insights hero subtitle appends the overview tie count independently of the family label',
   insightsSrc.includes("${heroFamily ? ` · Fam ${heroFamily.familyKey}` : ''}${!linkedFocus?.isFocused && topExactTied > 1 ? ` · +${topExactTied - 1} tied` : ''}")
   && !insightsSrc.includes("${heroFamily ? ` · Fam ${heroFamily.familyKey}` : (!linkedFocus?.isFocused"),
-  'source check');
+  'source check (JSX template copy; no pure seam and no JSX renderer in the Node harness)');
 // Regression (critic finding 2): min_variance ranks by SD PER DOLLAR — a $24
 // System entry (exact SD ≈ 118.83 → 4.95/$) must outscore a $1 Ordinary (SD 24.28/$).
 const pMinVar = plan({
@@ -3106,9 +3132,119 @@ const wheelKnown = wheelT5.points[0];
 check('wheelCoverageCurves exact-hit probabilities match hypergeometric; known m=6 point 924/13983816 (<0.1%)',
   wheelProbOk && close(wheelKnown.exactHitProbability, 924 / 13983816, 1e-15)
   && wheelKnown.exactHitProbability < 0.001 && wheelKnown.exactHitProbability > 0);
-check('wheelCoverageCurves every point stake comes from coveringLineCount (shared helper)',
-  wheelCurves.every(curve => curve.points.every(point =>
-    point.stake === coveringLineCount(wheel12, curve.t, point.m, 120))));
+// B10 (T6): independent oracle for the pool-12 coverage chart.
+//
+// Lower bounds are NECESSARY ONLY (cap 120). A 6-number line in a 12-number pool
+// covers the same number of m-subsets with >=t overlap regardless of which line
+// it is (relabelling symmetry), so one representative line {1..6} is counted
+// against every m-subset of 1..12:
+//   t=5,m=5: a line covers exactly the C(6,5)=6 five-subsets inside it;
+//            C(12,5)=792 total -> ceil(792/6)=132 > 120 -> must be omitted.
+//   t=6,m=6: a line covers only itself; C(12,6)=924 -> 924 > 120 -> omitted
+//            (so the t=6 curve is empty).
+// A lower bound fitting under the cap is not proof a cover exists, so the
+// chart's included (t,m) pairs are never inferred from it.
+//
+// Inclusion is proved independently instead: take candidate lines produced
+// under the chart cap, validate each line, then brute-force check every
+// C(12,m) m-subset has >=t overlap with at least one line. buildCoveringWheel
+// is only asked for candidate `lines`; its own verified/lineCount fields and
+// coveringLineCount are never used as the oracle. Every published stake must
+// equal the line count of such an independently proven cover and satisfy
+// LB <= stake <= cap.
+const wheelChartCap = 120;
+const wheelSubsetsOfSize = (m) => {
+  const out = [];
+  (function pick(start, k, acc) {
+    if (k === 0) { out.push(acc.slice()); return; }
+    for (let i = start; i <= 12 - k + 1; i++) {
+      acc.push(i);
+      pick(i + 1, k - 1, acc);
+      acc.pop();
+    }
+  })(1, m, []);
+  return out;
+};
+const wheelRepresentativeLine = [1, 2, 3, 4, 5, 6];
+const wheelIndependentLowerBound = (t, m) => {
+  const subsets = wheelSubsetsOfSize(m);
+  const perLine = subsets.filter((s) => s.filter((x) => wheelRepresentativeLine.includes(x)).length >= t).length;
+  return { total: subsets.length, perLine, lowerBound: Math.ceil(subsets.length / perLine) };
+};
+// Inclusion oracle note: the candidate lines below come from buildCoveringWheel
+// itself (coveringLineCount delegates to the same solver), so this is NOT
+// independent stake discovery. What IS independent is the brute-force check
+// that those emitted lines cover every m-subset at threshold t — paired with
+// the lower-bound exclusions and the stake bounds, a faked `verified` flag or a
+// stake that disagrees with the emitted line count fails these checks.
+const wheelIndependentCoverProof = (t, m) => {
+  const lines = buildCoveringWheel(wheel12, t, m, wheelChartCap).lines;
+  const validLine = (line) => Array.isArray(line) && line.length === 6
+    && new Set(line).size === 6
+    && line.every((x) => Number.isInteger(x) && x >= 1 && x <= 12);
+  if (!(lines.length > 0 && lines.length <= wheelChartCap && lines.every(validLine))) {
+    return { covered: false, lines };
+  }
+  const subsets = wheelSubsetsOfSize(m);
+  const lineSets = lines.map((line) => new Set(line));
+  const covered = subsets.length > 0 && subsets.every((subset) =>
+    lineSets.some((lineSet) => subset.filter((x) => lineSet.has(x)).length >= t));
+  return { covered, lines };
+};
+const wheelCurvePairs = wheelCurves.flatMap(curve => curve.points.map(point => `${curve.t}:${point.m}`));
+const wheelProofByPair = new Map();
+const wheelProvenPairs = [];
+for (let t = 3; t <= 6; t++) {
+  for (let m = t; m <= 6; m++) {
+    const key = `${t}:${m}`;
+    if (wheelIndependentLowerBound(t, m).lowerBound > wheelChartCap) continue;
+    const proof = wheelIndependentCoverProof(t, m);
+    wheelProofByPair.set(key, proof);
+    if (proof.covered) wheelProvenPairs.push(key);
+  }
+}
+check('wheelCoverageCurves(pool12) uses lower bounds only for over-cap exclusions ((5,5) LB 132, (6,6) LB 924) and keeps every published stake between its LB and cap 120',
+  wheelIndependentLowerBound(5, 5).lowerBound === 132
+  && wheelIndependentLowerBound(6, 6).lowerBound === 924
+  && !wheelCurvePairs.includes('5:5') && !wheelCurvePairs.includes('6:6')
+  && wheelCurves.every(curve => curve.points.every(point => {
+    const lb = wheelIndependentLowerBound(curve.t, point.m).lowerBound;
+    return point.stake >= lb && point.stake <= wheelChartCap;
+  })),
+  JSON.stringify({ pairs: wheelCurvePairs, stakes: wheelCurves.map(curve => [curve.t, curve.points.map(point => [point.m, point.stake])]) }));
+check('wheelCoverageCurves(pool12) published pairs equal the solver-emitted line sets that independently pass brute-force m-subset coverage at the published stake',
+  sameArr(wheelCurvePairs, wheelProvenPairs)
+  && wheelCurves.every(curve => curve.points.every(point => {
+    const proof = wheelProofByPair.get(`${curve.t}:${point.m}`);
+    return proof && proof.covered && proof.lines.length === point.stake;
+  })),
+  JSON.stringify({ pairs: wheelCurvePairs, proven: wheelProvenPairs, stakes: wheelCurves.map(curve => [curve.t, curve.points.map(point => [point.m, point.stake])]) }));
+
+// Complementary-halves construction: split 1..12 into L1={1..6} and L2={7..12}.
+// Any 5- or 6-subset S of 1..12 has |S∩L1| + |S∩L2| = |S|, so one half holds at
+// least ceil(|S|/2) = 3 of S -> two lines (L1, L2) cover every 5- and 6-subset
+// with t=3. One line cannot: the opposite half contains an m-subset with 0
+// overlap with it. The optimum is therefore exactly 2 lines for (t=3,m=5) and
+// (t=3,m=6); the chart must publish stake 2 for both.
+const wheelT3Points = wheelCurves.find(curve => curve.t === 3).points;
+const wheelT3Optimal = wheelT3Points.filter(point => point.m === 5 || point.m === 6).map(point => point.stake);
+check('wheelCoverageCurves(pool12) publishes the provably optimal 2-line stake for (t=3,m=5) and (t=3,m=6)',
+  wheelT3Optimal.length === 2 && wheelT3Optimal.every(stake => stake === 2),
+  JSON.stringify(wheelT3Points.map(point => [point.m, point.stake])));
+const wheelComplementaryLines = [wheel12.slice(0, 6), wheel12.slice(6)];
+const wheelComplementaryCovered = (m) => {
+  const subsets = wheelSubsetsOfSize(m);
+  return subsets.every((subset) => wheelComplementaryLines.some((line) =>
+    subset.filter((x) => line.includes(x)).length >= 3));
+};
+check('pool12 complementary-halves construction independently covers every 5- and 6-subset at t=3 and a concrete one-line witness misses each half',
+  wheelComplementaryCovered(5) && wheelComplementaryCovered(6)
+  && [5, 6].every((m) => [0, 1].every((half) => wheelSubsetsOfSize(m).some((subset) =>
+    subset.every((x) => !wheelComplementaryLines[half].includes(x)))))
+  && wheelIndependentLowerBound(3, 5).lowerBound === 2
+  && wheelIndependentLowerBound(3, 6).lowerBound === 2
+  && wheelSubsetsOfSize(5).length === 792 && wheelSubsetsOfSize(6).length === 924,
+  JSON.stringify({ m5: wheelComplementaryCovered(5), m6: wheelComplementaryCovered(6) }));
 check('exactHitProbability helper matches hypergeometric and the curve points (shared by summary card + chart)',
   close(exactHitProbability(12, 6), 924 / 13983816, 1e-15)
   && exactHitProbability(12, 6) < 0.001 && exactHitProbability(6, 3) > 0
@@ -3155,10 +3291,6 @@ check('buildCoveringWheel(pool 12, 6, 6, 300): valid lower-bound refusal (verifi
   && wheelT6Build.totalCases === 924 && wheelT6Build.minLinesNeeded === 924
   && wheelT6Build.uncoveredCount === 924 && wheelT6Build.cap === 300,
   JSON.stringify(wheelT6Build));
-
-check('wheelCoverageCurves(pool12) every point stake === buildCoveringWheel(pool, t, m, 120).lineCount',
-  wheelCurves.every(curve => curve.points.every(point =>
-    point.stake === buildCoveringWheel(wheel12, curve.t, point.m, 120).lineCount)));
 
 check('buildCoveringWheel feasible counts match coveringLineCount (4 / 12 / 8)',
   [[7, 3, 3, 4], [9, 4, 4, 12], [12, 3, 4, 8]].every(([n, t, m, expected]) => {
@@ -3219,6 +3351,1712 @@ check('buildCoveringWheel(n=14,t=3,m=6) under the workload limit still solves',
   n14Wheel.valid === true && n14Wheel.verified === true && n14Wheel.reason === 'ok'
   && n14Wheel.lineCount > 0 && n14Wheel.lineCount <= 300,
   JSON.stringify({ reason: n14Wheel.reason, lines: n14Wheel.lineCount }));
+
+// ===========================================================================
+// Deferred-minors T1 (#18) — linked focus, fairness display and inline drawers
+// ===========================================================================
+console.log('\n== Deferred-minors T1: Insights coherence and presentation helpers ==');
+
+// The 120_ prefix has 9 hits, but the representative 4-distinct / pair-12 /
+// digit-1 exact is 1234 (5 hits). The window's 4-alike / 777_ leaders are a
+// different subject again (32 hits). Every focused slot must follow 1234.
+const t1FocusAnalysis = analyzeDraws([
+  mkDraw(8501, '01 Nov 2026', false, { all: [
+    ...Array(5).fill('1234'), ...Array(3).fill('1203'),
+    ...Array(3).fill('1204'), ...Array(3).fill('1205'), ...Array(9).fill('7777'),
+  ] }),
+  mkDraw(8502, '04 Nov 2026', false, { all: Array(23).fill('7777') }),
+], { window: 'all' });
+const t1FocusedSelections = [
+  { kind: 'exact', key: '1234' },
+  { kind: 'family', key: '1234' },
+  { kind: 'rollAnchor', key: '123_' },
+  { kind: 'structure', key: '4-distinct' },
+  { kind: 'pair', key: '12' },
+  { kind: 'digit', key: '1' },
+  { kind: 'digitPos', key: '0:1' },
+];
+const t1FocusedSummaries = t1FocusedSelections.map(s => deriveLinkedFocusSummary(s, t1FocusAnalysis));
+check('T1 focused slots follow the representative exact, not independent Roll / structure leaders (all 7 kinds)',
+  t1FocusedSummaries.every(f => f.exact?.number === '1234' && f.family?.familyKey === '1234'
+    && f.roll?.rollKey === '123_' && f.structure?.id === '4-distinct'
+    && f.matchingStructureId === '4-distinct'),
+  JSON.stringify(t1FocusedSummaries.map(f => [f.focusKind, f.exact?.number, f.roll?.rollKey, f.structure?.id, f.matchingStructureId])));
+
+const t1ZeroPosition = deriveLinkedFocusSummary({ kind: 'digitPos', key: '0:7' }, analyzeDraws([
+  mkDraw(8503, '08 Nov 2026', false, { all: Array(23).fill('1237') }),
+]));
+check('T1 zero-hit digitPos clears all linked slots and the badge even when that digit occurs elsewhere',
+  t1ZeroPosition.digit.occurrences === 23 && t1ZeroPosition.digitPos.hits === 0
+    && t1ZeroPosition.exact === null && t1ZeroPosition.family === null && t1ZeroPosition.roll === null
+    && t1ZeroPosition.structure === null && t1ZeroPosition.matchingStructureId === null
+    && t1ZeroPosition.matchingNumbersSet.size === 0 && t1ZeroPosition.matchingFamiliesSet.size === 0
+    && t1ZeroPosition.matchingPrefixesSet.size === 0);
+
+const t1ZeroDigit = deriveLinkedFocusSummary({ kind: 'digit', key: '0' }, analyzeDraws([
+  mkDraw(8505, '16 Nov 2026', false, { all: Array(23).fill('1237') }),
+]));
+check('T1 zero-hit digit focus clears structure and the badge instead of falling back to the window top structure',
+  t1ZeroDigit.digit.matchingNumbers.length === 0
+    && t1ZeroDigit.exact === null && t1ZeroDigit.roll === null && t1ZeroDigit.structure === null
+    && t1ZeroDigit.matchingStructureId === null,
+  JSON.stringify({ exact: t1ZeroDigit.exact, structure: t1ZeroDigit.structure, badge: t1ZeroDigit.matchingStructureId }));
+
+const t1Overview = deriveLinkedFocusSummary(null, t1FocusAnalysis);
+check('T1 overview keeps independent window leaders and no match badge while focused branches use the representative exact',
+  t1Overview.isFocused === false && t1Overview.exact.number === '7777'
+    && t1Overview.family.familyKey === '7777' && t1Overview.roll.rollKey === '777_'
+    && t1Overview.structure.id === '4-alike' && t1Overview.matchingStructureId === null
+    && t1FocusedSummaries.every(f => f.roll.rollKey === '123_' && f.structure.id === '4-distinct'));
+
+// Round-1 review: a zero-hit focus has no recurrence subject. It must not
+// acquire the unrelated overview leader (7777) when its hero card is clicked.
+const t1ZeroPair = deriveLinkedFocusSummary({ kind: 'pair', key: '09' }, t1FocusAnalysis);
+const t1ZeroHeroTargets = [t1ZeroPosition, t1ZeroDigit, t1ZeroPair].map(linkedFocus => heroExactCardTarget({
+  linkedFocus, topExact: t1FocusAnalysis.exactNumbers[0],
+}));
+check('T1 heroExactCardTarget disables zero-hit digitPos, digit and pair focus instead of targeting the window leader',
+  t1ZeroHeroTargets.every(card => card.disabled === true && card.target === null),
+  JSON.stringify(t1ZeroHeroTargets));
+
+const t1OverviewHeroTarget = heroExactCardTarget({
+  linkedFocus: { isFocused: false }, topExact: { number: '7777' },
+});
+const t1MissingFocusHeroTarget = heroExactCardTarget({ topExact: { number: '7777' } });
+const t1EmptyHeroTarget = heroExactCardTarget({ linkedFocus: { isFocused: false } });
+check('T1 heroExactCardTarget keeps the overview topExact fallback enabled and disables an empty overview',
+  t1OverviewHeroTarget.disabled === false
+  && t1OverviewHeroTarget.target.kind === 'exact' && t1OverviewHeroTarget.target.key === '7777'
+  && t1MissingFocusHeroTarget.disabled === false && t1MissingFocusHeroTarget.target.key === '7777'
+  && t1EmptyHeroTarget.disabled === true && t1EmptyHeroTarget.target === null,
+  JSON.stringify({ overview: t1OverviewHeroTarget, missing: t1MissingFocusHeroTarget, empty: t1EmptyHeroTarget }));
+
+const t1ExactHeroTarget = heroExactCardTarget({ linkedFocus: t1FocusedSummaries[0], topExact: { number: '7777' } });
+const t1FamilyHeroTarget = heroExactCardTarget({ linkedFocus: t1FocusedSummaries[1], topExact: { number: '7777' } });
+const t1UnobservedExactFocus = deriveLinkedFocusSummary({ kind: 'exact', key: '0000' }, t1FocusAnalysis);
+const t1UnobservedExactHeroTarget = heroExactCardTarget({ linkedFocus: t1UnobservedExactFocus, topExact: { number: '7777' } });
+// Round-2 review: the card renders a family subject only for a family focus, so
+// a non-family focus must never target a stray family when its exact is null.
+const t1StrayFamilyHeroTarget = heroExactCardTarget({
+  linkedFocus: { isFocused: true, focusKind: 'pair', exact: null, family: { familyKey: '1234' } },
+  topExact: { number: '7777' },
+});
+check('T1 heroExactCardTarget opens the focused exact or family (derived summaries incl. unobserved exact) and never falls back to a stray family',
+  t1ExactHeroTarget.disabled === false && t1ExactHeroTarget.target.kind === 'exact' && t1ExactHeroTarget.target.key === '1234'
+  && t1FamilyHeroTarget.disabled === false && t1FamilyHeroTarget.target.kind === 'family' && t1FamilyHeroTarget.target.key === '1234'
+  && t1UnobservedExactHeroTarget.disabled === false && t1UnobservedExactHeroTarget.target.kind === 'exact' && t1UnobservedExactHeroTarget.target.key === '0000'
+  && t1StrayFamilyHeroTarget.disabled === true && t1StrayFamilyHeroTarget.target === null,
+  JSON.stringify([t1ExactHeroTarget, t1FamilyHeroTarget, t1UnobservedExactHeroTarget, t1StrayFamilyHeroTarget]));
+
+// Source wiring only (no JSX renderer in Node): the button and click handler
+// must share the behavior-tested target decision, with no inline fallback.
+const t1HeroCardStart = insightsSrc.indexOf('aria-label="Linked focus cards"');
+const t1HeroCardEnd = insightsSrc.indexOf('</button>', t1HeroCardStart);
+const t1HeroCardSource = insightsSrc.slice(t1HeroCardStart, t1HeroCardEnd);
+check('T1 recurrence hero button shares heroExactCardTarget for disabled state and clicks with no inline topExact fallback',
+  insightsSrc.includes('const heroExactCard = heroExactCardTarget({ linkedFocus, topExact });')
+  && t1HeroCardSource.includes('disabled={heroExactCard.disabled}')
+  && t1HeroCardSource.includes("onClick={() => handleHeroCardClick('recurrence', heroExactCard.target)}")
+  && !t1HeroCardSource.includes('const target =') && !t1HeroCardSource.includes('topExact.number'),
+  'source check (JSX wiring; target and disabled behavior covered above)');
+
+const t1NoExactAnalysis = analyzeDraws([
+  mkDraw(8504, '12 Nov 2026', false, { all: [
+    '1203', '1203', '1203',
+    ...Array(20).fill('7777'),
+  ] }),
+], { window: 'all' });
+const t1StructureNoExact = deriveLinkedFocusSummary({ kind: 'structure', key: '1-pair' }, t1NoExactAnalysis);
+const t1StructureNoExactAnalysis = {
+  ...t1NoExactAnalysis,
+  structures: t1NoExactAnalysis.structures.map(s => (s.id === '1-pair' ? { ...s, matchingNumbers: [] } : s)),
+};
+const t1SelectedStructureNoRep = deriveLinkedFocusSummary({ kind: 'structure', key: '1-pair' }, t1StructureNoExactAnalysis);
+check('T1 explicitly selected structure keeps its selection without an exact representative',
+  t1StructureNoExact.structure.id === '1-pair'
+    && t1SelectedStructureNoRep.structure.id === '1-pair'
+    && t1SelectedStructureNoRep.matchingStructureId === '1-pair'
+    && t1SelectedStructureNoRep.exact === null);
+
+// A2 / B6 / B7 / 24th item: pure presentation helpers.
+check('T1 near classifier is inclusive at the 9.8% and 10.2% edges and excludes 9.79% / 10.21%',
+  isNearUniform(0.098 - 0.1) === true && isNearUniform(0.102 - 0.1) === true
+    && isNearUniform(0.002) === true && isNearUniform(-0.002) === true
+    && isNearUniform(0.0979 - 0.1) === false && isNearUniform(0.1021 - 0.1) === false);
+
+const t1Low05 = formatPValue(0.0499, 2);
+const t1High05 = formatPValue(0.0501, 2);
+const t1Low01 = formatPValue(0.0099, 2);
+const t1High01 = formatPValue(0.0101, 2);
+check('T1 p-value formatter stays on the raw side of both thresholds and preserves exact equality',
+  formatPValue(0.05, 2) === '0.05' && formatPValue(0.01, 2) === '0.01'
+    && Number(t1Low05) < 0.05 && Number(t1High05) >= 0.05
+    && Number(t1Low01) < 0.01 && Number(t1High01) >= 0.01
+    && formatPValue(0.0494, 2) === '0.0494',
+  JSON.stringify({ t1Low05, t1High05, t1Low01, t1High01 }));
+
+const t1QCell = formatPValue(0.049996, 3);
+const t1Fallback05 = formatPValue(0.04999999999999999, 2);
+const t1Fallback01 = formatPValue(0.00999999999999999, 2);
+check('T1 p-value formatter escalates the q-cell below 0.05 and keeps final fallbacks round-trippable',
+  t1QCell === '0.049996' && Number(t1QCell) < 0.05
+    && Number(t1Fallback05) < 0.05 && Number(t1Fallback01) < 0.01
+    && !/e/i.test(t1Fallback05) && !/e/i.test(t1Fallback01),
+  JSON.stringify({ t1QCell, t1Fallback05, t1Fallback01 }));
+
+check('T1 p-value formatter uses two-decimal scientific only for tiny values and handles zero/missing',
+  formatPValue(0.0009, 2) === '9.00e-4'
+    && formatPValue(1e-10, 2) === '1.00e-10'
+    && formatPValue(1.234e-10, 2) === '1.23e-10'
+    && formatPValue(0, 2) === '0'
+    && formatPValue(null) === '—' && formatPValue(undefined) === '—' && formatPValue(NaN) === '—'
+    && formatPValue(0.0049, 2) === '0.0049');
+
+const t1Badge = summarizeFairness([{ p: 0.0494, verdict: 'watch' }, { p: 0.3, verdict: 'consistent' }], 400);
+check('T1 fairness badge retains the leading zero (0.0494) matching the rows',
+  t1Badge.kind === 'watch' && t1Badge.shortLabel.includes('p=0.0494')
+    && !t1Badge.shortLabel.includes('p=.0494') && t1Badge.label.includes('min p = 0.0494'),
+  t1Badge.shortLabel);
+
+const t1ScopeAll = fairnessScopeLabels({ allEligibleCount: 300, windowCount: 300, windowIsAll: true });
+const t1ScopeWindow = fairnessScopeLabels({ allEligibleCount: 300, windowCount: 30, windowIsAll: false });
+check('T1 fairness scope pills are textually distinct in every state including window = All eligible',
+  t1ScopeAll.allPill && t1ScopeAll.windowPill
+    && t1ScopeAll.allPill.text !== t1ScopeAll.windowPill.text
+    && t1ScopeAll.windowPill.text.includes('Window')
+    && t1ScopeWindow.allPill && t1ScopeWindow.windowPill
+    && t1ScopeWindow.allPill.text !== t1ScopeWindow.windowPill.text
+    && t1ScopeWindow.windowPill.text.includes('30-draw window'),
+  JSON.stringify({ all: t1ScopeAll, win: t1ScopeWindow }));
+
+const t1DrawerBase = {
+  lens: 'recurrence',
+  mobileSection: 'combos',
+  isExactListMode: true,
+  visibleRows: [{ number: '1234', familyKey: '1234' }, { number: '9999', familyKey: '9999' }],
+  visibleRolls: [{ rollKey: '123_', prefix: '123' }],
+  structures: [{ id: '4-distinct' }],
+};
+const drawerCase = (selection, overrides = {}) => inlineDrawerState({
+  ...t1DrawerBase,
+  selection,
+  ...overrides,
+}).hosts;
+const t1DrawerRecAttached = drawerCase({ kind: 'exact', key: '1234' });
+const t1DrawerRecFallback = drawerCase({ kind: 'exact', key: '8888' });
+const t1DrawerFamFallbackInExactList = drawerCase({ kind: 'family', key: '1234' });
+const t1DrawerFamAttached = drawerCase({ kind: 'family', key: '1234' }, {
+  isExactListMode: false,
+  visibleRows: [{ number: '1234', familyKey: '1234' }],
+});
+const t1DrawerRollAttachedExact = drawerCase({ kind: 'exact', key: '1234' }, { lens: 'roll' });
+const t1DrawerRollAttachedAnchor = drawerCase({ kind: 'rollAnchor', key: '123_' }, { lens: 'roll' });
+const t1DrawerRollFallback = drawerCase({ kind: 'exact', key: '9876' }, { lens: 'roll' });
+const t1DrawerRollGated = drawerCase({ kind: 'exact', key: '1234' }, { lens: 'all', mobileSection: 'combos' });
+check('T1 drawer helper keeps recurrence attached vs fallback and Roll visible-prefix behavior identical',
+  t1DrawerRecAttached.recurrence === 'attached'
+    && t1DrawerRecFallback.recurrence === 'fallback'
+    && t1DrawerFamFallbackInExactList.recurrence === 'fallback'
+    && t1DrawerFamAttached.recurrence === 'attached'
+    && t1DrawerRollAttachedExact.roll === 'attached'
+    && t1DrawerRollAttachedAnchor.roll === 'attached'
+    && t1DrawerRollFallback.roll === 'fallback'
+    && t1DrawerRollGated.roll === null,
+  JSON.stringify({ t1DrawerRecAttached, t1DrawerRecFallback, t1DrawerFamFallbackInExactList, t1DrawerFamAttached, t1DrawerRollAttachedExact, t1DrawerRollAttachedAnchor, t1DrawerRollFallback, t1DrawerRollGated }));
+
+const t1DrawerStructAttached = drawerCase({ kind: 'structure', key: '4-distinct' }, { lens: 'structures' });
+const t1DrawerStructFallback = drawerCase({ kind: 'exact', key: '1234' }, { lens: 'structures' });
+const t1DrawerDigitBlock = drawerCase({ kind: 'digit', key: '1' }, { lens: 'digits' });
+const t1DrawerDigitPosBlock = drawerCase({ kind: 'digitPos', key: '0:1' }, { lens: 'digits' });
+const t1DrawerDigitsFallback = drawerCase({ kind: 'exact', key: '1234' }, { lens: 'digits' });
+const t1DrawerDigitsGated = drawerCase({ kind: 'digit', key: '1' }, { lens: 'all', mobileSection: 'combos' });
+const t1DrawerDigitsAllBlock = drawerCase({ kind: 'digitPos', key: '0:1' }, { lens: 'all', mobileSection: 'digits' });
+const t1DrawerNone = inlineDrawerState({ selection: null, lens: 'all', mobileSection: 'digits' }).hosts;
+check('T1 drawer helper separates structures fallback, digits vs digitPos blocks, and gating',
+  t1DrawerStructAttached.structures === 'attached'
+    && t1DrawerStructFallback.structures === 'fallback'
+    && t1DrawerDigitBlock.digits === 'digit-block'
+    && t1DrawerDigitPosBlock.digits === 'digitpos-block'
+    && t1DrawerDigitsFallback.digits === 'fallback'
+    && t1DrawerDigitsGated.digits === null
+    && t1DrawerDigitsAllBlock.digits === 'digitpos-block'
+    && Object.values(t1DrawerNone).every(v => v === null),
+  JSON.stringify({ t1DrawerStructAttached, t1DrawerStructFallback, t1DrawerDigitBlock, t1DrawerDigitPosBlock, t1DrawerDigitsFallback, t1DrawerDigitsGated, t1DrawerDigitsAllBlock, t1DrawerNone }));
+
+// ===========================================================================
+// Deferred-minors T5 (#20) — 4D slip: Sweep replay disclosure and digit paste
+// ===========================================================================
+console.log('\n== Deferred-minors T5: 4D slip Sweep disclosure and paste distribution ==');
+
+// Row flags are authoritative over the calendar heuristic (first Wednesday):
+// row 1 is a first Wednesday flagged false, row 3 is a Thursday flagged true.
+const t5FlagRows = [
+  { drawNo: 1, date: '04 Nov 2026', isSweepDay: false },
+  { drawNo: 2, date: '05 Aug 2026', isSweepDay: true },
+  { drawNo: 3, date: '05 Nov 2026', isSweepDay: true },
+  { drawNo: 4, date: '02 Aug 2026', isSweepDay: false },
+];
+check('T5 sweep count trusts the row isSweepDay flag over the calendar heuristic',
+  sweepDaysInReplay(t5FlagRows) === 2,
+  String(sweepDaysInReplay(t5FlagRows)));
+
+// Calendar fallback only where the flag is absent (missing or null).
+const t5FallbackRows = [
+  { drawNo: 10, date: '04 Nov 2026' },
+  { drawNo: 11, date: '05 Nov 2026' },
+  { drawNo: 12, date: '07 Oct 2026', isSweepDay: null },
+  { drawNo: 13, date: '01 Apr 2026', isSweepDay: false },
+];
+check('T5 sweep count falls back to the calendar only where the row flag is absent',
+  sweepDaysInReplay(t5FallbackRows) === 2
+    && isSweepDay('04 Nov 2026') === true
+    && isSweepDay('05 Nov 2026') === false,
+  String(sweepDaysInReplay(t5FallbackRows)));
+
+// Shared Sweep predicate: first Wednesday of the month in both database and ISO
+// formats, rejecting the following Thursday, later Wednesdays, malformed input
+// and non-strings. parseLocalDate keeps those forms on the same local date.
+const t5SharedSweepDates = [
+  ['04 Nov 2026', true], ['05 Nov 2026', false],
+  ['2026-11-04', true], ['2026-11-05', false],
+  ['07 Oct 2026', true], ['14 Oct 2026', false],
+  ['01 Apr 2026', true], [' 04 Nov 2026 ', true],
+  ['', false], ['not a date', false], [null, false], [undefined, false],
+];
+check('T5 shared isSweepDay recognizes first Wednesdays in DD Mon YYYY and ISO YYYY-MM-DD forms and rejects non-Sweep dates',
+  t5SharedSweepDates.every(([date, expected]) => isSweepDay(date) === expected)
+  && parseLocalDate('04 Nov 2026').getFullYear() === 2026
+  && parseLocalDate('04 Nov 2026').getMonth() === 10
+  && parseLocalDate('04 Nov 2026').getDate() === 4
+  && parseLocalDate('2026-11-04').getFullYear() === 2026
+  && parseLocalDate('2026-11-04').getMonth() === 10
+  && parseLocalDate('2026-11-04').getDate() === 4
+  && parseLocalDate('not a date') === null,
+  JSON.stringify(t5SharedSweepDates.map(([date, expected]) => [date, isSweepDay(date), expected])));
+
+check('T5 shared Sweep predicate defaults and row flags retain precedence in replay counting',
+  sweepDaysInReplay(t5FallbackRows) === 2
+    && sweepDaysInReplay([{ drawNo: 1, date: '05 Nov 2026' }]) === 0
+    && sweepDaysInReplay([{ drawNo: 1, date: '2026-11-04' }]) === 1
+    && sweepDaysInReplay([{ drawNo: 1, date: '05 Nov 2026', isSweepDay: true }]) === 1
+    && sweepDaysInReplay([{ drawNo: 1, date: '04 Nov 2026', isSweepDay: false }]) === 0
+    && sweepDaysInReplay([{ drawNo: 1, date: '05 Nov 2026' }], { calendarFallback: () => true }) === 1,
+  JSON.stringify({
+    fallback: sweepDaysInReplay(t5FallbackRows),
+    iso: sweepDaysInReplay([{ drawNo: 1, date: '2026-11-04' }]),
+    flagTrue: sweepDaysInReplay([{ drawNo: 1, date: '05 Nov 2026', isSweepDay: true }]),
+    flagFalse: sweepDaysInReplay([{ drawNo: 1, date: '04 Nov 2026', isSweepDay: false }]),
+    customOverride: sweepDaysInReplay([{ drawNo: 1, date: '05 Nov 2026' }], { calendarFallback: () => true }),
+  }));
+
+const t5DigitBoxSrc = fs.readFileSync(new URL('../src/shell/DigitBox.jsx', import.meta.url), 'utf8');
+const t5FourdSlipUiSrc = fs.readFileSync(new URL('../src/engines/fourd/fourdSlipUi.js', import.meta.url), 'utf8');
+// Source-string check: the shared predicate behavior is exercised above; this
+// pins the single implementation wiring behind Node's inability to import JSX.
+check('T5 DigitBox and fourdSlipUi both use the one shared Sweep predicate with no duplicate calendar implementation',
+  /export\s+\{\s*isSweepDay,\s*parseLocalDate\s*\}\s+from\s+'\.\.\/engines\/fourd\/sweepDay\.js'/.test(t5DigitBoxSrc)
+  && /import\s+\{\s*isSweepDay\s*\}\s+from\s+'\.\/sweepDay\.js'/.test(t5FourdSlipUiSrc)
+  && t5FourdSlipUiSrc.includes('export function nextDrawDate(from = new Date(), isSweep = isSweepDay)')
+  && t5FourdSlipUiSrc.includes('calendarFallback = isSweepDay')
+  && !t5DigitBoxSrc.includes('function isSweepDay') && !t5FourdSlipUiSrc.includes('isSweepCalendarDay')
+  && !t5FourdSlipUiSrc.includes('d.getDay() === 3 && d.getDate() <= 7'),
+  'source check (JSX re-export and shared module wiring; predicate behavior covered above)');
+
+check('T5 sweep count is zero with no Sweep rows (flags false, empty, or non-array)',
+  sweepDaysInReplay([]) === 0
+    && sweepDaysInReplay(null) === 0
+    && sweepDaysInReplay(t5FlagRows.filter(d => d.drawNo !== 2 && d.drawNo !== 3)) === 0,
+  JSON.stringify({
+    empty: sweepDaysInReplay([]),
+    nonArray: sweepDaysInReplay(null),
+    none: sweepDaysInReplay(t5FlagRows.filter(d => d.drawNo !== 2 && d.drawNo !== 3)),
+  }));
+
+// A Sweep day that pays the slip nothing is still part of the replay basis.
+const t5ReplayDraws = [
+  mkDraw(8602, '05 Nov 2026', true, { all: Array(23).fill('9999') }),
+  mkDraw(8601, '01 Nov 2026', false, { all: Array(23).fill('1234') }),
+];
+const t5Replay = slipReplayCurve({
+  number: '1234',
+  legs: [{ type: 'ordinary', big: 1, small: 0 }],
+  draws: t5ReplayDraws,
+});
+check('T5 replay disclosure counts a Sweep draw that paid nothing over the replay draw basis',
+  sweepDaysInReplay(t5ReplayDraws) === 1
+    && t5Replay.drawsPlayed === 2
+    && t5Replay.points.length === 2
+    && t5Replay.perDraw.every(d => d.drawNo !== 8602)
+    && t5Replay.perDraw.some(d => d.drawNo === 8601),
+  JSON.stringify({
+    sweep: sweepDaysInReplay(t5ReplayDraws),
+    drawsPlayed: t5Replay.drawsPlayed,
+    perDraw: t5Replay.perDraw.map(d => d.drawNo),
+  }));
+
+const t5Paste1 = distributeDigitInput({
+  digits: ['', '', '', ''], index: 0, raw: '1234', verb: 'Pasted', fromPaste: true,
+});
+check('T5 paste of 4 digits into box 1 fills all four boxes and focuses box 4',
+  t5Paste1.digits.join('') === '1234' && t5Paste1.noteText === null && t5Paste1.focusIndex === 3,
+  JSON.stringify(t5Paste1));
+
+const t5PasteMid = distributeDigitInput({
+  digits: ['7', '', '', ''], index: 1, raw: '1234', verb: 'Pasted', fromPaste: true,
+});
+check('T5 paste of 4 digits into box 2 keeps box 1, fills boxes 2–4, and discloses the ignored digit',
+  t5PasteMid.digits.join('') === '7123'
+    && t5PasteMid.noteText === 'Pasted "1234" into boxes 2–4 — "4" doesn\'t fit, ignored'
+    && t5PasteMid.focusIndex === 3,
+  JSON.stringify(t5PasteMid));
+
+const t5PasteLast = distributeDigitInput({
+  digits: ['7', '8', '9', ''], index: 3, raw: '56', verb: 'Pasted', fromPaste: true,
+});
+check('T5 paste into the last box fills it and discloses overflow',
+  t5PasteLast.digits.join('') === '7895'
+    && t5PasteLast.noteText === 'Pasted "56" into box 4 — "6" doesn\'t fit, ignored'
+    && t5PasteLast.focusIndex === 3,
+  JSON.stringify(t5PasteLast));
+
+// Round-20 regression: pasted text bypasses the IME-append guard even when its
+// first digit equals the focused box's digit. A paste of "12" into box 1
+// showing "1" must fill box 2, not collapse to the single box ("2___").
+const t5PasteLeading4 = distributeDigitInput({
+  digits: ['1', '', '', ''], index: 0, raw: '1234', verb: 'Pasted', fromPaste: true,
+});
+const t5PasteLeading2 = distributeDigitInput({
+  digits: ['1', '', '', ''], index: 0, raw: '12', verb: 'Pasted', fromPaste: true,
+});
+const t5ImeTyped = distributeDigitInput({
+  digits: ['1', '', '', ''], index: 0, raw: '19', verb: 'Entered', fromPaste: false,
+});
+const t5Typed4 = distributeDigitInput({
+  digits: ['7', '8', '', ''], index: 2, raw: '12345', verb: 'Entered', fromPaste: false,
+});
+const t5Typed3 = distributeDigitInput({
+  digits: ['7', '', '', ''], index: 1, raw: '12', verb: 'Entered', fromPaste: false,
+});
+check('T5 round-20 regression: same-leading-digit paste distributes as paste while typed/IME paths stay unchanged',
+  t5PasteLeading4.digits.join('') === '1234' && t5PasteLeading4.noteText === null && t5PasteLeading4.focusIndex === 3
+    && t5PasteLeading2.digits.join('') === '12' && t5PasteLeading2.noteText === null && t5PasteLeading2.focusIndex === 2
+    && t5ImeTyped.digits.join('') === '9' && t5ImeTyped.noteText === null && t5ImeTyped.focusIndex === 1
+    && t5Typed4.digits.join('') === '1234'
+    && t5Typed4.noteText === 'Entered "12345" — filled 1234; 1 extra digit ignored'
+    && t5Typed4.focusIndex === 3
+    && t5Typed3.digits.join('') === '712' && t5Typed3.noteText === null && t5Typed3.focusIndex === 3,
+  JSON.stringify({
+    paste4: t5PasteLeading4,
+    paste2: t5PasteLeading2,
+    ime: t5ImeTyped,
+    typed4: t5Typed4,
+    typed3: t5Typed3,
+  }));
+
+// ===========================================================================
+// Deferred-minors T2 (#21) — TOTO timeline, view-log selection reset, CSV paste
+// ===========================================================================
+console.log('\n== Deferred-minors T2: TOTO timeline, selection reset, CSV paste ==');
+const analyzerSrc = fs.readFileSync(new URL('../src/TotoAnalyzer.jsx', import.meta.url), 'utf8');
+
+// C1 — KPI-only selection-reset revision. The analyzer bumps a monotonic token
+// on each "Actual vs Expected → View log" jump; the timeline's selection seam
+// resets only on a strictly newer revision. Independent oracle: revision is a
+// plain counter, so a repeated click on the same bucket is revision 1 -> 2
+// even though the match-filter value never changes.
+const t2Repeat1 = consumeSelectionRevision({ selectedDrawNo: 4240, lastRevision: 0, revision: 1 });
+const t2Repeat2 = consumeSelectionRevision({ selectedDrawNo: 4241, lastRevision: t2Repeat1.lastRevision, revision: 2 });
+const t2ChipPersist = consumeSelectionRevision({ selectedDrawNo: 4240, lastRevision: 2, revision: 2 });
+const t2ClearJump = consumeSelectionRevision({ selectedDrawNo: 4231, lastRevision: 2, revision: 2 });
+const t2StaleRev = consumeSelectionRevision({ selectedDrawNo: 4240, lastRevision: 3, revision: 2 });
+const t2NoRev = consumeSelectionRevision({ selectedDrawNo: 4240, lastRevision: 1, revision: undefined });
+check('T2 selection revision: a KPI jump resets the explicit selection, including repeated clicks on the same bucket',
+  t2Repeat1.reset === true && t2Repeat1.selectedDrawNo === null && t2Repeat1.lastRevision === 1
+  && t2Repeat2.reset === true && t2Repeat2.selectedDrawNo === null && t2Repeat2.lastRevision === 2,
+  JSON.stringify({ repeat1: t2Repeat1, repeat2: t2Repeat2 }));
+check('T2 selection revision: ordinary chip persistence and "Clear filter & jump" selections survive; stale/absent revisions never reset',
+  t2ChipPersist.reset === false && t2ChipPersist.selectedDrawNo === 4240 && t2ChipPersist.lastRevision === 2
+  && t2ClearJump.reset === false && t2ClearJump.selectedDrawNo === 4231
+  && t2StaleRev.reset === false && t2StaleRev.selectedDrawNo === 4240
+  && t2NoRev.reset === false && t2NoRev.selectedDrawNo === 4240,
+  JSON.stringify({ chip: t2ChipPersist, jump: t2ClearJump, stale: t2StaleRev, absent: t2NoRev }));
+const t2ResetBlock = (() => {
+  const start = timelineSrc.indexOf('const selectionRevisionSeenRef');
+  const end = timelineSrc.indexOf('}, [selectionResetRevision]);', start);
+  return start >= 0 && end > start ? timelineSrc.slice(start, end) : '';
+})();
+// Source-string check: the reset decision itself is covered as behavior above
+// by consumeSelectionRevision; this check pins the JSX effect/prop wiring
+// (which component bumps the revision, the prop name, no remount key, the
+// Clear-filter jump sequence). JSX effects cannot run in the Node harness.
+check('T2 selection revision wiring: analyzer bumps it only in the KPI jump and passes it as a prop; timeline consumes it before paint without remounting or closing the Repeat-Chain',
+  /const handleSelectMatchFilter = \(matchNum\) => \{\s*setHistorySelectionRevision\(\(rev\) => rev \+ 1\);/.test(analyzerSrc)
+  && analyzerSrc.includes('selectionResetRevision={historySelectionRevision}')
+  && /<SnakesLaddersTimeline [^>]*selectionResetRevision=\{historySelectionRevision\}[^>]*\/>/.test(analyzerSrc)
+  && !/<SnakesLaddersTimeline [^>]*\bkey=/.test(analyzerSrc)
+  && analyzerSrc.includes('onChangeMatchFilter={setSelectedMatchFilter}')
+  && analyzerSrc.includes('setSelectedMatchFilter(matchNum >= 5 ? 5 : matchNum);')
+  && t2ResetBlock.length > 0 && t2ResetBlock.includes('consumeSelectionRevision({')
+  && t2ResetBlock.includes('if (next.reset) setSelectedDrawNo(next.selectedDrawNo);')
+  && !t2ResetBlock.includes('setFocusedBall')
+  && timelineSrc.includes('const jumpToExcludedDraw = (no) => {')
+  && timelineSrc.replace(/\r\n/g, '\n').includes("    onChangeMatchFilter(null);\n    onChangeSearchQuery('');\n    setSelectedDrawNo(no);"),
+  'source check (JSX effect/prop wiring; decision behavior covered by consumeSelectionRevision tests)');
+
+// C2 — Adjacent-mode wording says "previous loaded draw" everywhere (no
+// contiguity promise); the old drawNo-1 phrasing is gone.
+// Source-string check: user-facing JSX copy has no runnable pure seam (the
+// Node harness cannot render JSX), so the component source is the available check.
+check('T2 adjacent wording uses previous loaded draw across chip, inspector, Pair Echoes and card copy',
+  timelineSrc.includes('#D ⬅ prev loaded')
+  && timelineSrc.includes('Adjacent mode: compared with the single previous loaded draw · ')
+  && timelineSrc.includes('`Prior loaded draw #${priors[0].drawNo}`')
+  && timelineSrc.includes('Pair Echoes (previous loaded draw):')
+  && timelineSrc.includes('Shows each draw against the single previous loaded draw.')
+  && !timelineSrc.includes('#D-1')
+  && !timelineSrc.includes('one directly before it')
+  && !timelineSrc.includes('compared with the single previous draw · ')
+  && !timelineSrc.includes('Pair Echoes (previous draw):')
+  && !timelineSrc.includes('Prior Draw #'),
+  'source check (JSX copy has no pure seam)');
+
+// B3 — Window K pills exist only where lookbackK applies (not adjacent mode);
+// switching revMode never touches lookbackK, so the analyzer-owned value is
+// retained. Empty-match copy is mode-aware.
+// Source-string check: JSX conditional visibility and the analyzer-owned
+// useState pair have no pure seam in Node (no JSX renderer, no component state).
+check('T2 Window K pills are hidden in adjacent mode (K value retained) and the empty-match copy is mode-aware',
+  timelineSrc.includes('{!adjacentMode && (')
+  && timelineSrc.includes("adjacentMode ? 'No balls matched the previous loaded draw.' : 'None in this window.'")
+  && /setRevMode\('adjacent'\)/.test(timelineSrc) && /setRevMode\('basket'\)/.test(timelineSrc)
+  && !/setRevMode\('(?:basket|adjacent)'\)[^\n]*onChangeLookbackK/.test(timelineSrc)
+  && analyzerSrc.includes('const [historyK, setHistoryK] = useState(3);'),
+  'source check (JSX control visibility; state ownership verified in analyzer)');
+
+// Round-1 review: adjacent Repeat-Chain gaps use a one-draw comparison even
+// when the analyzer retains K=3/5 for basket mode. Snakes/basket keep stored K.
+check('T2 effectiveChainLookbackK fixes adjacent Repeat-Chain highlighting at L1 and preserves stored K outside adjacent mode',
+  effectiveChainLookbackK(5, true) === 1 && effectiveChainLookbackK(3, true) === 1
+  && effectiveChainLookbackK(1, true) === 1
+  && effectiveChainLookbackK(5, false) === 5 && effectiveChainLookbackK(3, false) === 3
+  && effectiveChainLookbackK(1, false) === 1);
+
+// Source wiring only: JSX has no renderer in Node. The decision behavior is
+// checked above; the chain still lists every archive appearance, and the other
+// adjacent comparison paths remain restricted to the previous loaded draw.
+check('T2 Repeat-Chain gap styling uses effectiveChainLookbackK while adjacent cards and Pair Echoes remain L1-only',
+  timelineSrc.includes('const chainLookbackK = effectiveChainLookbackK(lookbackK, adjacentMode);')
+  && timelineSrc.includes("gap <= chainLookbackK ? 'text-emerald-300 font-bold' : 'text-slate-500'")
+  && !timelineSrc.includes('gap <= lookbackK')
+  && timelineSrc.includes("const maxLag = revMode === 'adjacent' ? 1 : lookbackK;")
+  && timelineSrc.includes('selectedRow.pairEchoes.filter((p) => p.lag === 1 && prevDraw && p.drawNo === prevDraw.drawNo)')
+  && timelineSrc.includes('const hits = rows.filter((r) => drawPool(r.draw, includeBonus).includes(ball));'),
+  'source check (JSX wiring; comparison-window decision covered by pure helper)');
+
+// B4 — shared adjacent-match helper. Draw 100's single previous LOADED draw is
+// 97 (draw numbers are non-contiguous: 100, 97, 95). Hand-derived oracles:
+//   includeBonus: 100 pool {1,2,3,4,5,6,7} vs 97 pool {6,7,8,9,10,11,12} -> {6,7}
+//   no bonus:     100 pool {1..6}          vs 97 pool {6..11}            -> {6}
+//   the second prior (95, pool {1,2,13..17}) would have given {1,2}, not {6,7},
+//   so the helper uses priorDraws[0] rather than the K-draw window.
+const t2AdjDraws = [
+  { drawNo: 100, date: '2026-01-10', numbers: [1, 2, 3, 4, 5, 6], additional: 7 },
+  { drawNo: 97, date: '2026-01-09', numbers: [6, 7, 8, 9, 10, 11], additional: 12 },
+  { drawNo: 95, date: '2026-01-08', numbers: [1, 2, 13, 14, 15, 16], additional: 17 },
+];
+const t2AdjRows3 = computeLookbackRows(t2AdjDraws, 3, true);
+const t2AdjRowsNoBonus = computeLookbackRows(t2AdjDraws, 3, false);
+const t2AdjRowsK1 = computeLookbackRows(t2AdjDraws, 1, true);
+const t2Adj100Bonus = adjacentMatchedBalls(t2AdjRows3[0], true);
+const t2Adj100NoBonus = adjacentMatchedBalls(t2AdjRowsNoBonus[0], false);
+const t2Adj100K1 = adjacentMatchedBalls(t2AdjRowsK1[0], true);
+const t2Adj97Bonus = adjacentMatchedBalls(t2AdjRows3[1], true);
+const t2Adj95Bonus = adjacentMatchedBalls(t2AdjRows3[2], true);
+check('T2 adjacentMatchedBalls compares with the single previous loaded draw (not drawNo-1, not the K-draw window)',
+  t2Adj100Bonus.join(',') === '6,7'
+  && t2Adj100Bonus.join(',') === t2Adj100K1.join(',')
+  && t2AdjRowsK1[0].matched.join(',') === '6,7'
+  && t2Adj100NoBonus.join(',') === '6'
+  && t2Adj97Bonus.length === 0
+  && t2Adj95Bonus.length === 0
+  && adjacentMatchedBalls({ draw: t2AdjDraws[0], priorDraws: [] }, true).length === 0,
+  JSON.stringify({ bonus: t2Adj100Bonus, noBonus: t2Adj100NoBonus, k1Matched: t2AdjRowsK1[0].matched, d97: t2Adj97Bonus, floor: t2Adj95Bonus }));
+// Source-string check: adjacentMatchedBalls behavior is covered above; the
+// remaining assertion is component wiring (every view calls the shared helper
+// and no inline duplicate remains) with no JSX seam in Node.
+check('T2 ReversedCard and the adjacent-mode counts/inspector share the one adjacentMatchedBalls helper',
+  !timelineSrc.includes('adjacentMatchedOf')
+  && (timelineSrc.match(/adjacentMatchedBalls\(/g) || []).length >= 4
+  && !/drawPool\(d, includeBonus\)\.filter/.test(timelineSrc),
+  'source check (component wiring; match behavior covered above; no JSX renderer in Node)');
+
+// D3 — one-draw history gate. With one loaded draw there is no comparison
+// window and, after clearing the search, no filterable row; an open
+// Repeat-Chain trace (focusedBall) must still render and be closeable, while
+// the not-enough-history banner stays when neither a comparison nor a trace exists.
+// showTimelineBody is tested as behavior here; the two timelineSrc assertions
+// are a source-string wiring check (no JSX renderer in the Node harness).
+check('T2 one-draw history gate renders an open Repeat-Chain trace but keeps the banner when neither comparison nor trace exists',
+  showTimelineBody({ hasAnyWindow: false, countBasisLength: 0, chainActive: true }) === true
+  && showTimelineBody({ hasAnyWindow: false, countBasisLength: 0, chainActive: false }) === false
+  && showTimelineBody({ hasAnyWindow: false, countBasisLength: 1, chainActive: false }) === true
+  && showTimelineBody({ hasAnyWindow: true, countBasisLength: 0, chainActive: false }) === true
+  && timelineSrc.includes('showTimelineBody({ hasAnyWindow, countBasisLength: countBasis.length, chainActive })')
+  && !timelineSrc.includes('!hasAnyWindow && countBasis.length === 0'),
+  `false/false=${showTimelineBody({ hasAnyWindow: false, countBasisLength: 0, chainActive: false })}, trace=${showTimelineBody({ hasAnyWindow: false, countBasisLength: 0, chainActive: true })}`);
+const t2OneDrawMap = new Map([[4241, row4241]]);
+const t2OneDrawTrace = timelineInspectorState({
+  selectedDrawNo: null, rowByNo: t2OneDrawMap, filteredRows: [], renderedRows: [], visibleRows: [],
+  viewMode: 'snakes', focusedBall: 48,
+});
+check('T2 one-draw state: after clearing the search the open trace has no draw subject, floats to the top slot and closes with "Close trace"',
+  t2OneDrawTrace.chainActive === true && t2OneDrawTrace.selectedRow === null && t2OneDrawTrace.explicitRow === null
+  && t2OneDrawTrace.mobileTopSlot === true && t2OneDrawTrace.closeTraceLabel === 'Close trace',
+  JSON.stringify(t2OneDrawTrace));
+
+// D6 — timelineInspectorState with isContext rows. SnakesLaddersTimeline marks
+// context-only rows isContext: true in renderedRows; rowByNo holds the raw
+// archive rows.
+const row4230CtxRaw = { draw: { drawNo: 4230 } };
+const renderedCtx4230 = { ...row4230CtxRaw, isContext: true };
+const tiCtxMap = new Map([[4241, row4241], [4240, row4240], [4230, row4230CtxRaw], [3892, row3892]]);
+const t2CtxSelected = timelineInspectorState({
+  selectedDrawNo: 4230, rowByNo: tiCtxMap, filteredRows: [row4241],
+  renderedRows: [row4241, renderedCtx4230], visibleRows: [row4241], viewMode: 'snakes', focusedBall: null,
+});
+const t2CtxAuto = timelineInspectorState({
+  selectedDrawNo: null, rowByNo: tiCtxMap, filteredRows: [row4241],
+  renderedRows: [renderedCtx4230, row4241], visibleRows: [row4241], viewMode: 'snakes', focusedBall: null,
+});
+const t2CtxOnlyRendered = timelineInspectorState({
+  selectedDrawNo: null, rowByNo: tiCtxMap, filteredRows: [],
+  renderedRows: [renderedCtx4230], visibleRows: [], viewMode: 'snakes', focusedBall: null,
+});
+const t2CtxReversed = timelineInspectorState({
+  selectedDrawNo: 4230, rowByNo: tiCtxMap, filteredRows: [row4241], renderedRows: [],
+  visibleRows: [row4241], viewMode: 'reversed', focusedBall: null,
+});
+check('T2 isContext rows: a context-only draw stays visible when explicitly selected in Snakes',
+  t2CtxSelected.explicitRow === row4230CtxRaw && t2CtxSelected.selectedRow === row4230CtxRaw
+  && t2CtxSelected.selectedVisible === true && t2CtxSelected.canJumpToSelected === true
+  && t2CtxSelected.mobileTopSlot === false && t2CtxSelected.closeTraceLabel === 'Back to Draw #4230',
+  JSON.stringify({ visible: t2CtxSelected.selectedVisible, topSlot: t2CtxSelected.mobileTopSlot }));
+check('T2 isContext rows: a context-only draw never becomes the automatic selection ahead of filtered results',
+  t2CtxAuto.selectedRow === row4241 && t2CtxAuto.explicitRow === null
+  && t2CtxAuto.selectedVisible === true && t2CtxAuto.canJumpToSelected === false
+  && t2CtxOnlyRendered.selectedRow === null && t2CtxOnlyRendered.explicitRow === null,
+  JSON.stringify({ auto: t2CtxAuto.selectedRow?.draw.drawNo, contextOnly: t2CtxOnlyRendered.selectedRow }));
+check('T2 isContext rows: a context-only explicit selection is not counted visible in Reversed mode',
+  t2CtxReversed.explicitRow === row4230CtxRaw && t2CtxReversed.selectedRow === row4230CtxRaw
+  && t2CtxReversed.selectedVisible === false && t2CtxReversed.canJumpToSelected === true
+  && t2CtxReversed.mobileTopSlot === true,
+  JSON.stringify({ visible: t2CtxReversed.selectedVisible, topSlot: t2CtxReversed.mobileTopSlot }));
+
+// C3 — CSV paste box: explicit "Load pasted CSV" button, no per-keystroke
+// parsing or mid-edit navigation, file upload keeps its immediate parse, zero
+// valid rows keep the previous dataset, and partial-import errors remain
+// visible after the successful navigation to the overview.
+const t2ParseStart = analyzerSrc.indexOf('const parseCSVData = (text) => {');
+const t2ParseEnd = analyzerSrc.indexOf('const handleFileUpload', t2ParseStart);
+const t2ParseBlock = t2ParseStart >= 0 && t2ParseEnd > t2ParseStart ? analyzerSrc.slice(t2ParseStart, t2ParseEnd) : '';
+const t2UploadEnd = analyzerSrc.indexOf('const exportToCSV', t2ParseEnd);
+const t2UploadBlock = t2ParseEnd >= 0 && t2UploadEnd > t2ParseEnd ? analyzerSrc.slice(t2ParseEnd, t2UploadEnd) : '';
+// Source-string check: JSX handler wiring has no pure seam in Node (no JSX
+// renderer, no textarea events); parser semantics are covered by parseTotoCSV tests.
+check('T2 CSV paste box loads only on the explicit button (no per-keystroke parse, no mid-edit navigation)',
+  analyzerSrc.includes('onChange={(e) => setCsvRawText(e.target.value)}')
+  && !analyzerSrc.includes('setCsvRawText(e.target.value); parseCSVData')
+  && analyzerSrc.includes('onClick={() => parseCSVData(csvRawText)}')
+  && analyzerSrc.includes('disabled={!csvRawText.trim()}')
+  && analyzerSrc.includes('Load pasted CSV')
+  && t2UploadBlock.includes('parseCSVData(content);')
+  && t2UploadBlock.includes('setCsvRawText(content);'),
+  'source check (JSX handler wiring; parser semantics unchanged and covered by parseTotoCSV tests)');
+// Source-string check: the state-setter ordering inside parseCSVData and the
+// banner placement are JSX/component state, with no pure helper seam in Node.
+check('T2 CSV load with zero valid rows keeps the previous dataset and stays put; partial errors surface outside the Data tab',
+  t2ParseBlock.length > 0
+  && t2ParseBlock.indexOf('setCsvError(errors[errors.length - 1]);') >= 0
+  && t2ParseBlock.indexOf('if (parsedDraws.length === 0) return;') > t2ParseBlock.indexOf('setCsvError(errors[errors.length - 1]);')
+  && t2ParseBlock.indexOf('if (parsedDraws.length === 0) return;') < t2ParseBlock.indexOf('setCustomDataset(parsedDraws);')
+  && t2ParseBlock.indexOf('setCustomDataset(parsedDraws);') < t2ParseBlock.indexOf("setActiveTab('overview');")
+  && analyzerSrc.includes("{csvError && activeTab !== 'data' && (")
+  && analyzerSrc.includes('{csvError && <div'),
+  'source check (parseCSVData ordering and banner placement have no pure seam)');
+
+// C4 — stale activeTab comment corrected; the three lookback K states remain.
+// Source-string check: a comment-only correction and three useState declarations
+// have no runtime seam in Node (no JSX component state).
+check('T2 activeTab comment lists the real tabs while the three lookback K states stay intact',
+  analyzerSrc.includes("// 'overview', 'planner', 'data'")
+  && !analyzerSrc.includes("// 'overview', 'history', 'planner', 'stats', 'data'")
+  && analyzerSrc.includes('const [lookbackK, setLookbackK] = useState(3);')
+  && analyzerSrc.includes('const [builderK, setBuilderK] = useState(4);')
+  && analyzerSrc.includes('const [historyK, setHistoryK] = useState(3);'),
+  'source check (comment-only fix)');
+
+// B8 — overflow focus/cursor check (bounded; live keyboard check deferred):
+// the desktop tab strip scrolls in overflow-x-auto and the Repeat-Chain list
+// in overflow-y-auto, so their focusables get inset focus rings (never clipped
+// by overflow) and pointer cursors.
+const t2TabStrip = analyzerSrc.slice(analyzerSrc.indexOf('overflow-x-auto pb-1'), analyzerSrc.indexOf('{syncMessage && activeTab !=='));
+const t2ChainList = timelineSrc.slice(timelineSrc.indexOf('max-h-72 overflow-y-auto'), timelineSrc.indexOf('{closeTraceLabel}'));
+// Source-string check: Tailwind classes are JSX styling with no pure seam in
+// Node; the live keyboard-focus check is deferred to the fresh verifier.
+check('T2 overflow strips: desktop tab buttons and Repeat-Chain entries carry inset focus rings and pointer affordance',
+  (t2TabStrip.match(/focus-visible:ring-inset/g) || []).length === 3
+  && (t2TabStrip.match(/cursor-pointer/g) || []).length === 3
+  && t2ChainList.includes('focus-visible:ring-inset')
+  && t2ChainList.includes('cursor-pointer')
+  && timelineSrc.includes('cursor-pointer'),
+  'source check (JSX classes; live keyboard-focus check deferred to the fresh verifier)');
+
+// Deferred-minors T4 (#22) — 4D engines: Roll JSON-safe serialization, planner
+// contract, portfolioStats drawDays
+// ===========================================================================
+console.log('\n== Deferred-minors T4: 4D engines — Roll sentinel, planner contract, portfolioStats drawDays ==');
+
+// D1 — replay rows normalise non-finite numeric Roll positions (NaN, Infinity,
+// -Infinity) to the JSON-safe invalid sentinel -1. JSON.stringify turns them
+// into null, and rollPosition(null) means slot 0, so an un-normalised row would
+// revive as a priced position-0 roll. The shared validator is unchanged:
+// null/omitted still mean slot 0, and other JSON-safe invalid positions stay
+// as-is. The JSON round-trip re-feeds priced 0 across payout, coverage, cost,
+// portfolioStats and replay.
+const t4FiniteInvalid = [4, -2, 1.5];
+check('T4 D1 oracle: JSON turns non-finite numbers into null (slot 0) while -1 and finite invalid positions stay invalid',
+  rollPosition(JSON.parse(JSON.stringify(NaN))) === 0
+  && rollPosition(JSON.parse(JSON.stringify(Infinity))) === 0
+  && rollPosition(JSON.parse(JSON.stringify(-Infinity))) === 0
+  && rollPosition(-1) === null && rollPosition(null) === 0 && rollPosition(undefined) === 0
+  && t4FiniteInvalid.every(p => rollPosition(p) === null
+    && rollPosition(JSON.parse(JSON.stringify(p))) === null));
+
+const t4NonFiniteRows = [NaN, Infinity, -Infinity].map((position) => {
+  const r = replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position }], draws: [d5518] });
+  const row = r.perEntry[0];
+  const rt = JSON.parse(JSON.stringify(row));
+  const refeed = replay({ entries: [rt], draws: [d5518] });
+  const stats = portfolioStats([rt]);
+  return {
+    originalStake: r.staked, originalWon: r.won,
+    rowPosition: row.position, rtPosition: rt.position,
+    payout: payoutFor('0715', d5518, 'roll', 1, 'big', rt.position),
+    covered: coveredNumbers(rt).length,
+    slipCost: slipCost(rt),
+    psCost: stats.cost, psEv: stats.ev,
+    replayStake: refeed.perEntry[0].staked, replayWon: refeed.perEntry[0].won,
+    replayRowPosition: refeed.perEntry[0].position,
+  };
+});
+check('T4 D1 non-finite Roll positions emit JSON-safe sentinel -1 and round-trip priced 0 (payout, coverage, slipCost, portfolioStats, replay)',
+  t4NonFiniteRows.every(x => x.originalStake === 0 && x.originalWon === 0
+    && x.rowPosition === -1 && x.rtPosition === -1
+    && x.payout === 0 && x.covered === 0 && x.slipCost === 0
+    && x.psCost === 0 && x.psEv === 0
+    && x.replayStake === 0 && x.replayWon === 0 && x.replayRowPosition === -1),
+  JSON.stringify(t4NonFiniteRows));
+
+const t4FiniteRows = t4FiniteInvalid.map((position) => {
+  const row = replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position }], draws: [d5518] }).perEntry[0];
+  const rt = JSON.parse(JSON.stringify(row));
+  return {
+    position, rowPosition: row.position, rtPosition: rt.position,
+    payout: payoutFor('0715', d5518, 'roll', 1, 'big', rt.position),
+    covered: coveredNumbers(rt).length,
+    slipCost: slipCost(rt),
+    psCost: portfolioStats([rt]).cost,
+    replayStake: replay({ entries: [rt], draws: [d5518] }).perEntry[0].staked,
+  };
+});
+check('T4 D1 finite JSON-safe invalid Roll positions (4, -2, 1.5) stay as-is and round-trip priced 0',
+  t4FiniteRows.every(x => x.rowPosition === x.position && x.rtPosition === x.position
+    && x.payout === 0 && x.covered === 0 && x.slipCost === 0 && x.psCost === 0 && x.replayStake === 0),
+  JSON.stringify(t4FiniteRows));
+
+// Boxed numbers serialise as plain numbers, and BigInt is not JSON-safe at all.
+// Both rejections must emit the invalid sentinel so neither revives as slot 0.
+const t4BoxedBigRows = [new Number(0), 0n].map((position) => {
+  const label = typeof position === 'bigint' ? 'BigInt' : `boxed ${Number(position)}`;
+  let rt;
+  try {
+    rt = JSON.parse(JSON.stringify(replay({
+      entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position }],
+      draws: [d5518],
+    })));
+  } catch (error) {
+    return { position: label, error: error.message };
+  }
+  const row = rt.perEntry[0];
+  return {
+    position: label,
+    rowPosition: row.position,
+    payout: payoutFor('0715', d5518, 'roll', 1, 'big', row.position),
+    covered: coveredNumbers(row).length, slipCost: slipCost(row),
+    psCost: portfolioStats([row]).cost, replayStake: replay({ entries: [row], draws: [d5518] }).perEntry[0].staked,
+  };
+});
+check('T4 D1 boxed Number(0) and BigInt Roll positions emit sentinel -1 and JSON round-trip priced 0',
+  t4BoxedBigRows.every(x => !x.error && x.rowPosition === -1
+    && x.payout === 0 && x.covered === 0 && x.slipCost === 0
+    && x.psCost === 0 && x.replayStake === 0),
+  JSON.stringify(t4BoxedBigRows));
+
+const t4OtherUnsafeRows = [
+  ['object', { slot: 0 }], ['symbol', Symbol('slot')], ['function', () => 0],
+].map(([label, position]) => {
+  const row = replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position }], draws: [d5518] }).perEntry[0];
+  let rt;
+  try {
+    rt = JSON.parse(JSON.stringify(row));
+  } catch (error) {
+    return { label, error: error.message };
+  }
+  return {
+    label, rowPosition: row.position, rtPosition: rt.position,
+    payout: payoutFor('0715', d5518, 'roll', 1, 'big', rt.position),
+    covered: coveredNumbers(rt).length, slipCost: slipCost(rt),
+    psCost: portfolioStats([rt]).cost, replayStake: replay({ entries: [rt], draws: [d5518] }).perEntry[0].staked,
+  };
+});
+check('T4 D1 object, symbol and function rejected Roll positions emit sentinel -1 and survive JSON round-trip priced 0',
+  t4OtherUnsafeRows.every(x => !x.error && x.rowPosition === -1 && x.rtPosition === -1
+    && x.payout === 0 && x.covered === 0 && x.slipCost === 0
+    && x.psCost === 0 && x.replayStake === 0),
+  JSON.stringify(t4OtherUnsafeRows));
+
+const t4PrimitiveInvalid = ['2', true, false];
+const t4PrimitiveRows = t4PrimitiveInvalid.map((position) => {
+  const row = replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position }], draws: [d5518] }).perEntry[0];
+  const rt = JSON.parse(JSON.stringify(row));
+  return {
+    position, rowPosition: row.position, rtPosition: rt.position,
+    payout: payoutFor('0715', d5518, 'roll', 1, 'big', rt.position),
+    covered: coveredNumbers(rt).length, slipCost: slipCost(rt),
+    psCost: portfolioStats([rt]).cost, replayStake: replay({ entries: [rt], draws: [d5518] }).perEntry[0].staked,
+  };
+});
+check('T4 D1 string and boolean invalid Roll positions stay as-is and JSON round-trip priced 0',
+  t4PrimitiveRows.every(x => Object.is(x.rowPosition, x.position) && Object.is(x.rtPosition, x.position)
+    && x.payout === 0 && x.covered === 0 && x.slipCost === 0 && x.psCost === 0 && x.replayStake === 0),
+  JSON.stringify(t4PrimitiveRows));
+check('T4 D1 null/omitted Roll positions still emit slot 0 and valid 0..3 positions stay unchanged',
+  replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position: null }], draws: [d5518] }).perEntry[0].position === 0
+  && replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1 }], draws: [d5518] }).perEntry[0].position === 0
+  && [0, 1, 2, 3].every(p => replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position: p }], draws: [d5518] }).perEntry[0].position === p),
+  JSON.stringify({
+    null: replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1, position: null }], draws: [d5518] }).perEntry[0].position,
+    omitted: replay({ entries: [{ number: '0715', betType: 'roll', pool: 'big', stake: 1 }], draws: [d5518] }).perEntry[0].position,
+  }));
+
+// D2/D4 — planner contract: MAX_DP_BUDGET = 100000; optimal is true only when
+// the bounded whole-unit EV DP actually ran (max_ev within the cap), false for
+// the heuristic modes and the over-cap greedy fallback; over-cap results
+// disclose `fallback: 'rate-first-greedy'`.
+const t4SmallCands = [
+  { number: '1234', betType: 'ordinary', pool: 'big' },
+  { number: '5678', betType: 'ibet', pool: 'small' },
+];
+const t4CapIn = plan({ budget: 100000, candidates: t4SmallCands, mode: 'max_ev' });
+const t4CapOver = plan({ budget: 100001, candidates: t4SmallCands, mode: 'max_ev' });
+check('T4 D2/D4 cap boundary: max_ev at MAX_DP_BUDGET (100000) ran the DP (optimal=true, fallback=null) while 100001 uses the greedy fallback',
+  t4CapIn.optimal === true && t4CapIn.fallback === null
+  && t4CapIn.cost <= t4CapIn.budget && t4CapIn.unspent === t4CapIn.budget - t4CapIn.cost
+  && t4CapIn.allocation.every(a => Number.isInteger(a.stake) && a.stake >= 1)
+  && t4CapOver.optimal === false && t4CapOver.fallback === 'rate-first-greedy'
+  && t4CapOver.cost <= t4CapOver.budget && t4CapOver.unspent === t4CapOver.budget - t4CapOver.cost,
+  JSON.stringify({
+    in: { optimal: t4CapIn.optimal, fallback: t4CapIn.fallback, cost: t4CapIn.cost, unspent: t4CapIn.unspent },
+    over: { optimal: t4CapOver.optimal, fallback: t4CapOver.fallback, cost: t4CapOver.cost, unspent: t4CapOver.unspent },
+  }));
+
+const t4GreedyCands = [
+  { number: '2021', betType: 'system', pool: 'big' },       // $12 unit
+  { number: '0437', betType: 'roll', pool: 'big' },         // $10 unit
+  { number: '5219', betType: 'ordinary', pool: 'small' },   // $1 unit
+];
+const t4UnitCost = (a) => slipCost({ betType: a.betType, number: a.number, stake: 1, drawDays: 1, position: a.position });
+const t4OverA = plan({ budget: 100001, candidates: t4GreedyCands, mode: 'max_ev' });
+const t4OverB = plan({ budget: 100001, candidates: [...t4GreedyCands].reverse(), mode: 'max_ev' });
+check('T4 D2/D4 over-cap max_ev allocation is whole units, cost <= budget, unspent = budget - cost, and stats agree',
+  t4OverA.optimal === false && t4OverA.fallback === 'rate-first-greedy' && t4OverA.budget === 100001
+  && t4OverA.allocation.length > 0
+  && t4OverA.allocation.every(a => Number.isInteger(a.stake) && a.stake >= 1
+    && a.cost === a.stake * t4UnitCost(a))
+  && t4OverA.cost === t4OverA.allocation.reduce((s, a) => s + a.cost, 0)
+  && t4OverA.cost <= t4OverA.budget && t4OverA.unspent === t4OverA.budget - t4OverA.cost,
+  JSON.stringify({ alloc: t4OverA.allocation, cost: t4OverA.cost, unspent: t4OverA.unspent }));
+check('T4 D2/D4 over-cap max_ev greedy fallback is deterministic and candidate-order independent',
+  JSON.stringify(t4OverA.allocation) === JSON.stringify(t4OverB.allocation)
+  && t4OverA.ev === t4OverB.ev && t4OverA.unspent === t4OverB.unspent,
+  JSON.stringify({ a: t4OverA.allocation, b: t4OverB.allocation }));
+
+const t4HeurModes = ['max_hit', 'min_variance', 'spread'];
+const t4HeurResults = t4HeurModes.map(mode => plan({ budget: 25, candidates: t4GreedyCands, mode }));
+check('T4 D2/D4 heuristic modes report optimal=false and fallback=null; max_hit note/blurb stay pinned',
+  t4HeurResults.every((r, i) => r.mode === t4HeurModes[i] && r.optimal === false && r.fallback === null
+    && r.note === MODES[t4HeurModes[i]].blurb
+    && r.cost === r.allocation.reduce((s, a) => s + a.cost, 0)
+    && r.unspent === r.budget - r.cost)
+  && MODES.max_hit.label.includes('heuristic') && /not a proven maximum/i.test(MODES.max_hit.blurb),
+  JSON.stringify(t4HeurResults.map(r => ({ mode: r.mode, optimal: r.optimal, fallback: r.fallback }))));
+
+check('T4 D4 max_ev blurb matches the bounded whole-unit DP across numbers/entries and the over-cap greedy fallback',
+  /whole-unit/i.test(MODES.max_ev.blurb)
+  && /across numbers and entries/i.test(MODES.max_ev.blurb)
+  && !/never splits the budget/i.test(MODES.max_ev.blurb)
+  && /100,000/.test(MODES.max_ev.blurb)
+  && /rate-first greedy fallback/i.test(MODES.max_ev.blurb),
+  MODES.max_ev.blurb);
+
+const t4BadModes = ['constructor', 'toString', 'hasOwnProperty', '__proto__', 'bogus', null, undefined, 123, {}, ['max_ev']];
+check('T4 D4 prototype-key and non-string modes fall back to max_hit with the max_hit note (own-key string modes still accepted)',
+  t4BadModes.every(m => {
+    const r = plan({ budget: 5, candidates: [{ number: '1234', betType: 'ordinary', pool: 'big' }], mode: m });
+    return r.mode === 'max_hit' && r.note === MODES.max_hit.blurb && r.optimal === false && r.fallback === null;
+  })
+  && plan({ budget: 1, candidates: [{ number: '1234', betType: 'ordinary', pool: 'big' }], mode: 'max_ev' }).mode === 'max_ev',
+  JSON.stringify(t4BadModes.map(m => plan({ budget: 5, candidates: [{ number: '1234', betType: 'ordinary', pool: 'big' }], mode: m }).mode)));
+
+// B11 — portfolioStats per-draw contract: `cost` sums each original entry's
+// slipCost including its drawDays, while ev/sd/pAnyPrize/distinctNumbers
+// describe ONE draw with all supplied entries; order-independent; the merge
+// key normalizes drawDays the same way slipCost does so entries differing only
+// in drawDays stay distinct rather than collapsing.
+const t4PerDrawA = portfolioStats([
+  { ...duplicateBig, drawDays: 2 },
+  { ...duplicateBig, drawDays: 4 },
+]);
+const t4PerDrawB = portfolioStats([
+  { ...duplicateBig, drawDays: 4 },
+  { ...duplicateBig, drawDays: 2 },
+]);
+check('T4 B11 portfolioStats per-draw contract: $1×2d + $1×4d costs $6, per-draw EV stays 2 × 0.659, SD matches the $2 single-day entry, order-independent',
+  t4PerDrawA.cost === 6 && t4PerDrawB.cost === 6
+  && close(t4PerDrawA.ev, 2 * 0.659, 1e-12)
+  && close(t4PerDrawA.sd, psDouble.sd, 1e-12) && close(t4PerDrawA.sd, 48.57, 0.005)
+  && t4PerDrawA.distinctNumbers === 1 && t4PerDrawA.pAnyPrize === ps.pAnyPrize
+  && t4PerDrawA.ev === t4PerDrawB.ev && t4PerDrawA.sd === t4PerDrawB.sd
+  && t4PerDrawA.pAnyPrize === t4PerDrawB.pAnyPrize && t4PerDrawA.distinctNumbers === t4PerDrawB.distinctNumbers,
+  JSON.stringify({ a: t4PerDrawA, b: t4PerDrawB }));
+const t4DaysMixedAbsent = portfolioStats([
+  { ...duplicateBig, drawDays: 2 },
+  { ...duplicateBig },
+  { ...duplicateBig, drawDays: undefined },
+]);
+check('T4 B11 portfolioStats normalizes absent/undefined drawDays to 1 (cost $2 + $1 + $1 = $4, per-draw EV 3 × 0.659, SD matches the $3 single-day entry)',
+  t4DaysMixedAbsent.cost === 4 && close(t4DaysMixedAbsent.ev, 3 * 0.659, 1e-12)
+  && close(t4DaysMixedAbsent.sd, portfolioStats([{ ...duplicateBig, stake: 3 }]).sd, 1e-12)
+  && close(t4DaysMixedAbsent.sd, 3 * 24.2841, 0.01),
+  JSON.stringify(t4DaysMixedAbsent));
+
+// ===========================================================================
+// Deferred-minors T6 (#23) — JSX helper coverage closure (B9)
+// ===========================================================================
+console.log('\n== Deferred-minors T6: extracted JSX helper behavior tests ==');
+
+// betFitPillsForStructure: the structure card's bet-fit rule. A single
+// arrangement (permCount 1, 4 alike) cannot support System/iBet (Rule 2.5) —
+// only Ordinary and Roll; every multi-permutation structure lists iBet,
+// System N, Ordinary and Roll in order.
+const t6Perm1 = betFitPillsForStructure(1);
+const t6Perm6 = betFitPillsForStructure(6);
+const t6Perm12 = betFitPillsForStructure(12);
+const t6Perm24 = betFitPillsForStructure(24);
+const t6PillSig = (pills) => pills.map(p => `${p.label}:${p.ok}`).join('|');
+check('T6 betFitPillsForStructure: permCount 1 shows Ord/Roll only with Sys/iBet Rule 2.5 flagged unavailable; multi-permutation structures show iBet, Sys N, Ord, Roll',
+  t6PillSig(t6Perm1) === 'Ord:true|Roll:true|Sys/iBet: Rule 2.5:false'
+  && [6, 12, 24].every((n, i) => t6PillSig([t6Perm6, t6Perm12, t6Perm24][i]) === `iBet:true|Sys ${n}:true|Ord:true|Roll:true`),
+  JSON.stringify([t6Perm1, t6Perm6, t6Perm12, t6Perm24]));
+
+// nearestLagMap: picks the smallest-lag link for each ball across a row's
+// lookback links; equal lags keep the first link in order.
+const t6Lag2 = { num: 6, lag: 2, drawNo: 100 };
+const t6Lag1 = { num: 6, lag: 1, drawNo: 99 };
+const t6Lag7 = { num: 7, lag: 3, drawNo: 98 };
+const t6Lag7b = { num: 7, lag: 4, drawNo: 97 };
+const t6LagTie1 = { num: 8, lag: 2, drawNo: 1 };
+const t6LagTie2 = { num: 8, lag: 2, drawNo: 2 };
+const t6LagMap = nearestLagMap([t6Lag2, t6Lag1, t6Lag7, t6Lag7b, t6LagTie1, t6LagTie2]);
+const t6LagEmpty = nearestLagMap([]);
+check('T6 nearestLagMap keeps the nearest (smallest-lag) link per ball, first link on equal lags, and returns an empty map for no links',
+  t6LagMap[6] === t6Lag1 && t6LagMap[7] === t6Lag7 && t6LagMap[8] === t6LagTie1
+  && Object.keys(t6LagMap).length === 3
+  && Object.keys(t6LagEmpty).length === 0,
+  JSON.stringify(t6LagMap));
+
+// overlapPct: exact hypergeometric overlap model. Independent oracle:
+// - the probability mass over all k sums to 100% for a 6-ball and 7-ball set;
+// - P(all s match) = 1 / C(49,s) -> 100/13983816 (s=6) and 100/85900584 (s=7);
+// - P(exactly k of a 6-ball set match) = C(6,k)*C(43,6-k)/C(49,6)*100, e.g.
+//   k=1: 6*962598*100/13983816; k=0: 6096454*100/13983816.
+const t6OverlapSum6 = [0, 1, 2, 3, 4, 5, 6].reduce((sum, k) => sum + overlapPct(k, 6), 0);
+const t6OverlapSum7 = [0, 1, 2, 3, 4, 5, 6, 7].reduce((sum, k) => sum + overlapPct(k, 7), 0);
+check('T6 overlapPct matches the exact hypergeometric overlap model (mass sums to 100%, hand-computed k=0/k=1/all-match points)',
+  Math.abs(t6OverlapSum6 - 100) < 1e-9
+  && Math.abs(t6OverlapSum7 - 100) < 1e-9
+  && Math.abs(overlapPct(6, 6) - 100 / 13983816) < 1e-12
+  && Math.abs(overlapPct(7, 7) - 100 / 85900584) < 1e-12
+  && Math.abs(overlapPct(1, 6) - (6 * 962598 * 100) / 13983816) < 1e-9
+  && Math.abs(overlapPct(0, 6) - (6096454 * 100) / 13983816) < 1e-9
+  && overlapPct(7, 6) === 0,
+  JSON.stringify({ sum6: t6OverlapSum6, sum7: t6OverlapSum7, all6: overlapPct(6, 6), k1: overlapPct(1, 6), k0: overlapPct(0, 6) }));
+
+// nextDrawDate: 4D cadence is Wed/Sat/Sun, no cut-off (today on a draw day is
+// today). Fixed calendar oracles: Tue 29 Dec 2026 -> Wed 30 Dec 2026 (not
+// today, not Sweep: date 30 > 7); Wed 30 Dec 2026 -> today; Thu 31 Dec 2026 ->
+// Sat 02 Jan 2027; Sun 03 Jan 2027 -> today; Mon 04 Jan 2027 -> first Wed 06
+// Jan 2027 (today false, Sweep true: Wednesday with date <= 7).
+const t6Date = (y, m, d) => new Date(y, m - 1, d);
+const t6NextTue = nextDrawDate(t6Date(2026, 12, 29));
+const t6NextWed = nextDrawDate(t6Date(2026, 12, 30));
+const t6NextThu = nextDrawDate(t6Date(2026, 12, 31));
+const t6NextSun = nextDrawDate(t6Date(2027, 1, 3));
+const t6NextMon = nextDrawDate(t6Date(2027, 1, 4));
+const t6NextFirstWed = nextDrawDate(t6Date(2027, 1, 6));
+check('T6 nextDrawDate follows the Wed/Sat/Sun 4D cadence, marks today on draw days and sweeps first-Wednesday draws',
+  t6NextTue.label === '30 Dec 2026' && t6NextTue.today === false && t6NextTue.sweep === false
+  && t6NextWed.label === '30 Dec 2026' && t6NextWed.today === true && t6NextWed.sweep === false
+  && t6NextThu.label === '02 Jan 2027' && t6NextThu.today === false && t6NextThu.sweep === false
+  && t6NextSun.label === '03 Jan 2027' && t6NextSun.today === true && t6NextSun.sweep === false
+  && t6NextMon.label === '06 Jan 2027' && t6NextMon.today === false && t6NextMon.sweep === true
+  && t6NextFirstWed.label === '06 Jan 2027' && t6NextFirstWed.today === true && t6NextFirstWed.sweep === true,
+  JSON.stringify({ tue: t6NextTue, wed: t6NextWed, thu: t6NextThu, sun: t6NextSun, mon: t6NextMon, firstWed: t6NextFirstWed }));
+
+// parse4dCsv: 4D CSV import parser. Independent header literal spelled out in
+// the test (26 columns: drawNo,date,isSweepDay, three prize columns, s1..s10,
+// c1..c10); rows are built from scratch, never from the production header.
+const t6CsvHeader = 'drawNo,date,isSweepDay,d1st,d2nd,d3rd,'
+  + Array.from({ length: 10 }, (_, i) => `s${i + 1}`).join(',') + ','
+  + Array.from({ length: 10 }, (_, i) => `c${i + 1}`).join(',');
+const t6CsvRow = (drawNo, date, sweep, first) => [
+  drawNo, date, sweep, first, '5678', '9012',
+  ...Array(10).fill('1111'), ...Array(10).fill('2222'),
+].join(',');
+check('T6 parse4dCsv header constant matches the parse_4d.py schema and canonical header row validates',
+  FOURD_CSV_HEADER.join(',') === t6CsvHeader
+  && t6CsvHeader.split(',').length === 26,
+  t6CsvHeader);
+const t6CsvOk = parse4dCsv(`${t6CsvHeader}\n${t6CsvRow(9001, '08 Nov 2026', 'true', '1234')}`);
+check('T6 parse4dCsv accepts the canonical header and returns the validated draw with all prizes',
+  t6CsvOk.error === null && t6CsvOk.skipped === 0 && t6CsvOk.duplicates === 0
+  && t6CsvOk.draws.length === 1
+  && t6CsvOk.draws[0].drawNo === 9001 && t6CsvOk.draws[0].date === '08 Nov 2026'
+  && t6CsvOk.draws[0].isSweepDay === true
+  && t6CsvOk.draws[0]['1st'] === '1234' && t6CsvOk.draws[0].starter.length === 10
+  && t6CsvOk.draws[0].starter[0] === '1111' && t6CsvOk.draws[0].consolation[9] === '2222',
+  JSON.stringify({ ...t6CsvOk, draws: t6CsvOk.draws.length }));
+
+const t6CsvCaseHeader = 'DRAWNO,"Date",ISSweepDay,D1ST,d2nd,d3rd,'
+  + Array.from({ length: 10 }, (_, i) => `S${i + 1}`).join(',') + ','
+  + Array.from({ length: 10 }, (_, i) => `C${i + 1}`).join(',');
+const t6CsvCase = parse4dCsv(`${t6CsvCaseHeader}\n${t6CsvRow(9002, '08 Nov 2026', 'false', '0000')}`);
+const t6CsvNoHeader = parse4dCsv(t6CsvRow(9003, '08 Nov 2026', 'false', '0715'));
+check('T6 parse4dCsv accepts a case-varied quoted header and headerless data rows',
+  t6CsvCase.error === null && t6CsvCase.draws.length === 1 && t6CsvCase.draws[0].drawNo === 9002
+  && t6CsvNoHeader.error === null && t6CsvNoHeader.draws.length === 1 && t6CsvNoHeader.draws[0].drawNo === 9003,
+  JSON.stringify({ case: t6CsvCase.error, headerless: t6CsvNoHeader.error }));
+
+const t6CsvBadHeader = parse4dCsv(`${t6CsvHeader.replace('d1st', 'first')}\n${t6CsvRow(9004, '08 Nov 2026', 'false', '1234')}`);
+const t6CsvGarbage = parse4dCsv(`nonsense\n${t6CsvRow(9005, '08 Nov 2026', 'false', '1234')}`);
+const t6CsvEmpty = parse4dCsv('');
+const t6CsvHeaderOnly = parse4dCsv(t6CsvHeader);
+check('T6 parse4dCsv rejects a renamed header, garbage first cell, empty input and header-only input with its documented errors',
+  t6CsvBadHeader.draws.length === 0 && t6CsvBadHeader.error === `CSV header must be ${t6CsvHeader}.`
+  && t6CsvGarbage.draws.length === 0
+  && t6CsvGarbage.error === `CSV must start with the header ${t6CsvHeader} or with draw rows (drawNo first).`
+  && t6CsvEmpty.error === 'CSV needs a header and at least one draw row.'
+  && t6CsvHeaderOnly.error === 'CSV needs a header and at least one draw row.',
+  JSON.stringify({ badHeader: t6CsvBadHeader.error, garbage: t6CsvGarbage.error, empty: t6CsvEmpty.error, headerOnly: t6CsvHeaderOnly.error }));
+
+const t6CsvMixed = parse4dCsv([
+  t6CsvHeader,
+  t6CsvRow(9010, '08 Nov 2026', 'false', '1234'),
+  t6CsvRow(9010, '08 Nov 2026', 'false', '9999'),
+  [9011, '08 Nov 2026', '1', '1234', '5678', '9012', ...Array(10).fill('1111'), ...Array(10).fill('2222')].join(','),
+  [9012, 'not-a-date', 'false', '1234', '5678', '9012', ...Array(10).fill('1111'), ...Array(10).fill('2222')].join(','),
+  [9013, '08 Nov 2026', 'false', '1234', '5678'].join(','),
+].join('\n'));
+const t6CsvNoValid = parse4dCsv([
+  t6CsvHeader,
+  [9014, 'not-a-date', 'false', '1234', '5678', '9012', ...Array(10).fill('1111'), ...Array(10).fill('2222')].join(','),
+].join('\n'));
+check('T6 parse4dCsv counts duplicate draw numbers and skipped rows (bad sweep flag/date/column count) and errors when no row is valid',
+  t6CsvMixed.error === null && t6CsvMixed.draws.length === 1 && t6CsvMixed.draws[0].drawNo === 9010
+  && t6CsvMixed.draws[0]['1st'] === '1234'
+  && t6CsvMixed.duplicates === 1 && t6CsvMixed.skipped === 3
+  && t6CsvNoValid.draws.length === 0 && t6CsvNoValid.skipped === 1
+  && t6CsvNoValid.error === 'No valid 4D draw rows found. Expected the parse_4d.py schema: drawNo,date,isSweepDay,d1st,d2nd,d3rd,s1..s10,c1..c10.',
+  JSON.stringify({ mixed: { draws: t6CsvMixed.draws.length, skipped: t6CsvMixed.skipped, duplicates: t6CsvMixed.duplicates, error: t6CsvMixed.error }, noValid: { skipped: t6CsvNoValid.skipped, error: t6CsvNoValid.error } }));
+
+// ===========================================================================
+// Deferred-minors report versioning (Stage B exit extension)
+// ===========================================================================
+console.log('\n== Deferred-minors report versioning (Stage B exit extension) ==');
+
+// Unversioned (legacy) report with literal rounded log-loss giving 1% positive
+// lift, independent of the validator's lift calculation. Keep the complete
+// three-model report shape.
+const legacyVerdictReport = (fdrQ, verdict) => ({
+  ...goodReport,
+  battery: goodReport.battery.map((entry) => ({
+    ...entry,
+    metric: { metricName: 'log-loss', model: 2.27956, baseline: 2.30259 },
+    liftPct: 1, fdrQ, verdict,
+  })),
+  overall: { verdict, note: '' },
+});
+
+const unsupportedVersion = validateReport({ ...goodReport, reportVersion: 3 });
+check('unsupported reportVersion 3 rejected with a version error',
+  !unsupportedVersion.ok && unsupportedVersion.errors.some(e => e.includes('unsupported reportVersion')),
+  JSON.stringify(unsupportedVersion));
+
+const reportPublisherSrc = fs.readFileSync(new URL('./signal_lab.py', import.meta.url), 'utf8');
+const versionedPublisherPaths = reportPublisherSrc.match(/report = \{\s*"generatedAt": [^\n]+\n\s*"reportVersion": 2,/g) || [];
+check('publisher declares reportVersion 2 in both low-data and full-battery paths (source check)',
+  versionedPublisherPaths.length === 2, `${versionedPublisherPaths.length} versioned report paths found`);
+
+const publishedVersionCheck = validateReport(publishedReport);
+check('committed Edge Tester report validates as reportVersion 2',
+  publishedVersionCheck.ok && publishedReport.reportVersion === 2,
+  JSON.stringify({ reportVersion: publishedReport.reportVersion, ...publishedVersionCheck }));
+
+// Legacy v1 keeps the exact-0.05 allowance: at the rounded q boundary either
+// suspicious or inconclusive is allowed for positive lift; away from it the
+// usual strict rule applies.
+for (const [fdrQ, verdict, expectedOk] of [
+  [0.05, 'inconclusive', true],
+  [0.05, 'suspicious', true],
+  [0.049999999999999996, 'suspicious', true],
+  [0.049999999999999996, 'inconclusive', false],
+  [0.05000000000000001, 'inconclusive', true],
+  [0.05000000000000001, 'suspicious', false],
+  [0.05, 'no-edge', false],
+]) {
+  const result = validateReport(legacyVerdictReport(fdrQ, verdict));
+  check(`unversioned legacy positive lift at q=${fdrQ} ${expectedOk ? 'accepts' : 'rejects'} ${verdict}`,
+    result.ok === expectedOk && (expectedOk || result.errors.some(e => e.includes('contradicts liftPct/fdrQ'))),
+    JSON.stringify(result));
+}
+for (const [reportVersion, label] of [[1, 'number 1'], ['2', 'string'], [null, 'null'], [true, 'boolean'], [{}, 'object'], [[], 'array']]) {
+  const result = validateReport({ ...goodReport, reportVersion });
+  check(`unsupported reportVersion ${label} rejected with a version error`,
+    !result.ok && result.errors.some(e => e.includes('unsupported reportVersion')),
+    JSON.stringify(result));
+}
+
+// Independent reference for the publisher's published statistics from
+// per-position hit counts: binomial tail by direct probability recurrence
+// (distinct from the validator's log-space implementation) and BH across the
+// 12 model x position tests.
+const refBinomTail = (k, n, p = 0.1) => {
+  if (k <= 0) return 1;
+  if (k > n) return 0;
+  // Direct probability recurrence: underflows for n above a few thousand, so
+  // large-n cases use CPython-computed ground-truth constants instead.
+  if (n > 5000) throw new Error('refBinomTail test oracle supports n <= 5000');
+  let pmf = Math.pow(1 - p, n);
+  for (let i = 1; i <= k; i += 1) pmf *= ((n - i + 1) / i) * (p / (1 - p));
+  let tail = pmf;
+  for (let i = k + 1; i <= n; i += 1) {
+    pmf *= ((n - i + 1) / i) * (p / (1 - p));
+    tail += pmf;
+    if (pmf < tail * 1e-17) break;
+  }
+  return Math.min(1, tail);
+};
+const refPublisherQ = (hitsByModel, steps) => {
+  const tests = [];
+  hitsByModel.forEach((hits, mi) => hits.forEach((k) => tests.push({ mi, p: refBinomTail(k, steps, 0.1) })));
+  const m = tests.length;
+  const order = tests.map((_, i) => i).sort((a, b) => tests[a].p - tests[b].p || a - b);
+  const qs = new Array(m).fill(0);
+  let prev = 1;
+  for (let rank = 1; rank <= m; rank += 1) {
+    const idx = order[m - rank];
+    const r = m - rank + 1;
+    prev = Math.min(prev, tests[idx].p * m / r);
+    qs[idx] = prev;
+  }
+  const best = hitsByModel.map(() => 1);
+  tests.forEach((t, i) => { best[t.mi] = Math.min(best[t.mi], qs[i]); });
+  return best;
+};
+// Python round(hits / totalN, 5) rounds the binary double, not the rational:
+// take a long decimal expansion of the double (25 significant digits) and
+// round that to 5 decimals half-even.
+const refAccuracy = (hits, steps) => {
+  const totalN = 4 * steps;
+  const h = hits.reduce((a, x) => a + x, 0);
+  if (h === 0) return 0;
+  const x = h / totalN;
+  const [mant, expStr] = x.toExponential(24).split('e');
+  const exp = Number(expStr);
+  const frac = mant.split('.')[1]?.length ?? 0;
+  const digits = BigInt(mant.replace(/[.-]/g, ''));
+  const shift = exp + 5 - frac; // units = x * 1e5 = digits * 10^shift
+  let q;
+  let tie = false;
+  if (shift >= 0) {
+    q = digits * (10n ** BigInt(shift));
+  } else {
+    const denom = 10n ** BigInt(-shift);
+    q = digits / denom;
+    const rem = digits - q * denom;
+    const twice = rem * 2n;
+    if (twice > denom) q += 1n;
+    else if (twice === denom) tie = true;
+  }
+  if (tie && q % 2n !== 0n) q += 1n;
+  return Number(q) / 100000;
+};
+const V2_NAMES = ['frequency', 'markov', 'mlp'];
+const v2Battery = (hitsByModel, steps, overrides = {}) => {
+  const qs = refPublisherQ(hitsByModel, steps);
+  const pick = (value, i, fallback) => (Array.isArray(value) ? value[i] : (value ?? fallback));
+  return V2_NAMES.map((name, i) => {
+    const hits = hitsByModel[i] ?? [0, 0, 0, 0];
+    const q = qs[i] ?? 1;
+    const lift = pick(overrides.liftPct, i, 0);
+    const model = pick(overrides.model, i, 2.30259);
+    const baseline = pick(overrides.baseline, i, 2.30259);
+    const verdict = lift > 0 ? (q < 0.05 ? 'suspicious' : 'inconclusive') : 'no-edge';
+    return {
+      name, walkForward: true, baseline: 'uniform',
+      metric: { metricName: 'log-loss', model, baseline },
+      liftPct: lift, calibration: { ece: 0.001, bins: [] },
+      accuracy: refAccuracy(hits, steps), chanceAccuracy: 0.1,
+      positionHits: [...hits], fdrQ: q, verdict,
+    };
+  });
+};
+const v2Report = ({ hitsByModel = [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]], steps = 414, draws = steps + 60, overrides = {} } = {}) => {
+  const battery = v2Battery(hitsByModel, steps, overrides);
+  const overall = battery.some((b) => b.verdict === 'suspicious') ? 'suspicious'
+    : battery.every((b) => b.verdict === 'inconclusive') ? 'inconclusive' : 'no-edge';
+  return {
+    generatedAt: '2026-08-28T00:00:00Z', reportVersion: 2, drawsAnalyzed: draws, sweepDaysExcluded: 12,
+    testSteps: steps, battery, overall: { verdict: overall, note: '' },
+  };
+};
+const v2GoodReport = v2Report();
+check('v2 default zero-hit publisher-consistent report validates', validateReport(v2GoodReport).ok);
+
+// v2 non-positive lift: only no-edge is allowed, even at q=0.05 (legacy) or q=1.
+for (const [liftPct, model] of [[0, 2.30259], [-1, 2.32562]]) {
+  const base = v2Report({ overrides: { liftPct, model } });
+  check(`v2 lift=${liftPct} accepts no-edge at recomputed q`,
+    validateReport(base).ok, JSON.stringify(validateReport(base)));
+  for (const verdict of ['suspicious', 'inconclusive']) {
+    const mutated = {
+      ...base,
+      overall: { verdict, note: '' },
+      battery: base.battery.map((e) => ({ ...e, verdict })),
+    };
+    const result = validateReport(mutated);
+    check(`v2 lift=${liftPct} rejects ${verdict}`,
+      !result.ok && result.errors.some(e => e.includes('contradicts liftPct/fdrQ')),
+      JSON.stringify(result));
+  }
+}
+for (const verdict of ['no-edge', 'suspicious', 'inconclusive']) {
+  const legacy = legacyVerdictReport(0.05, verdict);
+  const result = validateReport({ ...legacy, battery: legacy.battery.map((e) => ({
+    ...e, liftPct: 0, verdict, metric: { metricName: 'log-loss', model: 2.30259, baseline: 2.30259 },
+  })) });
+  check(`legacy lift=0 at q=0.05 ${verdict === 'no-edge' ? 'accepts' : 'rejects'} ${verdict}`,
+    result.ok === (verdict === 'no-edge')
+    && (verdict === 'no-edge' || result.errors.some(e => e.includes('contradicts liftPct/fdrQ'))),
+    JSON.stringify(result));
+}
+const currentLowDataCheck = validateReport({ ...lowDataReport, reportVersion: 2 });
+check('v2 low-data report with empty battery remains valid', currentLowDataCheck.ok, JSON.stringify(currentLowDataCheck));
+const unsupportedLowDataCheck = validateReport({ ...lowDataReport, reportVersion: 3 });
+check('unsupported reportVersion also rejects an otherwise-valid low-data report',
+  !unsupportedLowDataCheck.ok && unsupportedLowDataCheck.errors.some(e => e.includes('unsupported reportVersion')),
+  JSON.stringify(unsupportedLowDataCheck));
+
+// Round-4/6 review: v1 keeps the derived tolerance against the rounded
+// baseline — a correctly rounded 5-decimal tuple (model 3.69393, baseline
+// 2.30259, liftPct -60.426) sits ~0.0010003 from the recomputed lift. v2
+// validates liftPct against the 3-decimal rounding range implied by the
+// rounded model loss and the fixed ln(10) baseline.
+const liftRoundingEntry = (liftPct, model = 3.69393, baseline = 2.30259, fdrQ = 1, verdict = null) => ({
+  ...goodReport.battery[0],
+  metric: { metricName: 'log-loss', model, baseline },
+  liftPct, calibration: { ece: 0.001, bins: [] }, fdrQ,
+  verdict: verdict ?? (liftPct > 0 ? 'inconclusive' : 'no-edge'),
+  accuracy: 0, chanceAccuracy: 0.1, positionHits: [0, 0, 0, 0], // zero hits -> q = 1
+});
+const liftReportFor = (base, battery, overallVerdict) => validateReport({
+  ...base,
+  battery,
+  overall: { verdict: overallVerdict, note: '' },
+});
+const liftBattery = (liftPct, model, fdrQ = 1, verdict = null) => V2_NAMES.map((name) => ({
+  ...liftRoundingEntry(liftPct, model, 2.30259, fdrQ, verdict), name,
+}));
+check('legacy correctly rounded 5-decimal log-loss tuple inside the derived lift tolerance accepted',
+  liftReportFor(goodReport, liftBattery(-60.426, 3.69393), 'no-edge').ok);
+check('v2 correctly rounded log-loss tuples inside the implied range accepted (3.69393/-60.426 and 3.00937/-30.695)',
+  liftReportFor(v2GoodReport, liftBattery(-60.426, 3.69393), 'no-edge').ok
+  && liftReportFor(v2GoodReport, liftBattery(-30.695, 3.00937), 'no-edge').ok);
+const v2OffRound = liftReportFor(v2GoodReport, liftBattery(-30.696, 3.00937), 'no-edge');
+check('v2 liftPct outside the implied 3-decimal range rejected (3.00937 cannot emit -30.696)',
+  !v2OffRound.ok && v2OffRound.errors.some(e => e.includes('liftPct')), JSON.stringify(v2OffRound.errors));
+const v2FalseSuspicious = liftReportFor(v2GoodReport, liftBattery(0.001, 2.30258), 'inconclusive');
+check('v2 false positive lift at the rounding boundary rejected (model 2.30258 raw lift <= 0.000438% rounds to 0 -> no-edge)',
+  !v2FalseSuspicious.ok && v2FalseSuspicious.errors.some(e => e.includes('liftPct')), JSON.stringify(v2FalseSuspicious.errors));
+check('v2 model 2.30258 with liftPct 0 (the publisher-rounded lift) accepted as no-edge',
+  liftReportFor(v2GoodReport, liftBattery(0, 2.30258), 'no-edge').ok
+  && liftReportFor(goodReport, liftBattery(0.001, 2.30258, 0.01, 'suspicious'), 'suspicious').ok);
+const skewBeyondDerived = liftReportFor(v2GoodReport, liftBattery(-60.416, 3.69393), 'no-edge');
+check('liftPct beyond the rounding range still rejected',
+  !skewBeyondDerived.ok && skewBeyondDerived.errors.some(e => e.includes('liftPct')),
+  JSON.stringify(skewBeyondDerived.errors));
+
+// Round-4/6 review: v2 mirrors the publisher's walk-forward cutoff exactly:
+// testSteps = max(0, drawsAnalyzed - 60), so the low-data/full-battery split
+// follows from the draws/steps relation rather than step count alone.
+const lowShape89 = { ...lowDataReport, drawsAnalyzed: 89, testSteps: 29 }; // 89 - 60 = 29 < 30 -> low-data
+check('v2 enforces testSteps = max(0, drawsAnalyzed - 60) and the 30-step battery cutoff; legacy stays tolerant',
+  validateReport({ ...lowShape89, reportVersion: 2 }).ok
+  && !validateReport({ ...lowShape89, reportVersion: 2, testSteps: 30 }).ok
+  && !validateReport({ ...lowShape89, reportVersion: 2, drawsAnalyzed: 90 }).ok // 90-60=30 != 29
+  && validateReport(lowShape89).ok
+  && validateReport(v2GoodReport).ok
+  && !validateReport({ ...goodReport, reportVersion: 2 }).ok // draws 470 vs steps 414 (needs 410)
+  && !validateReport({ ...goodReport, reportVersion: 2, testSteps: 1, drawsAnalyzed: 61 }).ok // full battery <30
+  && validateReport(v2Report({ steps: 30, draws: 90 })).ok
+  && !validateReport({ ...goodReport, reportVersion: 2, drawsAnalyzed: 90, testSteps: 29 }).ok,
+  JSON.stringify({
+    low30: validateReport({ ...lowShape89, reportVersion: 2, testSteps: 30 }).errors,
+    rel: validateReport({ ...goodReport, reportVersion: 2 }).errors,
+    full89: validateReport({ ...goodReport, reportVersion: 2, drawsAnalyzed: 90, testSteps: 29 }).errors,
+  }));
+
+// Round-4/5/6 review: the dependency-free Node harness cannot execute the
+// Python publisher, so pin the BH-q -> raw-float fdrQ -> strict verdict chain
+// at the source level (live publisher runs — full battery and low-data — are
+// recorded in the stage-b evidence; a CI Python-execution test would require
+// workflow changes outside this sweep).
+const publisherRulePattern = /qs = benjamini_hochberg\(raw_p\)\s+best_q = \{\}\s+for \(name, _k\), q in zip\(raw_meta, qs\):\s+best_q\[name\] = min\(best_q\.get\(name, 1\.0\), q\)\s+for entry in battery:\s+q = best_q\.get\(entry\["name"\], 1\.0\)\s+entry\["fdrQ"\] = float\(q\)\s+beats = entry\["liftPct"\] > 0\s+if not beats:\s+entry\["verdict"\] = "no-edge"\s+elif q < 0\.05:\s+entry\["verdict"\] = "suspicious"\s+else:\s+entry\["verdict"\] = "inconclusive"/;
+check('publisher flows BH q values straight from raw_p into fdrQ = float(q) and applies the strict q < 0.05 suspicious rule (source check)',
+  publisherRulePattern.test(reportPublisherSrc),
+  'signal_lab.py raw-q/verdict chain source check (live publisher runs covered outside the Node harness)');
+
+// Round-5/6 review: extreme finite metrics must never accept an arbitrary lift.
+const overflowLiftReport = liftReportFor(v2GoodReport, liftBattery(1, 2e306), 'inconclusive');
+check('extreme model loss (2e306) rejects the tuple instead of accepting any lift',
+  !overflowLiftReport.ok && overflowLiftReport.errors.some(e => e.includes('liftPct')),
+  JSON.stringify(overflowLiftReport.errors));
+
+// Round-5/6 review: v2 must require testSteps for BOTH shapes so omitting the
+// field cannot bypass the cutoff; legacy omission stays valid.
+const lowNoSteps = { ...lowDataReport, drawsAnalyzed: 400, reportVersion: 2 };
+delete lowNoSteps.testSteps;
+const fullNoSteps = { ...v2GoodReport };
+delete fullNoSteps.testSteps;
+const legacyLowNoSteps = { ...lowDataReport, drawsAnalyzed: 400 };
+delete legacyLowNoSteps.testSteps;
+check('v2 requires testSteps for both empty-battery and full-battery shapes; legacy omission stays valid',
+  !validateReport(lowNoSteps).ok && validateReport(lowNoSteps).errors.some(e => e.includes('testSteps'))
+  && !validateReport(fullNoSteps).ok && validateReport(fullNoSteps).errors.some(e => e.includes('testSteps'))
+  && validateReport(legacyLowNoSteps).ok,
+  JSON.stringify({ low: validateReport(lowNoSteps).errors, full: validateReport(fullNoSteps).errors, legacy: validateReport(legacyLowNoSteps).errors }));
+
+// Round-7 review: v2 requires on-grid publisher values (baseline 2.30259,
+// 5-decimal model loss capped by the 1e-12 probability floor, 3-decimal
+// liftPct) and checks liftPct against the rounding bucket with no slack into
+// the next decimal.
+const v2OffGridLift = liftReportFor(v2GoodReport, liftBattery(0.0004, 2.30258), 'inconclusive');
+const v2NextDecimal = liftReportFor(v2GoodReport, liftBattery(-77.614, 4.08973), 'no-edge');
+const v2InBucket = liftReportFor(v2GoodReport, liftBattery(-77.615, 4.08973), 'no-edge');
+check('v2 rejects off-grid liftPct (0.0004) and the next-decimal lift outside the bucket (4.08973 cannot emit -77.614), accepts -77.615',
+  !v2OffGridLift.ok && v2OffGridLift.errors.some(e => e.includes('liftPct'))
+  && !v2NextDecimal.ok && v2NextDecimal.errors.some(e => e.includes('liftPct'))
+  && v2InBucket.ok,
+  JSON.stringify({ offGrid: v2OffGridLift.errors, next: v2NextDecimal.errors, inBucket: v2InBucket.errors }));
+const v2MetricFor = (model, baseline, liftPct) => liftReportFor(v2GoodReport, V2_NAMES.map((name) => ({
+  ...liftRoundingEntry(liftPct, model, baseline), name,
+})), liftPct > 0 ? 'inconclusive' : 'no-edge');
+const badBaseline = v2MetricFor(2.30259, 2.3035, 0);
+const offGridModel = v2MetricFor(2.3025801, 2.30259, 0);
+const lossAboveFloor = v2MetricFor(30, 2.30259, -1202.883);
+check('v2 rejects publisher-impossible baseline (2.3035), off-grid model loss (2.3025801), and model loss above the 1e-12 floor cap (30)',
+  !badBaseline.ok && badBaseline.errors.some(e => e.includes('baseline'))
+  && !offGridModel.ok && offGridModel.errors.some(e => e.includes('model log-loss'))
+  && !lossAboveFloor.ok && lossAboveFloor.errors.some(e => e.includes('model log-loss'))
+  && validateReport({ ...goodReport, battery: V2_NAMES.map((name) => ({
+    ...liftRoundingEntry(-1202.883, 30, 2.30259), name })) }).ok,
+  JSON.stringify({ baseline: badBaseline.errors, offGrid: offGridModel.errors, floor: lossAboveFloor.errors }));
+
+// Round-7 review: isolate the cutoff from the draws/steps relation with an
+// empty battery whose (drawsAnalyzed, testSteps) = (90, 30) satisfies the
+// relation; only the <30-step cutoff can reject it.
+const emptyAtCutoff = validateReport({ ...lowDataReport, reportVersion: 2, drawsAnalyzed: 90, testSteps: 30 });
+check('v2 empty battery at (drawsAnalyzed, testSteps) = (90, 30) rejected by the cutoff alone',
+  !emptyAtCutoff.ok && emptyAtCutoff.errors.some(e => e.includes('fewer than 30 testSteps')),
+  JSON.stringify(emptyAtCutoff.errors));
+
+// Round-9 review: isolate the FULL-battery cutoff from the draws/steps
+// relation with a complete 3-model report at 89 draws / 29 steps (accuracy
+// 12/116 = 0.10345); only the ">= 30 testSteps" cutoff can reject it.
+const fullAt29 = v2Report({ steps: 29, draws: 89, hitsByModel: [[3, 3, 3, 3], [3, 3, 3, 3], [3, 3, 3, 3]] });
+check('v2 full battery at (drawsAnalyzed, testSteps) = (89, 29) rejected by the cutoff alone',
+  fullAt29.battery[0].accuracy === 0.10345
+  && !validateReport(fullAt29).ok
+  && validateReport(fullAt29).errors.some(e => e.includes('at least 30 testSteps'))
+  && !validateReport(fullAt29).errors.some(e => e.includes('must equal max(0, drawsAnalyzed - 60)')),
+  JSON.stringify(validateReport(fullAt29).errors));
+
+// Round-7/8 review: separate overflow probe with 1e307. The legacy path
+// exercises the arithmetic finiteness guard (tolerance overflows to Infinity);
+// the v2 path rejects earlier as an out-of-range model loss, so it is labelled
+// as that, not as an overflow guard test.
+const overflowLegacyReport = validateReport({ ...goodReport, battery: V2_NAMES.map((name) => ({
+  ...liftRoundingEntry(1, 1e307, 2.30259, 0.01, 'suspicious'), name })) });
+const overflowV2Report = v2MetricFor(1e307, 2.30259, 1);
+check('legacy overflowing lift range (model 1e307) rejects the tuple instead of accepting any lift',
+  !overflowLegacyReport.ok && overflowLegacyReport.errors.some(e => e.includes('liftPct')),
+  JSON.stringify(overflowLegacyReport.errors));
+check('v2 model loss far out of range (1e307) rejected as an out-of-range model-loss value',
+  !overflowV2Report.ok && overflowV2Report.errors.some(e => e.includes('model log-loss')),
+  JSON.stringify(overflowV2Report.errors));
+
+// Round-8 review: exact fixed-decimal round-trip so a tiny positive lift
+// (1e-10) cannot ride the tolerance into a positive lift.
+const v2TinyLift = liftReportFor(v2GoodReport, liftBattery(1e-10, 2.30259), 'inconclusive');
+check('v2 rejects a tiny off-grid lift (1e-10) that the tolerance would treat as zero while its sign yields positive lift',
+  !v2TinyLift.ok && v2TinyLift.errors.some(e => e.includes('liftPct')),
+  JSON.stringify(v2TinyLift.errors));
+
+// Round-8/9 review: v2 recomputes the publisher's BH q-value from
+// positionHits, so significance claims the hit counts cannot support are
+// rejected in both directions, and verdicts must follow the recomputed q.
+const withVerdict = (report, fdrQ, verdict) => ({
+  ...report,
+  battery: report.battery.map((e) => ({ ...e, fdrQ, verdict })),
+  overall: { verdict, note: '' },
+});
+const zeroHitPositive = v2Report({ steps: 30, draws: 90, overrides: { liftPct: 1, model: 2.27956 } });
+const zeroHitForged = validateReport(withVerdict(zeroHitPositive, 0.01, 'suspicious'));
+check('v2 rejects zero-hit report claiming q=0.01 suspicious (recomputed q = 1)',
+  validateReport(zeroHitPositive).ok && zeroHitPositive.battery[0].verdict === 'inconclusive'
+  && !zeroHitForged.ok && zeroHitForged.errors.some(e => e.includes('fdrQ does not match')),
+  JSON.stringify({ valid: validateReport(zeroHitPositive).errors, forged: zeroHitForged.errors }));
+const sevenHit = v2Report({ steps: 30, draws: 90, hitsByModel: [[7, 0, 0, 0], [7, 0, 0, 0], [7, 0, 0, 0]],
+  overrides: { liftPct: 1, model: 2.27956 } });
+const sevenHitForged = validateReport(withVerdict(sevenHit, 0.03, 'suspicious'));
+check('v2 rejects seven-hit models claiming q=0.03 suspicious (recomputed q = 0.103307 > 0.05), accepts real q inconclusive',
+  sevenHit.battery[0].fdrQ > 0.05 && Math.abs(sevenHit.battery[0].fdrQ - 0.10330715464763966) < 1e-9
+  && sevenHit.battery[0].verdict === 'inconclusive' && validateReport(sevenHit).ok
+  && !sevenHitForged.ok && sevenHitForged.errors.some(e => e.includes('fdrQ does not match')),
+  JSON.stringify({ fdrQ: sevenHit.battery[0].fdrQ, valid: validateReport(sevenHit).errors, forged: sevenHitForged.errors }));
+const perfectHit = v2Report({ steps: 30, draws: 90, hitsByModel: [[30, 30, 30, 30], [30, 30, 30, 30], [30, 30, 30, 30]],
+  overrides: { liftPct: 1, model: 2.27956 } });
+const perfectForged = validateReport(withVerdict(perfectHit, 1, 'inconclusive'));
+check('v2 rejects perfect-hit report claiming q=1 inconclusive (recomputed q ~ 1e-30), accepts real q suspicious',
+  perfectHit.battery[0].fdrQ < 1e-20 && perfectHit.battery[0].verdict === 'suspicious' && validateReport(perfectHit).ok
+  && !perfectForged.ok && perfectForged.errors.some(e => e.includes('fdrQ does not match')),
+  JSON.stringify({ fdrQ: perfectHit.battery[0].fdrQ, valid: validateReport(perfectHit).errors, forged: perfectForged.errors }));
+const hotHit = v2Report({ steps: 30, draws: 90, hitsByModel: [[12, 0, 0, 0], [12, 0, 0, 0], [12, 0, 0, 0]],
+  overrides: { liftPct: 1, model: 2.27956 } });
+const hotWrongVerdict = validateReport({
+  ...hotHit,
+  battery: hotHit.battery.map((e) => ({ ...e, verdict: 'inconclusive' })),
+  overall: { verdict: 'inconclusive', note: '' },
+});
+check('v2 accepts 12-hit (accuracy 0.1) 30-step models as q < 0.05 suspicious and rejects inconclusive verdicts there',
+  hotHit.battery[0].fdrQ < 0.05 && hotHit.battery[0].verdict === 'suspicious' && validateReport(hotHit).ok
+  && !hotWrongVerdict.ok && hotWrongVerdict.errors.some(e => e.includes('contradicts liftPct/fdrQ')),
+  JSON.stringify({ valid: validateReport(hotHit).errors, wrong: hotWrongVerdict.errors }));
+
+// Round-9/10 review: large-sample accuracy still checked; recomputed q stays
+// 1 for near-zero accuracy at 200001 steps, and CPython-verified ground truth
+// (computed with scripts/signal_lab.py's binomial_sf_ge + benjamini_hochberg)
+// covers non-trivial tails and multi-million-step precision.
+const largeStepsBattery = (fdrQ, verdict) => [
+  { ...goodReport.battery[0], name: 'frequency', metric: { metricName: 'log-loss', model: 2.27956, baseline: 2.30259 },
+    liftPct: 1, fdrQ, verdict, accuracy: 0.00001, chanceAccuracy: 0.1, positionHits: [8, 0, 0, 0] },
+  ...['markov', 'mlp'].map((name) => ({ ...goodReport.battery[0], name,
+    metric: { metricName: 'log-loss', model: 2.27956, baseline: 2.30259 },
+    liftPct: 1, fdrQ: 1, verdict: 'inconclusive', accuracy: 0, chanceAccuracy: 0.1, positionHits: [0, 0, 0, 0] })),
+];
+const largeStepsValid = validateReport({
+  ...goodReport, reportVersion: 2, drawsAnalyzed: 200061, testSteps: 200001,
+  battery: largeStepsBattery(1, 'inconclusive'),
+  overall: { verdict: 'inconclusive', note: '' },
+});
+const largeStepsForged = validateReport({
+  ...goodReport, reportVersion: 2, drawsAnalyzed: 200061, testSteps: 200001,
+  battery: largeStepsBattery(0.01, 'suspicious'),
+  overall: { verdict: 'suspicious', note: '' },
+});
+check('v2 at 200001 steps accepts accuracy 0.00001 with q=1 and rejects a claimed q=0.01 suspicious (no tail fallback)',
+  largeStepsValid.ok && !largeStepsForged.ok && largeStepsForged.errors.some(e => e.includes('fdrQ does not match')),
+  JSON.stringify({ valid: largeStepsValid.errors, forged: largeStepsForged.errors }));
+const cpythonLargeBattery = (hits, accuracy, model, liftPct, fdrQ, verdict) => V2_NAMES.map((name) => ({
+  ...goodReport.battery[0], name,
+  metric: { metricName: 'log-loss', model, baseline: 2.30259 },
+  liftPct, fdrQ, verdict, accuracy, chanceAccuracy: 0.1, positionHits: [...hits],
+}));
+// CPython (stabilized publisher): p(20420; 200001, 0.1) = 0.0009123298820693119, BH q = 0.0036493195282772477.
+const bigTailReport = {
+  ...goodReport, reportVersion: 2, drawsAnalyzed: 200061, testSteps: 200001,
+  battery: cpythonLargeBattery([20420, 0, 0, 0], 0.02552, 2.27956, 1, 0.0036493195282772477, 'suspicious'),
+  overall: { verdict: 'suspicious', note: '' },
+};
+const bigTailForged = validateReport({
+  ...bigTailReport,
+  battery: bigTailReport.battery.map((e) => ({ ...e, fdrQ: 0.0037 })),
+});
+check('v2 at 200001 steps near-mode hits matches CPython BH q (0.0036493...) and rejects a drifted q claim',
+  validateReport(bigTailReport).ok && !bigTailForged.ok
+  && bigTailForged.errors.some(e => e.includes('fdrQ does not match')),
+  JSON.stringify({ valid: validateReport(bigTailReport).errors, forged: bigTailForged.errors }));
+// CPython (stabilized publisher): p(300008; 3000000, 0.1) = 0.4941396281438494 for all 12 tests, so q = p.
+const threeMillionReport = {
+  ...goodReport, reportVersion: 2, drawsAnalyzed: 3000060, testSteps: 3000000,
+  battery: cpythonLargeBattery([300008, 300008, 300008, 300008], 0.1, 2.30259, 0, 0.4941396281438493, 'no-edge'),
+  overall: { verdict: 'no-edge', note: '' },
+};
+const threeMillionDrift = validateReport({
+  ...threeMillionReport,
+  battery: threeMillionReport.battery.map((e) => ({ ...e, fdrQ: 0.4941406 })),
+});
+check('v2 at 3000000 steps matches CPython q (0.49413963...) within tolerance and rejects a 1e-6 drift',
+  validateReport(threeMillionReport).ok && !threeMillionDrift.ok
+  && threeMillionDrift.errors.some(e => e.includes('fdrQ does not match')),
+  JSON.stringify({ valid: validateReport(threeMillionReport).errors, forged: threeMillionDrift.errors }));
+// Round-11 review: the old lgamma-based publisher drifted beyond the
+// validator tolerance at ~5M steps; with the stabilized tail both agree.
+// CPython (KL publisher), steps 5000000: every model q = 0.6174180906529615, accuracy 0.10002.
+const fiveMillionHits = [[500008, 500100, 499800, 500500], [500009, 500102, 499800, 500500], [500008, 500100, 499801, 500500]];
+const fiveMillionReport = {
+  ...goodReport, reportVersion: 2, drawsAnalyzed: 5000060, testSteps: 5000000,
+  battery: V2_NAMES.map((name, i) => ({
+    ...goodReport.battery[0], name,
+    metric: { metricName: 'log-loss', model: 2.30259, baseline: 2.30259 },
+    liftPct: 0, fdrQ: 0.6174180906529615, verdict: 'no-edge',
+    accuracy: 0.10002, chanceAccuracy: 0.1, positionHits: fiveMillionHits[i],
+  })),
+  overall: { verdict: 'no-edge', note: '' },
+};
+const fiveMillionForged = validateReport({
+  ...fiveMillionReport,
+  battery: fiveMillionReport.battery.map((e) => ({ ...e, fdrQ: 0.61742 })),
+});
+check('v2 at 5000000 steps matches the stabilized publisher q (0.61741809...) and rejects a drifted claim',
+  validateReport(fiveMillionReport).ok && !fiveMillionForged.ok
+  && fiveMillionForged.errors.some(e => e.includes('fdrQ does not match')),
+  JSON.stringify({ valid: validateReport(fiveMillionReport).errors, forged: fiveMillionForged.errors }));
+// Round-12 review: the KL-form log pmf removes the 2e8+ publisher/validator
+// drift. CPython (KL publisher), steps 500000000, hits [50017441 x4] each,
+// models 2.25/2.26/2.27, lifts 2.284/1.849/1.415 (positive -> suspicious):
+// every model q = 0.004664424728641893, accuracy 0.10003.
+const fiveHundredMillionReport = {
+  ...goodReport, reportVersion: 2, drawsAnalyzed: 500000060, testSteps: 500000000,
+  battery: [
+    [2.25, 2.284], [2.26, 1.849], [2.27, 1.415],
+  ].map(([model, liftPct], i) => ({
+    ...cpythonLargeBattery([50017441, 50017441, 50017441, 50017441], 0.10003, model, liftPct, 0.004664424728641893, 'suspicious')[i],
+    liftPct,
+  })),
+  overall: { verdict: 'suspicious', note: '' },
+};
+const fiveHundredMillionDrift = validateReport({
+  ...fiveHundredMillionReport,
+  battery: fiveHundredMillionReport.battery.map((e) => ({ ...e, fdrQ: 0.0046644249 })),
+});
+check('v2 at 500000000 steps matches the KL publisher q (0.0046644247...) and rejects a 1.7e-10 drifted claim',
+  validateReport(fiveHundredMillionReport).ok && !fiveHundredMillionDrift.ok
+  && fiveHundredMillionDrift.errors.some(e => e.includes('fdrQ does not match')),
+  JSON.stringify({ valid: validateReport(fiveHundredMillionReport).errors, forged: fiveHundredMillionDrift.errors }));
+
+// Round-11/12 review: far-tail terms underflow to 0 relative to the mode; the
+// early-break guard must stop on a zero term (otherwise these loop to n), and
+// absurd step counts are rejected up front by the supported maximum.
+const farTailUpReport = {
+  ...goodReport, reportVersion: 2, drawsAnalyzed: 100000060, testSteps: 100000000,
+  battery: cpythonLargeBattery([50000000, 50000000, 50000000, 50000000], 0.5, 2.30259, 0, 0, 'no-edge'),
+  overall: { verdict: 'no-edge', note: '' },
+};
+const farTailDownReport = {
+  ...goodReport, reportVersion: 2, drawsAnalyzed: 900000060, testSteps: 900000000,
+  battery: cpythonLargeBattery([9000000, 9000000, 9000000, 9000000], 0.01, 2.30259, 0, 1, 'no-edge'),
+  overall: { verdict: 'no-edge', note: '' },
+};
+check('v2 validators terminate promptly on underflowing far tails (1e8 steps up-tail q=0; 9e8 steps down-tail q=1)',
+  validateReport(farTailUpReport).ok && validateReport(farTailDownReport).ok,
+  JSON.stringify({ up: validateReport(farTailUpReport).errors, down: validateReport(farTailDownReport).errors }));
+const absurdSteps = validateReport({
+  ...goodReport, reportVersion: 2, drawsAnalyzed: 1e12 + 60, testSteps: 1e12,
+  battery: cpythonLargeBattery([50000000, 50000000, 50000000, 50000000], 0.5, 2.30259, 0, 0, 'no-edge'),
+  overall: { verdict: 'no-edge', note: '' },
+});
+check('v2 rejects testSteps above the supported maximum (1e12) without running tail loops',
+  !absurdSteps.ok && absurdSteps.errors.some(e => e.includes('exceeds the supported maximum')),
+  JSON.stringify(absurdSteps.errors));
+
+// Round-12 review: malformed battery arrays must return {ok:false}, never throw.
+const malformedBatteryCases = [
+  ['null entry followed by valid entries', [null, v2GoodReport.battery[1], v2GoodReport.battery[2]]],
+  ['invalid first verdict then valid entries', [{ ...v2GoodReport.battery[0], verdict: 'bogus' }, v2GoodReport.battery[1], v2GoodReport.battery[2]]],
+  ['sparse null middle entry', [v2GoodReport.battery[0], null, v2GoodReport.battery[2]]],
+];
+let malformedThrows = 0;
+const malformedResults = malformedBatteryCases.map(([, battery]) => {
+  try {
+    return validateReport({ ...v2GoodReport, battery });
+  } catch (err) {
+    malformedThrows += 1;
+    return { ok: true, errors: [String(err)] };
+  }
+});
+check('validateReport returns {ok:false} (never throws) on malformed battery arrays',
+  malformedThrows === 0 && malformedResults.every((r) => !r.ok && r.errors.length > 0),
+  JSON.stringify({ malformedThrows, results: malformedResults.map((r) => r.errors.slice(0, 2)) }));
+
+// Round-13 review: a JSON-malformed model name (object with poisoned
+// toString) must be rejected, never thrown from the BH error message.
+const poisonedNameV2 = {
+  ...v2Report({ steps: 30, draws: 90 }),
+  battery: v2Report({ steps: 30, draws: 90 }).battery.map((e, i) => (i === 0 ? { ...e, name: { toString: 1 } } : e)),
+};
+let poisonedThrow = null;
+let poisonedResult = null;
+try {
+  poisonedResult = validateReport(poisonedNameV2);
+} catch (err) {
+  poisonedThrow = String(err);
+}
+check('v2 rejects JSON-malformed battery entry name ({toString: 1}) without throwing',
+  poisonedThrow === null && poisonedResult && !poisonedResult.ok
+  && poisonedResult.errors.some(e => e.toLowerCase().includes('name')),
+  JSON.stringify({ poisonedThrow, result: poisonedResult && poisonedResult.errors.slice(0, 3) }));
+// Round-13 review: the q tolerance is tightened to 1e-12 + 1e-10*|q| (JS and
+// Python agree to ~1e-11 relative at 1e9 steps); a 1e-11 absolute drift at
+// the 5e8-step fixture is rejected although the old 1e-8 relative tolerance
+// would have accepted it.
+const tightDrift = validateReport({
+  ...fiveHundredMillionReport,
+  battery: fiveHundredMillionReport.battery.map((e) => ({ ...e, fdrQ: e.fdrQ + 1e-11 })),
+});
+check('v2 rejects a 1e-11 absolute fdrQ drift at the 5e8-step fixture (tightened tolerance 1e-12 + 1e-10*q)',
+  !tightDrift.ok && tightDrift.errors.some(e => e.includes('fdrQ does not match')),
+  JSON.stringify(tightDrift.errors.slice(0, 2)));
+
+// Round-8/9/10 review: accuracy must be round(hits / (4 * testSteps), 5) on
+// the 5-decimal grid, rounding the binary double with Python's half-even rule.
+const accuracyMismatch = validateReport({
+  ...zeroHitPositive,
+  battery: zeroHitPositive.battery.map((e) => ({ ...e, accuracy: 0.0996 })),
+});
+check('v2 rejects an accuracy that differs from round(hits / (4 * testSteps), 5)',
+  !accuracyMismatch.ok && accuracyMismatch.errors.some(e => e.includes('accuracy must equal round')),
+  JSON.stringify(accuracyMismatch.errors));
+const tenthReport = v2Report({ steps: 30, draws: 90, hitsByModel: [[3, 3, 3, 3], [3, 3, 3, 3], [3, 3, 3, 3]] });
+const tenthOffGrid = validateReport({
+  ...tenthReport,
+  battery: tenthReport.battery.map((e) => ({ ...e, accuracy: 0.100004 })),
+});
+const zeroOffGrid = validateReport({
+  ...zeroHitPositive,
+  battery: zeroHitPositive.battery.map((e) => ({ ...e, accuracy: 0.000004 })),
+});
+check('v2 5-decimal grid check isolates on-grid accuracy: 0.100004 (window of 0.1) and 0.000004 (window of 0) rejected',
+  tenthReport.battery[0].accuracy === 0.1 && validateReport(tenthReport).ok
+  && !tenthOffGrid.ok && tenthOffGrid.errors.some(e => e.includes('accuracy must equal round'))
+  && !zeroOffGrid.ok && zeroOffGrid.errors.some(e => e.includes('accuracy must equal round')),
+  JSON.stringify({ tenth: validateReport(tenthReport).errors, tenthOff: tenthOffGrid.errors, zeroOff: zeroOffGrid.errors }));
+const tieReport = v2Report({ steps: 32, draws: 92, hitsByModel: [[2, 0, 0, 0], [2, 0, 0, 0], [2, 0, 0, 0]] });
+const tieForged = validateReport({
+  ...tieReport,
+  battery: tieReport.battery.map((e) => ({ ...e, accuracy: 0.01563 })),
+});
+check('v2 accuracy binary-exact half-even tie: 2/128 = 0.015625 -> 0.01562 accepted, odd 0.01563 rejected',
+  tieReport.battery[0].accuracy === 0.01562 && validateReport(tieReport).ok
+  && !tieForged.ok && tieForged.errors.some(e => e.includes('accuracy must equal round')),
+  JSON.stringify({ accuracy: tieReport.battery[0].accuracy, valid: validateReport(tieReport).errors, forged: tieForged.errors }));
+// CPython round(1/320, 5) = 0.00313 and round(3/320, 5) = 0.00937: the
+// doubles sit just off the decimal half-ties, so the validator must follow
+// the binary value, not rational half-even.
+const tieNonPowReport = v2Report({ steps: 80, draws: 140, hitsByModel: [[1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0]] });
+const tieNonPowForged = validateReport({
+  ...tieNonPowReport,
+  battery: tieNonPowReport.battery.map((e) => ({ ...e, accuracy: 0.00312 })),
+});
+const tieNonPow3Report = v2Report({ steps: 80, draws: 140, hitsByModel: [[3, 0, 0, 0], [3, 0, 0, 0], [3, 0, 0, 0]] });
+const tieNonPow3Forged = validateReport({
+  ...tieNonPow3Report,
+  battery: tieNonPow3Report.battery.map((e) => ({ ...e, accuracy: 0.00938 })),
+});
+check('v2 accuracy non-power-of-two half-ties follow CPython binary rounding: 1/320 -> 0.00313 (not 0.00312), 3/320 -> 0.00937 (not 0.00938)',
+  tieNonPowReport.battery[0].accuracy === 0.00313 && validateReport(tieNonPowReport).ok
+  && !tieNonPowForged.ok && tieNonPowForged.errors.some(e => e.includes('accuracy must equal round'))
+  && tieNonPow3Report.battery[0].accuracy === 0.00937 && validateReport(tieNonPow3Report).ok
+  && !tieNonPow3Forged.ok && tieNonPow3Forged.errors.some(e => e.includes('accuracy must equal round')),
+  JSON.stringify({ acc1: tieNonPowReport.battery[0].accuracy, acc3: tieNonPow3Report.battery[0].accuracy,
+    forged1: tieNonPowForged.errors, forged3: tieNonPow3Forged.errors }));
+
+// Round-8/9 review: positionHits must be four integers within 0..testSteps.
+for (const [bad, label] of [
+  [[0, 0, 0], 'length 3'],
+  [[-1, 0, 0, 0], 'negative'],
+  [[415, 0, 0, 0], 'above testSteps'],
+  [[0.5, 0, 0, 0], 'fractional'],
+  ['0,0,0,0', 'string'],
+]) {
+  const result = validateReport({
+    ...v2GoodReport,
+    battery: v2GoodReport.battery.map((e, i) => (i === 0 ? { ...e, positionHits: bad } : e)),
+  });
+  check(`v2 rejects malformed positionHits (${label})`,
+    !result.ok && result.errors.some(e => e.includes('positionHits')), JSON.stringify(result.errors));
+}
+
+// Round-8 nice-to-have: Frequency/Markov Laplace smoothing floors model loss
+// at round(-ln(151/160), 5) = 0.05789; MLP is unbounded below.
+const smoothedZeroModel = liftReportFor(v2GoodReport, V2_NAMES.map((name) => ({
+  ...liftRoundingEntry(100, 0), name,
+})), 'inconclusive');
+const mlpOnlyZeroModel = liftReportFor(v2GoodReport, V2_NAMES.map((name) => ({
+  ...liftRoundingEntry(name === 'mlp' ? 100 : 0, name === 'mlp' ? 0 : 2.30259,
+    2.30259, 1, name === 'mlp' ? 'inconclusive' : 'no-edge'), name,
+})), 'no-edge');
+check('v2 rejects model loss 0 for smoothed models (frequency/markov) but accepts it for mlp',
+  !smoothedZeroModel.ok && smoothedZeroModel.errors.some(e => e.includes('smoothing bounds'))
+  && mlpOnlyZeroModel.ok,
+  JSON.stringify({ smoothed: smoothedZeroModel.errors, mlp: mlpOnlyZeroModel.errors }));
+// Round-11 review: smoothing also caps published loss at round(ln 160, 5) = 5.07517.
+const smoothedMaxReport = v2MetricFor(5.07517, 2.30259, -120.412);
+const smoothedOverMax = v2MetricFor(5.07518, 2.30259, -120.412);
+check('v2 accepts smoothed model loss at the 5.07517 cap and rejects 5.07518',
+  smoothedMaxReport.ok
+  && !smoothedOverMax.ok && smoothedOverMax.errors.some(e => e.includes('smoothing bounds'))
+  && smoothedOverMax.errors.length === 2, // frequency + markov only; lift remains valid
+  JSON.stringify({ cap: smoothedMaxReport.errors, over: smoothedOverMax.errors }));
+const accuracyAbsent = validateReport({ ...goodReport, reportVersion: 2, drawsAnalyzed: 90, testSteps: 30 });
+check('v2 rejects missing accuracy/chanceAccuracy and positionHits; legacy still passes',
+  !accuracyAbsent.ok && accuracyAbsent.errors.some(e => e.includes('accuracy'))
+  && accuracyAbsent.errors.some(e => e.includes('positionHits'))
+  && validateReport(goodReport).ok,
+  JSON.stringify(accuracyAbsent.errors));
+
+// Round-8/9 review: the raw-q source check must also catch a late re-rounding
+// (any fdrQ assignment or keyword write after the single raw assignment).
+const publisherCodeOnly = reportPublisherSrc.replace(/#[^\n]*/g, '');
+const fdrQAssignments = publisherCodeOnly.match(/[A-Za-z_]\w*\[["']fdrQ["']\]\s*=|\bfdrQ\s*=(?!=)/g) || [];
+const fdrQKeyLiterals = publisherCodeOnly.match(/["']fdrQ["']\s*:/g) || [];
+check('publisher assigns fdrQ exactly once (raw float), never re-rounds it, and serializes the report right after verdicts (source check)',
+  fdrQAssignments.length === 1
+  && fdrQKeyLiterals.length === 1 // only the placeholder "fdrQ": 1.0 literal; no rebuilt report dict
+  && !/round\([^)\n]*fdrQ/.test(publisherCodeOnly)
+  && /overall = "no-edge"\s+if any\(e\["verdict"\] == "suspicious" for e in battery\)/.test(publisherCodeOnly)
+  && /json\.dump\(report, f, indent=2\)/.test(publisherCodeOnly),
+  `${fdrQAssignments.length} fdrQ assignments: ${JSON.stringify(fdrQAssignments)}`);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {

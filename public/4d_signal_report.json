@@ -1,5 +1,6 @@
 {
-  "generatedAt": "2026-12-29T17:06:39Z",
+  "generatedAt": "2026-12-30T17:54:41Z",
+  "reportVersion": 2,
   "drawsAnalyzed": 483,
   "sweepDaysExcluded": "schema flag; excluded by loader",
   "trainWindow": 150,
@@ -16,11 +17,17 @@
       },
       "liftPct": -1.481,
       "accuracy": 0.09338,
+      "positionHits": [
+        42,
+        38,
+        42,
+        36
+      ],
       "chanceAccuracy": 0.1,
       "calibration": {
         "ece": 0.04407
       },
-      "fdrQ": 0.94477,
+      "fdrQ": 0.9447715283105288,
       "verdict": "no-edge"
     },
     {
@@ -34,11 +41,17 @@
       },
       "liftPct": -5.235,
       "accuracy": 0.08865,
+      "positionHits": [
+        32,
+        38,
+        44,
+        36
+      ],
       "chanceAccuracy": 0.1,
       "calibration": {
         "ece": 0.09469
       },
-      "fdrQ": 0.94477,
+      "fdrQ": 0.9447715283105288,
       "verdict": "no-edge"
     },
     {
@@ -52,11 +65,17 @@
       },
       "liftPct": -1.018,
       "accuracy": 0.09693,
+      "positionHits": [
+        43,
+        46,
+        37,
+        38
+      ],
       "chanceAccuracy": 0.1,
       "calibration": {
         "ece": 0.03999
       },
-      "fdrQ": 0.94477,
+      "fdrQ": 0.9447715283105288,
       "verdict": "no-edge"
     }
   ],
