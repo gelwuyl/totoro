@@ -15,6 +15,8 @@
 //     baseline: 'uniform',        // mandatory comparison
 //     metric: { model: x, baseline: y, metricName },   // log-loss / accuracy
 //     liftPct,                    // model vs baseline, negative = worse
+//     accuracy, chanceAccuracy,   // v2: round(hits / (4 * testSteps), 5), 0.1
+//     positionHits,               // v2: four per-position hit counts (0..testSteps)
 //     calibration: { ece, bins: [{ bin, predicted, observed, n }] },
 //     fdrQ,                       // Benjamini-Hochberg q-value
 //     verdict                     // 'no-edge' | 'inconclusive' | 'suspicious'
@@ -63,7 +65,6 @@ const logBinomPmf = (k, n, p) => logGamma(n + 1) - logGamma(k + 1) - logGamma(n 
 const binomialSfAtLeast = (k, n, p) => {
   if (k <= 0) return 1;
   if (k > n) return 0;
-  if (n > 200000) return Math.exp(logBinomPmf(k, n, p));
   const mode = Math.min(n, Math.floor((n + 1) * p));
   const logMax = logBinomPmf(mode, n, p);
   if (k > mode) {
@@ -86,6 +87,40 @@ const binomialSfAtLeast = (k, n, p) => {
     logT += Math.log(i / (n - i + 1)) + Math.log((1 - p) / p);
   }
   return Math.max(0, 1 - Math.exp(logMax) * tail);
+};
+
+const bigGcd = (a, b) => {
+  let x = a;
+  let y = b;
+  while (y !== 0n) { const t = x % y; x = y; y = t; }
+  return x;
+};
+// Python round(hits / totalN, 5): ties round to the even fifth decimal when
+// the double is exactly the rational (reduced denominator a power of two);
+// otherwise the double sits just off the tie and rounds to its nearer side.
+const matchesPythonRound5 = (accuracy, hits, totalN) => {
+  if (!Number.isFinite(accuracy) || accuracy < 0 || accuracy > 1) return false;
+  if (!onDecimalGrid(accuracy, 5)) return false;
+  const units = BigInt(Math.round(accuracy * 1e5));
+  const num = BigInt(hits) * 100000n;
+  const den = BigInt(totalN);
+  const q0 = num / den;
+  const rem = num - q0 * den;
+  const twice = rem * 2n;
+  let expected;
+  if (twice < den) expected = q0;
+  else if (twice > den) expected = q0 + 1n;
+  else {
+    const reducedDen = den / bigGcd(BigInt(hits), den);
+    if ((reducedDen & (reducedDen - 1n)) === 0n) {
+      expected = (q0 % 2n === 0n) ? q0 : q0 + 1n;
+    } else {
+      const x = hits / totalN;
+      const tie = (2 * Number(q0) + 1) / 200000;
+      expected = x === tie ? ((q0 % 2n === 0n) ? q0 : q0 + 1n) : (x > tie ? q0 + 1n : q0);
+    }
+  }
+  return expected === units;
 };
 
 // The publisher always emits these three models (3 models x 4 digit positions).
@@ -125,6 +160,7 @@ export function validateReport(report) {
   let verdictsAllValid = battery.length > 0;
   const v2Steps = !legacyReport && Number.isSafeInteger(report.testSteps) && report.testSteps > 0
     ? report.testSteps : null;
+  const v2Hits = [];
   for (const [i, b] of battery.entries()) {
     if (!b || typeof b !== 'object' || Array.isArray(b)) {
       errors.push(`battery[${i}] is not an object`);
@@ -209,29 +245,52 @@ export function validateReport(report) {
         `battery[${i}] ${label}: verdict ${b.verdict} contradicts liftPct/fdrQ (expected ${allowed.join(' or ')})`);
     }
     if (v2Steps !== null) {
-      // The publisher emits accuracy = round(hits / (4 * testSteps), 5) with
-      // chanceAccuracy 0.1, and its BH q-value can never fall below the
-      // binomial tail P(X >= k | testSteps, 0.1) for the model's pooled hit
-      // count k (each position's p >= tail for k <= pooled hits, and BH q
-      // >= the model's smallest p). With zero hits that tail is 1, so a
-      // zero-hit model cannot claim q < 0.05 / suspicious.
+      // The publisher emits positionHits (four per-position hit counts) and
+      // accuracy = round(sum(positionHits) / (4 * testSteps), 5) with
+      // chanceAccuracy 0.1; the BH q-value is recomputed from these counts
+      // below so impossible significance claims are rejected.
+      const ph = b.positionHits;
+      const phOk = Array.isArray(ph) && ph.length === 4
+        && ph.every((h) => Number.isSafeInteger(h) && h >= 0 && h <= v2Steps);
+      need(phOk, `battery[${i}] ${label}: v2 positionHits must be four integers in 0..testSteps`);
       const accOk = Number.isFinite(b.accuracy) && b.accuracy >= 0 && b.accuracy <= 1
         && b.chanceAccuracy === 0.1;
       need(accOk, `battery[${i}] ${label}: v2 accuracy/chanceAccuracy missing/invalid`);
-      let hitsMin = null;
-      if (accOk) {
-        const totalN = 4 * v2Steps;
-        const lo = Math.max(0, Math.ceil((b.accuracy - 0.000005) * totalN - 1e-9));
-        for (let h = lo; h <= Math.min(totalN, lo + 2); h += 1) {
-          if (Math.abs(b.accuracy - h / totalN) <= 0.000005 + 1e-9) { hitsMin = h; break; }
-        }
-        need(hitsMin !== null,
-          `battery[${i}] ${label}: v2 accuracy must be round(hits / (4 * testSteps), 5) for a whole hit count`);
+      if (accOk && phOk) {
+        const hits = ph.reduce((a, h) => a + h, 0);
+        need(matchesPythonRound5(b.accuracy, hits, 4 * v2Steps),
+          `battery[${i}] ${label}: v2 accuracy must equal round(hits / (4 * testSteps), 5)`);
       }
-      if (hitsMin !== null && qOk) {
-        const qFloor = binomialSfAtLeast(hitsMin, v2Steps, 0.1);
-        need(Number.isFinite(qFloor) && b.fdrQ + 1e-9 >= qFloor,
-          `battery[${i}] ${label}: fdrQ below the binomial lower bound implied by its accuracy (${hitsMin} hits in ${v2Steps} steps)`);
+      v2Hits[i] = phOk ? [...ph] : null;
+    }
+  }
+  if (v2Steps !== null && battery.length > 0 && v2Hits.length === battery.length
+    && v2Hits.every((h) => Array.isArray(h))) {
+    // Recompute the publisher's exact statistics from positionHits: per-
+    // position binomial tail p vs chance (p = 0.1), BH across the 12
+    // model x position tests, and best (min) q per model.
+    const tests = [];
+    v2Hits.forEach((hits, mi) => hits.forEach((k) => {
+      tests.push({ mi, p: binomialSfAtLeast(k, v2Steps, 0.1) });
+    }));
+    const m = tests.length;
+    const order = tests.map((_, idx) => idx).sort((a, b) => tests[a].p - tests[b].p || a - b);
+    const bestQ = new Array(battery.length).fill(1);
+    let prevQ = 1;
+    for (let rank = 1; rank <= m; rank += 1) {
+      const idx = order[m - rank];
+      const r = m - rank + 1;
+      const q = Math.min(prevQ, tests[idx].p * m / r);
+      prevQ = q;
+      bestQ[tests[idx].mi] = Math.min(bestQ[tests[idx].mi], q);
+    }
+    for (const [i, b] of battery.entries()) {
+      const qOk = Number.isFinite(b.fdrQ) && b.fdrQ >= 0 && b.fdrQ <= 1;
+      const expected = bestQ[i];
+      if (qOk && Number.isFinite(expected)) {
+        const tol = 1e-12 + 1e-8 * Math.abs(expected);
+        need(Math.abs(b.fdrQ - expected) <= tol,
+          `battery[${i}] ${b ? b.name : '?'}: fdrQ does not match the BH q-value recomputed from positionHits (expected ${expected})`);
       }
     }
   }

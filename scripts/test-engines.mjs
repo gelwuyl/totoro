@@ -4394,24 +4394,18 @@ check('T6 parse4dCsv counts duplicate draw numbers and skipped rows (bad sweep f
 // ===========================================================================
 console.log('\n== Deferred-minors report versioning (Stage B exit extension) ==');
 
-// Literal rounded log-losses give 1% positive lift, independent of the
-// validator's lift calculation. Keep the complete three-model report shape.
-const versionedVerdictReport = (fdrQ, verdict) => ({
+// Unversioned (legacy) report with literal rounded log-loss giving 1% positive
+// lift, independent of the validator's lift calculation. Keep the complete
+// three-model report shape.
+const legacyVerdictReport = (fdrQ, verdict) => ({
   ...goodReport,
-  reportVersion: 2,
-  drawsAnalyzed: 474, // publisher-consistent: testSteps 414 = 474 - 60
   battery: goodReport.battery.map((entry) => ({
     ...entry,
     metric: { metricName: 'log-loss', model: 2.27956, baseline: 2.30259 },
     liftPct: 1, fdrQ, verdict,
-    accuracy: 0.10024, chanceAccuracy: 0.1, // 166 hits / 1656 predictions at 414 steps
   })),
   overall: { verdict, note: '' },
 });
-const currentBoundarySuspicious = validateReport(versionedVerdictReport(0.05, 'suspicious'));
-check('v2 positive lift at q=0.05 rejects suspicious',
-  !currentBoundarySuspicious.ok && currentBoundarySuspicious.errors.some(e => e.includes('contradicts liftPct/fdrQ')),
-  JSON.stringify(currentBoundarySuspicious));
 
 const unsupportedVersion = validateReport({ ...goodReport, reportVersion: 3 });
 check('unsupported reportVersion 3 rejected with a version error',
@@ -4428,58 +4422,133 @@ check('committed Edge Tester report validates as reportVersion 2',
   publishedVersionCheck.ok && publishedReport.reportVersion === 2,
   JSON.stringify({ reportVersion: publishedReport.reportVersion, ...publishedVersionCheck }));
 
+// Legacy v1 keeps the exact-0.05 allowance: at the rounded q boundary either
+// suspicious or inconclusive is allowed for positive lift; away from it the
+// usual strict rule applies.
 for (const [fdrQ, verdict, expectedOk] of [
   [0.05, 'inconclusive', true],
+  [0.05, 'suspicious', true],
   [0.049999999999999996, 'suspicious', true],
-  [0.05000000000000001, 'inconclusive', true],
   [0.049999999999999996, 'inconclusive', false],
+  [0.05000000000000001, 'inconclusive', true],
   [0.05000000000000001, 'suspicious', false],
   [0.05, 'no-edge', false],
 ]) {
-  const result = validateReport(versionedVerdictReport(fdrQ, verdict));
-  check(`v2 positive lift at q=${fdrQ} ${expectedOk ? 'accepts' : 'rejects'} ${verdict}`,
+  const result = validateReport(legacyVerdictReport(fdrQ, verdict));
+  check(`unversioned legacy positive lift at q=${fdrQ} ${expectedOk ? 'accepts' : 'rejects'} ${verdict}`,
     result.ok === expectedOk && (expectedOk || result.errors.some(e => e.includes('contradicts liftPct/fdrQ'))),
     JSON.stringify(result));
 }
-for (const verdict of ['suspicious', 'inconclusive']) {
-  const legacy = versionedVerdictReport(0.05, verdict);
-  delete legacy.reportVersion;
-  const result = validateReport(legacy);
-  check(`unversioned legacy positive lift at q=0.05 accepts ${verdict}`, result.ok, JSON.stringify(result));
-}
-for (const reportVersion of [1, '2', null, true, {}, []]) {
+for (const [reportVersion, label] of [[1, 'number 1'], ['2', 'string'], [null, 'null'], [true, 'boolean'], [{}, 'object'], [[], 'array']]) {
   const result = validateReport({ ...goodReport, reportVersion });
-  check(`unsupported reportVersion ${JSON.stringify(reportVersion)} rejected with a version error`,
+  check(`unsupported reportVersion ${label} rejected with a version error`,
     !result.ok && result.errors.some(e => e.includes('unsupported reportVersion')),
     JSON.stringify(result));
 }
-// v2 requires the publisher's accuracy fields: round(hits / (4 * testSteps), 5).
-const v2WithAccuracy = (base, steps, accuracy) => ({
-  ...base,
-  testSteps: steps,
-  battery: base.battery.map((entry) => ({ ...entry, accuracy, chanceAccuracy: 0.1 })),
-});
-const v2GoodReport = v2WithAccuracy(
-  { ...goodReport, reportVersion: 2, drawsAnalyzed: 474 }, // testSteps 414 = 474 - 60
-  414, 0.10024); // 166 hits / 1656 predictions
-for (const [format, base] of [['v2', v2GoodReport], ['legacy', goodReport]]) {
-  for (const [liftPct, model] of [[0, 2.30259], [-1, 2.32562]]) {
-    for (const verdict of ['no-edge', 'suspicious', 'inconclusive']) {
-      const result = validateReport({
-        ...base,
-        battery: base.battery.map((entry) => ({
-          ...entry,
-          metric: { metricName: 'log-loss', model, baseline: 2.30259 },
-          liftPct, fdrQ: 0.05, verdict,
-        })),
-        overall: { verdict, note: '' },
-      });
-      check(`${format} lift=${liftPct} at q=0.05 ${verdict === 'no-edge' ? 'accepts' : 'rejects'} ${verdict}`,
-        result.ok === (verdict === 'no-edge')
-        && (verdict === 'no-edge' || result.errors.some(e => e.includes('contradicts liftPct/fdrQ'))),
-        JSON.stringify(result));
-    }
+
+// Independent reference for the publisher's published statistics from
+// per-position hit counts: binomial tail by direct probability recurrence
+// (distinct from the validator's log-space implementation) and BH across the
+// 12 model x position tests.
+const refBinomTail = (k, n, p = 0.1) => {
+  if (k <= 0) return 1;
+  if (k > n) return 0;
+  let pmf = Math.pow(1 - p, n);
+  for (let i = 1; i <= k; i += 1) pmf *= ((n - i + 1) / i) * (p / (1 - p));
+  let tail = pmf;
+  for (let i = k + 1; i <= n; i += 1) {
+    pmf *= ((n - i + 1) / i) * (p / (1 - p));
+    tail += pmf;
+    if (pmf < tail * 1e-17) break;
   }
+  return Math.min(1, tail);
+};
+const refPublisherQ = (hitsByModel, steps) => {
+  const tests = [];
+  hitsByModel.forEach((hits, mi) => hits.forEach((k) => tests.push({ mi, p: refBinomTail(k, steps, 0.1) })));
+  const m = tests.length;
+  const order = tests.map((_, i) => i).sort((a, b) => tests[a].p - tests[b].p || a - b);
+  const qs = new Array(m).fill(0);
+  let prev = 1;
+  for (let rank = 1; rank <= m; rank += 1) {
+    const idx = order[m - rank];
+    const r = m - rank + 1;
+    prev = Math.min(prev, tests[idx].p * m / r);
+    qs[idx] = prev;
+  }
+  const best = hitsByModel.map(() => 1);
+  tests.forEach((t, i) => { best[t.mi] = Math.min(best[t.mi], qs[i]); });
+  return best;
+};
+const refAccuracy = (hits, steps) => {
+  const totalN = 4 * steps;
+  const h = hits.reduce((a, x) => a + x, 0);
+  const num = h * 100000;
+  const q0 = Math.floor(num / totalN);
+  const rem = num - q0 * totalN;
+  let u = q0;
+  if (2 * rem > totalN) u = q0 + 1;
+  else if (2 * rem === totalN) u = q0 % 2 === 0 ? q0 : q0 + 1;
+  return Number((u / 100000).toFixed(5));
+};
+const V2_NAMES = ['frequency', 'markov', 'mlp'];
+const v2Battery = (hitsByModel, steps, overrides = {}) => {
+  const qs = refPublisherQ(hitsByModel, steps);
+  const pick = (value, i, fallback) => (Array.isArray(value) ? value[i] : (value ?? fallback));
+  return V2_NAMES.map((name, i) => {
+    const hits = hitsByModel[i] ?? [0, 0, 0, 0];
+    const q = qs[i] ?? 1;
+    const lift = pick(overrides.liftPct, i, 0);
+    const model = pick(overrides.model, i, 2.30259);
+    const baseline = pick(overrides.baseline, i, 2.30259);
+    const verdict = lift > 0 ? (q < 0.05 ? 'suspicious' : 'inconclusive') : 'no-edge';
+    return {
+      name, walkForward: true, baseline: 'uniform',
+      metric: { metricName: 'log-loss', model, baseline },
+      liftPct: lift, calibration: { ece: 0.001, bins: [] },
+      accuracy: refAccuracy(hits, steps), chanceAccuracy: 0.1,
+      positionHits: [...hits], fdrQ: q, verdict,
+    };
+  });
+};
+const v2Report = ({ hitsByModel = [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]], steps = 414, draws = steps + 60, overrides = {} } = {}) => {
+  const battery = v2Battery(hitsByModel, steps, overrides);
+  const overall = battery.some((b) => b.verdict === 'suspicious') ? 'suspicious'
+    : battery.every((b) => b.verdict === 'inconclusive') ? 'inconclusive' : 'no-edge';
+  return {
+    generatedAt: '2026-08-28T00:00:00Z', reportVersion: 2, drawsAnalyzed: draws, sweepDaysExcluded: 12,
+    testSteps: steps, battery, overall: { verdict: overall, note: '' },
+  };
+};
+const v2GoodReport = v2Report();
+check('v2 default zero-hit publisher-consistent report validates', validateReport(v2GoodReport).ok);
+
+// v2 non-positive lift: only no-edge is allowed, even at q=0.05 (legacy) or q=1.
+for (const [liftPct, model] of [[0, 2.30259], [-1, 2.32562]]) {
+  const base = v2Report({ overrides: { liftPct, model } });
+  check(`v2 lift=${liftPct} accepts no-edge at recomputed q`,
+    validateReport(base).ok, JSON.stringify(validateReport(base)));
+  for (const verdict of ['suspicious', 'inconclusive']) {
+    const mutated = {
+      ...base,
+      overall: { verdict, note: '' },
+      battery: base.battery.map((e) => ({ ...e, verdict })),
+    };
+    const result = validateReport(mutated);
+    check(`v2 lift=${liftPct} rejects ${verdict}`,
+      !result.ok && result.errors.some(e => e.includes('contradicts liftPct/fdrQ')),
+      JSON.stringify(result));
+  }
+}
+for (const verdict of ['no-edge', 'suspicious', 'inconclusive']) {
+  const legacy = legacyVerdictReport(0.05, verdict);
+  const result = validateReport({ ...legacy, battery: legacy.battery.map((e) => ({
+    ...e, liftPct: 0, verdict, metric: { metricName: 'log-loss', model: 2.30259, baseline: 2.30259 },
+  })) });
+  check(`legacy lift=0 at q=0.05 ${verdict === 'no-edge' ? 'accepts' : 'rejects'} ${verdict}`,
+    result.ok === (verdict === 'no-edge')
+    && (verdict === 'no-edge' || result.errors.some(e => e.includes('contradicts liftPct/fdrQ'))),
+    JSON.stringify(result));
 }
 const currentLowDataCheck = validateReport({ ...lowDataReport, reportVersion: 2 });
 check('v2 low-data report with empty battery remains valid', currentLowDataCheck.ok, JSON.stringify(currentLowDataCheck));
@@ -4493,18 +4562,19 @@ check('unsupported reportVersion also rejects an otherwise-valid low-data report
 // 2.30259, liftPct -60.426) sits ~0.0010003 from the recomputed lift. v2
 // validates liftPct against the 3-decimal rounding range implied by the
 // rounded model loss and the fixed ln(10) baseline.
-const liftRoundingEntry = (liftPct, model = 3.69393, baseline = 2.30259, fdrQ = 1, verdict = 'no-edge') => ({
+const liftRoundingEntry = (liftPct, model = 3.69393, baseline = 2.30259, fdrQ = 1, verdict = null) => ({
   ...goodReport.battery[0],
   metric: { metricName: 'log-loss', model, baseline },
-  liftPct, calibration: { ece: 0.001, bins: [] }, fdrQ, verdict,
-  accuracy: 0.10024, chanceAccuracy: 0.1, // 166 hits / 1656 predictions at 414 steps
+  liftPct, calibration: { ece: 0.001, bins: [] }, fdrQ,
+  verdict: verdict ?? (liftPct > 0 ? 'inconclusive' : 'no-edge'),
+  accuracy: 0, chanceAccuracy: 0.1, positionHits: [0, 0, 0, 0], // zero hits -> q = 1
 });
 const liftReportFor = (base, battery, overallVerdict) => validateReport({
   ...base,
   battery,
   overall: { verdict: overallVerdict, note: '' },
 });
-const liftBattery = (liftPct, model, fdrQ = 1, verdict = 'no-edge') => ['frequency', 'markov', 'mlp'].map((name) => ({
+const liftBattery = (liftPct, model, fdrQ = 1, verdict = null) => V2_NAMES.map((name) => ({
   ...liftRoundingEntry(liftPct, model, 2.30259, fdrQ, verdict), name,
 }));
 check('legacy correctly rounded 5-decimal log-loss tuple inside the derived lift tolerance accepted',
@@ -4515,8 +4585,8 @@ check('v2 correctly rounded log-loss tuples inside the implied range accepted (3
 const v2OffRound = liftReportFor(v2GoodReport, liftBattery(-30.696, 3.00937), 'no-edge');
 check('v2 liftPct outside the implied 3-decimal range rejected (3.00937 cannot emit -30.696)',
   !v2OffRound.ok && v2OffRound.errors.some(e => e.includes('liftPct')), JSON.stringify(v2OffRound.errors));
-const v2FalseSuspicious = liftReportFor(v2GoodReport, liftBattery(0.001, 2.30258, 0.01, 'suspicious'), 'suspicious');
-check('v2 false suspicious at the rounding boundary rejected (model 2.30258 raw lift <= 0.000438% rounds to 0 -> no-edge)',
+const v2FalseSuspicious = liftReportFor(v2GoodReport, liftBattery(0.001, 2.30258), 'inconclusive');
+check('v2 false positive lift at the rounding boundary rejected (model 2.30258 raw lift <= 0.000438% rounds to 0 -> no-edge)',
   !v2FalseSuspicious.ok && v2FalseSuspicious.errors.some(e => e.includes('liftPct')), JSON.stringify(v2FalseSuspicious.errors));
 check('v2 model 2.30258 with liftPct 0 (the publisher-rounded lift) accepted as no-edge',
   liftReportFor(v2GoodReport, liftBattery(0, 2.30258), 'no-edge').ok
@@ -4538,7 +4608,7 @@ check('v2 enforces testSteps = max(0, drawsAnalyzed - 60) and the 30-step batter
   && validateReport(v2GoodReport).ok
   && !validateReport({ ...goodReport, reportVersion: 2 }).ok // draws 470 vs steps 414 (needs 410)
   && !validateReport({ ...goodReport, reportVersion: 2, testSteps: 1, drawsAnalyzed: 61 }).ok // full battery <30
-  && validateReport({ ...v2WithAccuracy(goodReport, 30, 0.1), reportVersion: 2, drawsAnalyzed: 90 }).ok
+  && validateReport(v2Report({ steps: 30, draws: 90 })).ok
   && !validateReport({ ...goodReport, reportVersion: 2, drawsAnalyzed: 90, testSteps: 29 }).ok,
   JSON.stringify({
     low30: validateReport({ ...lowShape89, reportVersion: 2, testSteps: 30 }).errors,
@@ -4557,11 +4627,7 @@ check('publisher flows BH q values straight from raw_p into fdrQ = float(q) and 
   'signal_lab.py raw-q/verdict chain source check (live publisher runs covered outside the Node harness)');
 
 // Round-5/6 review: extreme finite metrics must never accept an arbitrary lift.
-const overflowLiftReport = liftReportFor(v2GoodReport, ['frequency', 'markov', 'mlp'].map((name) => ({
-  ...goodReport.battery[0], name,
-  metric: { metricName: 'log-loss', model: 2e306, baseline: 2.30259 },
-  liftPct: 1, fdrQ: 0.01, verdict: 'suspicious',
-})), 'suspicious');
+const overflowLiftReport = liftReportFor(v2GoodReport, liftBattery(1, 2e306), 'inconclusive');
 check('extreme model loss (2e306) rejects the tuple instead of accepting any lift',
   !overflowLiftReport.ok && overflowLiftReport.errors.some(e => e.includes('liftPct')),
   JSON.stringify(overflowLiftReport.errors));
@@ -4584,7 +4650,7 @@ check('v2 requires testSteps for both empty-battery and full-battery shapes; leg
 // 5-decimal model loss capped by the 1e-12 probability floor, 3-decimal
 // liftPct) and checks liftPct against the rounding bucket with no slack into
 // the next decimal.
-const v2OffGridLift = liftReportFor(v2GoodReport, liftBattery(0.0004, 2.30258, 0.01, 'suspicious'), 'suspicious');
+const v2OffGridLift = liftReportFor(v2GoodReport, liftBattery(0.0004, 2.30258), 'inconclusive');
 const v2NextDecimal = liftReportFor(v2GoodReport, liftBattery(-77.614, 4.08973), 'no-edge');
 const v2InBucket = liftReportFor(v2GoodReport, liftBattery(-77.615, 4.08973), 'no-edge');
 check('v2 rejects off-grid liftPct (0.0004) and the next-decimal lift outside the bucket (4.08973 cannot emit -77.614), accepts -77.615',
@@ -4592,9 +4658,9 @@ check('v2 rejects off-grid liftPct (0.0004) and the next-decimal lift outside th
   && !v2NextDecimal.ok && v2NextDecimal.errors.some(e => e.includes('liftPct'))
   && v2InBucket.ok,
   JSON.stringify({ offGrid: v2OffGridLift.errors, next: v2NextDecimal.errors, inBucket: v2InBucket.errors }));
-const v2MetricFor = (model, baseline, liftPct) => liftReportFor(v2GoodReport, ['frequency', 'markov', 'mlp'].map((name) => ({
+const v2MetricFor = (model, baseline, liftPct) => liftReportFor(v2GoodReport, V2_NAMES.map((name) => ({
   ...liftRoundingEntry(liftPct, model, baseline), name,
-})));
+})), liftPct > 0 ? 'inconclusive' : 'no-edge');
 const badBaseline = v2MetricFor(2.30259, 2.3035, 0);
 const offGridModel = v2MetricFor(2.3025801, 2.30259, 0);
 const lossAboveFloor = v2MetricFor(30, 2.30259, -1202.883);
@@ -4602,7 +4668,7 @@ check('v2 rejects publisher-impossible baseline (2.3035), off-grid model loss (2
   !badBaseline.ok && badBaseline.errors.some(e => e.includes('baseline'))
   && !offGridModel.ok && offGridModel.errors.some(e => e.includes('model log-loss'))
   && !lossAboveFloor.ok && lossAboveFloor.errors.some(e => e.includes('model log-loss'))
-  && validateReport({ ...goodReport, battery: ['frequency', 'markov', 'mlp'].map((name) => ({
+  && validateReport({ ...goodReport, battery: V2_NAMES.map((name) => ({
     ...liftRoundingEntry(-1202.883, 30, 2.30259), name })) }).ok,
   JSON.stringify({ baseline: badBaseline.errors, offGrid: offGridModel.errors, floor: lossAboveFloor.errors }));
 
@@ -4614,11 +4680,22 @@ check('v2 empty battery at (drawsAnalyzed, testSteps) = (90, 30) rejected by the
   !emptyAtCutoff.ok && emptyAtCutoff.errors.some(e => e.includes('fewer than 30 testSteps')),
   JSON.stringify(emptyAtCutoff.errors));
 
+// Round-9 review: isolate the FULL-battery cutoff from the draws/steps
+// relation with a complete 3-model report at 89 draws / 29 steps (accuracy
+// 12/116 = 0.10345); only the ">= 30 testSteps" cutoff can reject it.
+const fullAt29 = v2Report({ steps: 29, draws: 89, hitsByModel: [[3, 3, 3, 3], [3, 3, 3, 3], [3, 3, 3, 3]] });
+check('v2 full battery at (drawsAnalyzed, testSteps) = (89, 29) rejected by the cutoff alone',
+  fullAt29.battery[0].accuracy === 0.10345
+  && !validateReport(fullAt29).ok
+  && validateReport(fullAt29).errors.some(e => e.includes('at least 30 testSteps'))
+  && !validateReport(fullAt29).errors.some(e => e.includes('must equal max(0, drawsAnalyzed - 60)')),
+  JSON.stringify(validateReport(fullAt29).errors));
+
 // Round-7/8 review: separate overflow probe with 1e307. The legacy path
 // exercises the arithmetic finiteness guard (tolerance overflows to Infinity);
 // the v2 path rejects earlier as an out-of-range model loss, so it is labelled
 // as that, not as an overflow guard test.
-const overflowLegacyReport = validateReport({ ...goodReport, battery: ['frequency', 'markov', 'mlp'].map((name) => ({
+const overflowLegacyReport = validateReport({ ...goodReport, battery: V2_NAMES.map((name) => ({
   ...liftRoundingEntry(1, 1e307, 2.30259, 0.01, 'suspicious'), name })) });
 const overflowV2Report = v2MetricFor(1e307, 2.30259, 1);
 check('legacy overflowing lift range (model 1e307) rejects the tuple instead of accepting any lift',
@@ -4629,61 +4706,124 @@ check('v2 model loss far out of range (1e307) rejected as an out-of-range model-
   JSON.stringify(overflowV2Report.errors));
 
 // Round-8 review: exact fixed-decimal round-trip so a tiny positive lift
-// (1e-10) cannot ride the tolerance into a 'suspicious' verdict, and the
-// publisher's accuracy + binomial q lower bound so a zero-hit model cannot
-// claim significance.
-const v2TinyLift = liftReportFor(v2GoodReport, liftBattery(1e-10, 2.30259, 0.01, 'suspicious'), 'suspicious');
-check('v2 rejects a tiny off-grid lift (1e-10) that the tolerance would treat as zero while its sign yields suspicious',
+// (1e-10) cannot ride the tolerance into a positive lift.
+const v2TinyLift = liftReportFor(v2GoodReport, liftBattery(1e-10, 2.30259), 'inconclusive');
+check('v2 rejects a tiny off-grid lift (1e-10) that the tolerance would treat as zero while its sign yields positive lift',
   !v2TinyLift.ok && v2TinyLift.errors.some(e => e.includes('liftPct')),
   JSON.stringify(v2TinyLift.errors));
-const zeroHitBattery = (steps, fdrQ, verdict) => ['frequency', 'markov', 'mlp'].map((name) => ({
-  ...goodReport.battery[0], name,
-  metric: { metricName: 'log-loss', model: 2.27956, baseline: 2.30259 },
-  liftPct: 1, fdrQ, verdict,
-  accuracy: 0, chanceAccuracy: 0.1, // zero hits: q must be >= 1
-}));
-const zeroHitReport = (steps, draws, fdrQ, verdict) => validateReport({
-  ...goodReport, reportVersion: 2, testSteps: steps, drawsAnalyzed: draws,
-  battery: zeroHitBattery(steps, fdrQ, verdict),
+
+// Round-8/9 review: v2 recomputes the publisher's BH q-value from
+// positionHits, so significance claims the hit counts cannot support are
+// rejected in both directions, and verdicts must follow the recomputed q.
+const withVerdict = (report, fdrQ, verdict) => ({
+  ...report,
+  battery: report.battery.map((e) => ({ ...e, fdrQ, verdict })),
   overall: { verdict, note: '' },
 });
-const zeroHitSuspicious = zeroHitReport(30, 90, 0.01, 'suspicious');
-const zeroHitInconclusive = zeroHitReport(30, 90, 1, 'inconclusive');
-check('v2 rejects zero-hit accuracy claiming q=0.01 suspicious (binomial lower bound q >= 1), accepts q=1 inconclusive',
-  !zeroHitSuspicious.ok && zeroHitSuspicious.errors.some(e => e.includes('binomial lower bound'))
-  && zeroHitInconclusive.ok,
-  JSON.stringify({ suspicious: zeroHitSuspicious.errors, inconclusive: zeroHitInconclusive.errors }));
-const hotHitInconclusive = validateReport({
-  ...goodReport, reportVersion: 2, testSteps: 30, drawsAnalyzed: 90,
-  battery: ['frequency', 'markov', 'mlp'].map((name) => ({
-    ...goodReport.battery[0], name,
+const zeroHitPositive = v2Report({ steps: 30, draws: 90, overrides: { liftPct: 1, model: 2.27956 } });
+const zeroHitForged = validateReport(withVerdict(zeroHitPositive, 0.01, 'suspicious'));
+check('v2 rejects zero-hit report claiming q=0.01 suspicious (recomputed q = 1)',
+  validateReport(zeroHitPositive).ok && zeroHitPositive.battery[0].verdict === 'inconclusive'
+  && !zeroHitForged.ok && zeroHitForged.errors.some(e => e.includes('fdrQ does not match')),
+  JSON.stringify({ valid: validateReport(zeroHitPositive).errors, forged: zeroHitForged.errors }));
+const sevenHit = v2Report({ steps: 30, draws: 90, hitsByModel: [[7, 0, 0, 0], [7, 0, 0, 0], [7, 0, 0, 0]],
+  overrides: { liftPct: 1, model: 2.27956 } });
+const sevenHitForged = validateReport(withVerdict(sevenHit, 0.03, 'suspicious'));
+check('v2 rejects seven-hit models claiming q=0.03 suspicious (recomputed q = 0.103307 > 0.05), accepts real q inconclusive',
+  sevenHit.battery[0].fdrQ > 0.05 && Math.abs(sevenHit.battery[0].fdrQ - 0.10330715464763966) < 1e-9
+  && sevenHit.battery[0].verdict === 'inconclusive' && validateReport(sevenHit).ok
+  && !sevenHitForged.ok && sevenHitForged.errors.some(e => e.includes('fdrQ does not match')),
+  JSON.stringify({ fdrQ: sevenHit.battery[0].fdrQ, valid: validateReport(sevenHit).errors, forged: sevenHitForged.errors }));
+const perfectHit = v2Report({ steps: 30, draws: 90, hitsByModel: [[30, 30, 30, 30], [30, 30, 30, 30], [30, 30, 30, 30]],
+  overrides: { liftPct: 1, model: 2.27956 } });
+const perfectForged = validateReport(withVerdict(perfectHit, 1, 'inconclusive'));
+check('v2 rejects perfect-hit report claiming q=1 inconclusive (recomputed q ~ 1e-30), accepts real q suspicious',
+  perfectHit.battery[0].fdrQ < 1e-20 && perfectHit.battery[0].verdict === 'suspicious' && validateReport(perfectHit).ok
+  && !perfectForged.ok && perfectForged.errors.some(e => e.includes('fdrQ does not match')),
+  JSON.stringify({ fdrQ: perfectHit.battery[0].fdrQ, valid: validateReport(perfectHit).errors, forged: perfectForged.errors }));
+const hotHit = v2Report({ steps: 30, draws: 90, hitsByModel: [[12, 0, 0, 0], [12, 0, 0, 0], [12, 0, 0, 0]],
+  overrides: { liftPct: 1, model: 2.27956 } });
+const hotWrongVerdict = validateReport({
+  ...hotHit,
+  battery: hotHit.battery.map((e) => ({ ...e, verdict: 'inconclusive' })),
+  overall: { verdict: 'inconclusive', note: '' },
+});
+check('v2 accepts 12-hit (accuracy 0.1) 30-step models as q < 0.05 suspicious and rejects inconclusive verdicts there',
+  hotHit.battery[0].fdrQ < 0.05 && hotHit.battery[0].verdict === 'suspicious' && validateReport(hotHit).ok
+  && !hotWrongVerdict.ok && hotWrongVerdict.errors.some(e => e.includes('contradicts liftPct/fdrQ')),
+  JSON.stringify({ valid: validateReport(hotHit).errors, wrong: hotWrongVerdict.errors }));
+
+// Round-9 review: large-sample accuracy still checked; recomputed q stays 1
+// for near-zero accuracy at 200001 steps without any tail approximation.
+const largeStepsBattery = (fdrQ, verdict) => [
+  { ...goodReport.battery[0], name: 'frequency', metric: { metricName: 'log-loss', model: 2.27956, baseline: 2.30259 },
+    liftPct: 1, fdrQ, verdict, accuracy: 0.00001, chanceAccuracy: 0.1, positionHits: [8, 0, 0, 0] },
+  ...['markov', 'mlp'].map((name) => ({ ...goodReport.battery[0], name,
     metric: { metricName: 'log-loss', model: 2.27956, baseline: 2.30259 },
-    liftPct: 1, fdrQ: 0.01, verdict: 'suspicious',
-    accuracy: 0.1, chanceAccuracy: 0.1, // 12 hits / 120: P(X >= 12 | 30, 0.1) < 0.01
-  })),
+    liftPct: 1, fdrQ: 1, verdict: 'inconclusive', accuracy: 0, chanceAccuracy: 0.1, positionHits: [0, 0, 0, 0] })),
+];
+const largeStepsValid = validateReport({
+  ...goodReport, reportVersion: 2, drawsAnalyzed: 200061, testSteps: 200001,
+  battery: largeStepsBattery(1, 'inconclusive'),
+  overall: { verdict: 'inconclusive', note: '' },
+});
+const largeStepsForged = validateReport({
+  ...goodReport, reportVersion: 2, drawsAnalyzed: 200061, testSteps: 200001,
+  battery: largeStepsBattery(0.01, 'suspicious'),
   overall: { verdict: 'suspicious', note: '' },
 });
-check('v2 accepts a 12-hit (accuracy 0.1) 30-step model with q=0.01 suspicious',
-  hotHitInconclusive.ok, JSON.stringify(hotHitInconclusive.errors));
+check('v2 at 200001 steps accepts accuracy 0.00001 with q=1 and rejects a claimed q=0.01 suspicious (no tail fallback)',
+  largeStepsValid.ok && !largeStepsForged.ok && largeStepsForged.errors.some(e => e.includes('fdrQ does not match')),
+  JSON.stringify({ valid: largeStepsValid.errors, forged: largeStepsForged.errors }));
+
+// Round-8/9 review: accuracy must be round(hits / (4 * testSteps), 5) with
+// Python's half-even tie rule, on the 5-decimal grid.
 const accuracyOffGrid = validateReport({
-  ...goodReport, reportVersion: 2, testSteps: 30, drawsAnalyzed: 90,
-  battery: ['frequency', 'markov', 'mlp'].map((name) => ({
-    ...goodReport.battery[0], name,
-    metric: { metricName: 'log-loss', model: 2.30259, baseline: 2.30259 },
-    liftPct: 0, fdrQ: 1, verdict: 'no-edge',
-    accuracy: 0.0996, chanceAccuracy: 0.1, // 0.0996 is not round(h/120, 5) for any h
-  })),
-  overall: { verdict: 'no-edge', note: '' },
+  ...zeroHitPositive,
+  battery: zeroHitPositive.battery.map((e) => ({ ...e, accuracy: 0.0996 })),
 });
 check('v2 rejects an accuracy not equal to round(hits / (4 * testSteps), 5)',
-  !accuracyOffGrid.ok && accuracyOffGrid.errors.some(e => e.includes('accuracy must be round')),
+  !accuracyOffGrid.ok && accuracyOffGrid.errors.some(e => e.includes('accuracy must equal round')),
   JSON.stringify(accuracyOffGrid.errors));
+const accuracyNotDecimal = validateReport({
+  ...zeroHitPositive,
+  battery: zeroHitPositive.battery.map((e) => ({ ...e, accuracy: 0.100004 })),
+});
+check('v2 rejects off-grid accuracy (0.100004) even when within the rounding window',
+  !accuracyNotDecimal.ok && accuracyNotDecimal.errors.some(e => e.includes('accuracy must equal round')),
+  JSON.stringify(accuracyNotDecimal.errors));
+const tieReport = v2Report({ steps: 32, draws: 92, hitsByModel: [[2, 0, 0, 0], [2, 0, 0, 0], [2, 0, 0, 0]] });
+const tieForged = validateReport({
+  ...tieReport,
+  battery: tieReport.battery.map((e) => ({ ...e, accuracy: 0.01563 })),
+});
+check('v2 accuracy half-even tie: 2/128 = 0.015625 -> 0.01562 accepted, odd 0.01563 rejected',
+  tieReport.battery[0].accuracy === 0.01562 && validateReport(tieReport).ok
+  && !tieForged.ok && tieForged.errors.some(e => e.includes('accuracy must equal round')),
+  JSON.stringify({ accuracy: tieReport.battery[0].accuracy, valid: validateReport(tieReport).errors, forged: tieForged.errors }));
+
+// Round-8/9 review: positionHits must be four integers within 0..testSteps.
+for (const [bad, label] of [
+  [[0, 0, 0], 'length 3'],
+  [[-1, 0, 0, 0], 'negative'],
+  [[415, 0, 0, 0], 'above testSteps'],
+  [[0.5, 0, 0, 0], 'fractional'],
+  ['0,0,0,0', 'string'],
+]) {
+  const result = validateReport({
+    ...v2GoodReport,
+    battery: v2GoodReport.battery.map((e, i) => (i === 0 ? { ...e, positionHits: bad } : e)),
+  });
+  check(`v2 rejects malformed positionHits (${label})`,
+    !result.ok && result.errors.some(e => e.includes('positionHits')), JSON.stringify(result.errors));
+}
+
 // Round-8 nice-to-have: Frequency/Markov Laplace smoothing floors model loss
 // at round(-ln(151/160), 5) = 0.05789; MLP is unbounded below.
-const smoothedZeroModel = liftReportFor(v2GoodReport, ['frequency', 'markov', 'mlp'].map((name) => ({
-  ...liftRoundingEntry(100, 0, 2.30259, 1, 'inconclusive'), name,
+const smoothedZeroModel = liftReportFor(v2GoodReport, V2_NAMES.map((name) => ({
+  ...liftRoundingEntry(100, 0), name,
 })), 'inconclusive');
-const mlpOnlyZeroModel = liftReportFor(v2GoodReport, ['frequency', 'markov', 'mlp'].map((name) => ({
+const mlpOnlyZeroModel = liftReportFor(v2GoodReport, V2_NAMES.map((name) => ({
   ...liftRoundingEntry(name === 'mlp' ? 100 : 0, name === 'mlp' ? 0 : 2.30259,
     2.30259, 1, name === 'mlp' ? 'inconclusive' : 'no-edge'), name,
 })), 'no-edge');
@@ -4692,19 +4832,24 @@ check('v2 rejects model loss 0 for smoothed models (frequency/markov) but accept
   && mlpOnlyZeroModel.ok,
   JSON.stringify({ smoothed: smoothedZeroModel.errors, mlp: mlpOnlyZeroModel.errors }));
 const accuracyAbsent = validateReport({ ...goodReport, reportVersion: 2, drawsAnalyzed: 90, testSteps: 30 });
-check('v2 rejects missing accuracy/chanceAccuracy (and would reject unversioned legacy still passes)',
+check('v2 rejects missing accuracy/chanceAccuracy and positionHits; legacy still passes',
   !accuracyAbsent.ok && accuracyAbsent.errors.some(e => e.includes('accuracy'))
+  && accuracyAbsent.errors.some(e => e.includes('positionHits'))
   && validateReport(goodReport).ok,
   JSON.stringify(accuracyAbsent.errors));
 
-// Round-8 review: the raw-q source check must also catch a post-verdict
-// re-rounding of fdrQ; pin a single raw assignment and direct json.dump.
-const fdrQAssignments = reportPublisherSrc.match(/entry\["fdrQ"\]\s*=/g) || [];
-check('publisher assigns entry["fdrQ"] exactly once (raw float) and never re-rounds it before json.dump (source check)',
+// Round-8/9 review: the raw-q source check must also catch a late re-rounding
+// (any fdrQ assignment or keyword write after the single raw assignment).
+const publisherCodeOnly = reportPublisherSrc.replace(/#[^\n]*/g, '');
+const fdrQAssignments = publisherCodeOnly.match(/[A-Za-z_]\w*\[["']fdrQ["']\]\s*=|\bfdrQ\s*=(?!=)/g) || [];
+const fdrQKeyLiterals = publisherCodeOnly.match(/["']fdrQ["']\s*:/g) || [];
+check('publisher assigns fdrQ exactly once (raw float), never re-rounds it, and serializes the report right after verdicts (source check)',
   fdrQAssignments.length === 1
-  && !/round\([^)\n]*fdrQ/.test(reportPublisherSrc)
-  && /json\.dump\(report, f, indent=2\)/.test(reportPublisherSrc),
-  `${fdrQAssignments.length} fdrQ assignments`);
+  && fdrQKeyLiterals.length === 1 // only the placeholder "fdrQ": 1.0 literal; no rebuilt report dict
+  && !/round\([^)\n]*fdrQ/.test(publisherCodeOnly)
+  && /overall = "no-edge"\s+if any\(e\["verdict"\] == "suspicious" for e in battery\)/.test(publisherCodeOnly)
+  && /json\.dump\(report, f, indent=2\)/.test(publisherCodeOnly),
+  `${fdrQAssignments.length} fdrQ assignments: ${JSON.stringify(fdrQAssignments)}`);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {

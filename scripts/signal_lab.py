@@ -295,6 +295,7 @@ def main():
             },
             "liftPct": round(lift, 3),
             "accuracy": round(hits / n, 5) if n else 0.0,
+            "positionHits": [per_pos[k]["hits"] for k in range(4)],
             "chanceAccuracy": 0.1,
             "calibration": {"ece": round(float(ece_all), 5)},
             "fdrQ": 1.0,  # replaced after BH below
