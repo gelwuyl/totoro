@@ -13,6 +13,8 @@
 //   row when that row is rendered; otherwise it floats to the top slot — for an
 //   out-of-filter explicit selection, or for an active chain with no selected
 //   draw.
+import { drawPool } from '../engines/toto/lookback.js';
+
 export function timelineInspectorState({
   selectedDrawNo,
   rowByNo,
@@ -36,4 +38,38 @@ export function timelineInspectorState({
     mobileTopSlot: selectedRow ? !selectedVisible : chainActive,
     closeTraceLabel: selectedRow ? `Back to Draw #${selectedRow.draw.drawNo}` : 'Close trace',
   };
+}
+
+// Balls a draw shares with the single previous LOADED draw (priorDraws[0],
+// which is the draw loaded immediately after the newest-first sort — not
+// drawNo - 1). Shared by ReversedCard and the adjacent-mode counts/inspector.
+export function adjacentMatchedBalls(row, includeBonus) {
+  const prev = row?.priorDraws?.[0];
+  if (!prev) return [];
+  const prevPool = drawPool(prev, includeBonus);
+  return drawPool(row.draw, includeBonus).filter((n) => prevPool.includes(n));
+}
+
+// Selection-reset revision seam (KPI-only). The analyzer's KPI jump bumps a
+// monotonic token; a strictly newer revision resets the explicit draw
+// selection, even when the filter value itself did not change (repeated clicks
+// on the same match bucket). Ordinary match-chip or search changes leave the
+// revision alone, so chip persistence and the "Clear filter & jump" selection
+// survive. An open Repeat-Chain trace is separate state and stays open.
+export function consumeSelectionRevision({ selectedDrawNo, lastRevision, revision }) {
+  const seen = Number.isFinite(lastRevision) ? lastRevision : 0;
+  const incoming = Number.isFinite(revision) ? revision : 0;
+  if (incoming > seen) {
+    return { lastRevision: incoming, selectedDrawNo: null, reset: true };
+  }
+  return { lastRevision: Math.max(seen, incoming), selectedDrawNo, reset: false };
+}
+
+// History-body render gate. One loaded draw has no comparison window and
+// (without a search or selected floor row) no filterable rows, but an open
+// Repeat-Chain trace must still render and be closeable; the "Not enough
+// history" banner stays for a dataset with neither a comparison window nor an
+// open trace.
+export function showTimelineBody({ hasAnyWindow, countBasisLength, chainActive }) {
+  return !!hasAnyWindow || countBasisLength > 0 || !!chainActive;
 }

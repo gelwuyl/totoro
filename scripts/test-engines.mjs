@@ -21,7 +21,9 @@ import {
 import fs from 'node:fs';
 import { plan, MODES } from '../src/engines/fourd/budgetPlanner.js';
 import { replay } from '../src/engines/fourd/testBench.js';
-import { timelineInspectorState } from '../src/toto/timelineInspector.js';
+import {
+  timelineInspectorState, adjacentMatchedBalls, consumeSelectionRevision, showTimelineBody,
+} from '../src/toto/timelineInspector.js';
 import {
   legNotOffered, legEmpty, legEntries, legCostPerDraw, legCoveredNumbers,
   legUpTo, legPayoutTable, slipSummary, slipReplay, slipFrontier,
@@ -3526,6 +3528,223 @@ check('T5 round-20 regression: same-leading-digit paste distributes as paste whi
     typed4: t5Typed4,
     typed3: t5Typed3,
   }));
+
+// ===========================================================================
+// Deferred-minors T2 (#21) — TOTO timeline, view-log selection reset, CSV paste
+// ===========================================================================
+console.log('\n== Deferred-minors T2: TOTO timeline, selection reset, CSV paste ==');
+const analyzerSrc = fs.readFileSync(new URL('../src/TotoAnalyzer.jsx', import.meta.url), 'utf8');
+
+// C1 — KPI-only selection-reset revision. The analyzer bumps a monotonic token
+// on each "Actual vs Expected → View log" jump; the timeline's selection seam
+// resets only on a strictly newer revision. Independent oracle: revision is a
+// plain counter, so a repeated click on the same bucket is revision 1 -> 2
+// even though the match-filter value never changes.
+const t2Repeat1 = consumeSelectionRevision({ selectedDrawNo: 4240, lastRevision: 0, revision: 1 });
+const t2Repeat2 = consumeSelectionRevision({ selectedDrawNo: 4241, lastRevision: t2Repeat1.lastRevision, revision: 2 });
+const t2ChipPersist = consumeSelectionRevision({ selectedDrawNo: 4240, lastRevision: 2, revision: 2 });
+const t2ClearJump = consumeSelectionRevision({ selectedDrawNo: 4231, lastRevision: 2, revision: 2 });
+const t2StaleRev = consumeSelectionRevision({ selectedDrawNo: 4240, lastRevision: 3, revision: 2 });
+const t2NoRev = consumeSelectionRevision({ selectedDrawNo: 4240, lastRevision: 1, revision: undefined });
+check('T2 selection revision: a KPI jump resets the explicit selection, including repeated clicks on the same bucket',
+  t2Repeat1.reset === true && t2Repeat1.selectedDrawNo === null && t2Repeat1.lastRevision === 1
+  && t2Repeat2.reset === true && t2Repeat2.selectedDrawNo === null && t2Repeat2.lastRevision === 2,
+  JSON.stringify({ repeat1: t2Repeat1, repeat2: t2Repeat2 }));
+check('T2 selection revision: ordinary chip persistence and "Clear filter & jump" selections survive; stale/absent revisions never reset',
+  t2ChipPersist.reset === false && t2ChipPersist.selectedDrawNo === 4240 && t2ChipPersist.lastRevision === 2
+  && t2ClearJump.reset === false && t2ClearJump.selectedDrawNo === 4231
+  && t2StaleRev.reset === false && t2StaleRev.selectedDrawNo === 4240
+  && t2NoRev.reset === false && t2NoRev.selectedDrawNo === 4240,
+  JSON.stringify({ chip: t2ChipPersist, jump: t2ClearJump, stale: t2StaleRev, absent: t2NoRev }));
+const t2ResetBlock = (() => {
+  const start = timelineSrc.indexOf('const selectionRevisionSeenRef');
+  const end = timelineSrc.indexOf('}, [selectionResetRevision]);', start);
+  return start >= 0 && end > start ? timelineSrc.slice(start, end) : '';
+})();
+check('T2 selection revision wiring: analyzer bumps it only in the KPI jump and passes it as a prop; timeline consumes it before paint without remounting or closing the Repeat-Chain',
+  /const handleSelectMatchFilter = \(matchNum\) => \{\s*setHistorySelectionRevision\(\(rev\) => rev \+ 1\);/.test(analyzerSrc)
+  && analyzerSrc.includes('selectionResetRevision={historySelectionRevision}')
+  && /<SnakesLaddersTimeline [^>]*selectionResetRevision=\{historySelectionRevision\}[^>]*\/>/.test(analyzerSrc)
+  && !/<SnakesLaddersTimeline [^>]*\bkey=/.test(analyzerSrc)
+  && analyzerSrc.includes('onChangeMatchFilter={setSelectedMatchFilter}')
+  && analyzerSrc.includes('setSelectedMatchFilter(matchNum >= 5 ? 5 : matchNum);')
+  && t2ResetBlock.length > 0 && t2ResetBlock.includes('consumeSelectionRevision({')
+  && t2ResetBlock.includes('if (next.reset) setSelectedDrawNo(next.selectedDrawNo);')
+  && !t2ResetBlock.includes('setFocusedBall')
+  && timelineSrc.includes('const jumpToExcludedDraw = (no) => {')
+  && timelineSrc.replace(/\r\n/g, '\n').includes("    onChangeMatchFilter(null);\n    onChangeSearchQuery('');\n    setSelectedDrawNo(no);"),
+  'source check (JSX effect/prop wiring; decision behavior covered by consumeSelectionRevision tests)');
+
+// C2 — Adjacent-mode wording says "previous loaded draw" everywhere (no
+// contiguity promise); the old drawNo-1 phrasing is gone.
+check('T2 adjacent wording uses previous loaded draw across chip, inspector, Pair Echoes and card copy',
+  timelineSrc.includes('#D ⬅ prev loaded')
+  && timelineSrc.includes('Adjacent mode: compared with the single previous loaded draw · ')
+  && timelineSrc.includes('`Prior loaded draw #${priors[0].drawNo}`')
+  && timelineSrc.includes('Pair Echoes (previous loaded draw):')
+  && timelineSrc.includes('Shows each draw against the single previous loaded draw.')
+  && !timelineSrc.includes('#D-1')
+  && !timelineSrc.includes('one directly before it')
+  && !timelineSrc.includes('compared with the single previous draw · ')
+  && !timelineSrc.includes('Pair Echoes (previous draw):')
+  && !timelineSrc.includes('Prior Draw #'),
+  'source check (JSX copy has no pure seam)');
+
+// B3 — Window K pills exist only where lookbackK applies (not adjacent mode);
+// switching revMode never touches lookbackK, so the analyzer-owned value is
+// retained. Empty-match copy is mode-aware.
+check('T2 Window K pills are hidden in adjacent mode (K value retained) and the empty-match copy is mode-aware',
+  timelineSrc.includes('{!adjacentMode && (')
+  && timelineSrc.includes("adjacentMode ? 'No balls matched the previous loaded draw.' : 'None in this window.'")
+  && /setRevMode\('adjacent'\)/.test(timelineSrc) && /setRevMode\('basket'\)/.test(timelineSrc)
+  && !/setRevMode\('(?:basket|adjacent)'\)[^\n]*onChangeLookbackK/.test(timelineSrc)
+  && analyzerSrc.includes('const [historyK, setHistoryK] = useState(3);'),
+  'source check (JSX control visibility; state ownership verified in analyzer)');
+
+// B4 — shared adjacent-match helper. Draw 100's single previous LOADED draw is
+// 97 (draw numbers are non-contiguous: 100, 97, 95). Hand-derived oracles:
+//   includeBonus: 100 pool {1,2,3,4,5,6,7} vs 97 pool {6,7,8,9,10,11,12} -> {6,7}
+//   no bonus:     100 pool {1..6}          vs 97 pool {6..11}            -> {6}
+//   the second prior (95, pool {1,2,13..17}) would have given {1,2}, not {6,7},
+//   so the helper uses priorDraws[0] rather than the K-draw window.
+const t2AdjDraws = [
+  { drawNo: 100, date: '2026-01-10', numbers: [1, 2, 3, 4, 5, 6], additional: 7 },
+  { drawNo: 97, date: '2026-01-09', numbers: [6, 7, 8, 9, 10, 11], additional: 12 },
+  { drawNo: 95, date: '2026-01-08', numbers: [1, 2, 13, 14, 15, 16], additional: 17 },
+];
+const t2AdjRows3 = computeLookbackRows(t2AdjDraws, 3, true);
+const t2AdjRowsNoBonus = computeLookbackRows(t2AdjDraws, 3, false);
+const t2AdjRowsK1 = computeLookbackRows(t2AdjDraws, 1, true);
+const t2Adj100Bonus = adjacentMatchedBalls(t2AdjRows3[0], true);
+const t2Adj100NoBonus = adjacentMatchedBalls(t2AdjRowsNoBonus[0], false);
+const t2Adj100K1 = adjacentMatchedBalls(t2AdjRowsK1[0], true);
+const t2Adj97Bonus = adjacentMatchedBalls(t2AdjRows3[1], true);
+const t2Adj95Bonus = adjacentMatchedBalls(t2AdjRows3[2], true);
+check('T2 adjacentMatchedBalls compares with the single previous loaded draw (not drawNo-1, not the K-draw window)',
+  t2Adj100Bonus.join(',') === '6,7'
+  && t2Adj100Bonus.join(',') === t2Adj100K1.join(',')
+  && t2AdjRowsK1[0].matched.join(',') === '6,7'
+  && t2Adj100NoBonus.join(',') === '6'
+  && t2Adj97Bonus.length === 0
+  && t2Adj95Bonus.length === 0
+  && adjacentMatchedBalls({ draw: t2AdjDraws[0], priorDraws: [] }, true).length === 0,
+  JSON.stringify({ bonus: t2Adj100Bonus, noBonus: t2Adj100NoBonus, k1Matched: t2AdjRowsK1[0].matched, d97: t2Adj97Bonus, floor: t2Adj95Bonus }));
+check('T2 ReversedCard and the adjacent-mode counts/inspector share the one adjacentMatchedBalls helper',
+  !timelineSrc.includes('adjacentMatchedOf')
+  && (timelineSrc.match(/adjacentMatchedBalls\(/g) || []).length >= 4
+  && !/drawPool\(d, includeBonus\)\.filter/.test(timelineSrc),
+  'source check (component wiring; match behavior covered above)');
+
+// D3 — one-draw history gate. With one loaded draw there is no comparison
+// window and, after clearing the search, no filterable row; an open
+// Repeat-Chain trace (focusedBall) must still render and be closeable, while
+// the not-enough-history banner stays when neither a comparison nor a trace exists.
+check('T2 one-draw history gate renders an open Repeat-Chain trace but keeps the banner when neither comparison nor trace exists',
+  showTimelineBody({ hasAnyWindow: false, countBasisLength: 0, chainActive: true }) === true
+  && showTimelineBody({ hasAnyWindow: false, countBasisLength: 0, chainActive: false }) === false
+  && showTimelineBody({ hasAnyWindow: false, countBasisLength: 1, chainActive: false }) === true
+  && showTimelineBody({ hasAnyWindow: true, countBasisLength: 0, chainActive: false }) === true
+  && timelineSrc.includes('showTimelineBody({ hasAnyWindow, countBasisLength: countBasis.length, chainActive })')
+  && !timelineSrc.includes('!hasAnyWindow && countBasis.length === 0'),
+  `false/false=${showTimelineBody({ hasAnyWindow: false, countBasisLength: 0, chainActive: false })}, trace=${showTimelineBody({ hasAnyWindow: false, countBasisLength: 0, chainActive: true })}`);
+const t2OneDrawMap = new Map([[4241, row4241]]);
+const t2OneDrawTrace = timelineInspectorState({
+  selectedDrawNo: null, rowByNo: t2OneDrawMap, filteredRows: [], renderedRows: [], visibleRows: [],
+  viewMode: 'snakes', focusedBall: 48,
+});
+check('T2 one-draw state: after clearing the search the open trace has no draw subject, floats to the top slot and closes with "Close trace"',
+  t2OneDrawTrace.chainActive === true && t2OneDrawTrace.selectedRow === null && t2OneDrawTrace.explicitRow === null
+  && t2OneDrawTrace.mobileTopSlot === true && t2OneDrawTrace.closeTraceLabel === 'Close trace',
+  JSON.stringify(t2OneDrawTrace));
+
+// D6 — timelineInspectorState with isContext rows. SnakesLaddersTimeline marks
+// context-only rows isContext: true in renderedRows; rowByNo holds the raw
+// archive rows.
+const row4230CtxRaw = { draw: { drawNo: 4230 } };
+const renderedCtx4230 = { ...row4230CtxRaw, isContext: true };
+const tiCtxMap = new Map([[4241, row4241], [4240, row4240], [4230, row4230CtxRaw], [3892, row3892]]);
+const t2CtxSelected = timelineInspectorState({
+  selectedDrawNo: 4230, rowByNo: tiCtxMap, filteredRows: [row4241],
+  renderedRows: [row4241, renderedCtx4230], visibleRows: [row4241], viewMode: 'snakes', focusedBall: null,
+});
+const t2CtxAuto = timelineInspectorState({
+  selectedDrawNo: null, rowByNo: tiCtxMap, filteredRows: [row4241],
+  renderedRows: [renderedCtx4230, row4241], visibleRows: [row4241], viewMode: 'snakes', focusedBall: null,
+});
+const t2CtxOnlyRendered = timelineInspectorState({
+  selectedDrawNo: null, rowByNo: tiCtxMap, filteredRows: [],
+  renderedRows: [renderedCtx4230], visibleRows: [], viewMode: 'snakes', focusedBall: null,
+});
+const t2CtxReversed = timelineInspectorState({
+  selectedDrawNo: 4230, rowByNo: tiCtxMap, filteredRows: [row4241], renderedRows: [],
+  visibleRows: [row4241], viewMode: 'reversed', focusedBall: null,
+});
+check('T2 isContext rows: a context-only draw stays visible when explicitly selected in Snakes',
+  t2CtxSelected.explicitRow === row4230CtxRaw && t2CtxSelected.selectedRow === row4230CtxRaw
+  && t2CtxSelected.selectedVisible === true && t2CtxSelected.canJumpToSelected === true
+  && t2CtxSelected.mobileTopSlot === false && t2CtxSelected.closeTraceLabel === 'Back to Draw #4230',
+  JSON.stringify({ visible: t2CtxSelected.selectedVisible, topSlot: t2CtxSelected.mobileTopSlot }));
+check('T2 isContext rows: a context-only draw never becomes the automatic selection ahead of filtered results',
+  t2CtxAuto.selectedRow === row4241 && t2CtxAuto.explicitRow === null
+  && t2CtxAuto.selectedVisible === true && t2CtxAuto.canJumpToSelected === false
+  && t2CtxOnlyRendered.selectedRow === null && t2CtxOnlyRendered.explicitRow === null,
+  JSON.stringify({ auto: t2CtxAuto.selectedRow?.draw.drawNo, contextOnly: t2CtxOnlyRendered.selectedRow }));
+check('T2 isContext rows: a context-only explicit selection is not counted visible in Reversed mode',
+  t2CtxReversed.explicitRow === row4230CtxRaw && t2CtxReversed.selectedRow === row4230CtxRaw
+  && t2CtxReversed.selectedVisible === false && t2CtxReversed.canJumpToSelected === true
+  && t2CtxReversed.mobileTopSlot === true,
+  JSON.stringify({ visible: t2CtxReversed.selectedVisible, topSlot: t2CtxReversed.mobileTopSlot }));
+
+// C3 — CSV paste box: explicit "Load pasted CSV" button, no per-keystroke
+// parsing or mid-edit navigation, file upload keeps its immediate parse, zero
+// valid rows keep the previous dataset, and partial-import errors remain
+// visible after the successful navigation to the overview.
+const t2ParseStart = analyzerSrc.indexOf('const parseCSVData = (text) => {');
+const t2ParseEnd = analyzerSrc.indexOf('const handleFileUpload', t2ParseStart);
+const t2ParseBlock = t2ParseStart >= 0 && t2ParseEnd > t2ParseStart ? analyzerSrc.slice(t2ParseStart, t2ParseEnd) : '';
+const t2UploadEnd = analyzerSrc.indexOf('const exportToCSV', t2ParseEnd);
+const t2UploadBlock = t2ParseEnd >= 0 && t2UploadEnd > t2ParseEnd ? analyzerSrc.slice(t2ParseEnd, t2UploadEnd) : '';
+check('T2 CSV paste box loads only on the explicit button (no per-keystroke parse, no mid-edit navigation)',
+  analyzerSrc.includes('onChange={(e) => setCsvRawText(e.target.value)}')
+  && !analyzerSrc.includes('setCsvRawText(e.target.value); parseCSVData')
+  && analyzerSrc.includes('onClick={() => parseCSVData(csvRawText)}')
+  && analyzerSrc.includes('disabled={!csvRawText.trim()}')
+  && analyzerSrc.includes('Load pasted CSV')
+  && t2UploadBlock.includes('parseCSVData(content);')
+  && t2UploadBlock.includes('setCsvRawText(content);'),
+  'source check (JSX handler wiring; parser semantics unchanged and covered by parseTotoCSV tests)');
+check('T2 CSV load with zero valid rows keeps the previous dataset and stays put; partial errors surface outside the Data tab',
+  t2ParseBlock.length > 0
+  && t2ParseBlock.indexOf('setCsvError(errors[errors.length - 1]);') >= 0
+  && t2ParseBlock.indexOf('if (parsedDraws.length === 0) return;') > t2ParseBlock.indexOf('setCsvError(errors[errors.length - 1]);')
+  && t2ParseBlock.indexOf('if (parsedDraws.length === 0) return;') < t2ParseBlock.indexOf('setCustomDataset(parsedDraws);')
+  && t2ParseBlock.indexOf('setCustomDataset(parsedDraws);') < t2ParseBlock.indexOf("setActiveTab('overview');")
+  && analyzerSrc.includes("{csvError && activeTab !== 'data' && (")
+  && analyzerSrc.includes('{csvError && <div'),
+  'source check (parseCSVData ordering and banner placement have no pure seam)');
+
+// C4 — stale activeTab comment corrected; the three lookback K states remain.
+check('T2 activeTab comment lists the real tabs while the three lookback K states stay intact',
+  analyzerSrc.includes("// 'overview', 'planner', 'data'")
+  && !analyzerSrc.includes("// 'overview', 'history', 'planner', 'stats', 'data'")
+  && analyzerSrc.includes('const [lookbackK, setLookbackK] = useState(3);')
+  && analyzerSrc.includes('const [builderK, setBuilderK] = useState(4);')
+  && analyzerSrc.includes('const [historyK, setHistoryK] = useState(3);'),
+  'source check (comment-only fix)');
+
+// B8 — overflow focus/cursor check (bounded; live keyboard check deferred):
+// the desktop tab strip scrolls in overflow-x-auto and the Repeat-Chain list
+// in overflow-y-auto, so their focusables get inset focus rings (never clipped
+// by overflow) and pointer cursors.
+const t2TabStrip = analyzerSrc.slice(analyzerSrc.indexOf('overflow-x-auto pb-1'), analyzerSrc.indexOf('{syncMessage && activeTab !=='));
+const t2ChainList = timelineSrc.slice(timelineSrc.indexOf('max-h-72 overflow-y-auto'), timelineSrc.indexOf('{closeTraceLabel}'));
+check('T2 overflow strips: desktop tab buttons and Repeat-Chain entries carry inset focus rings and pointer affordance',
+  (t2TabStrip.match(/focus-visible:ring-inset/g) || []).length === 3
+  && (t2TabStrip.match(/cursor-pointer/g) || []).length === 3
+  && t2ChainList.includes('focus-visible:ring-inset')
+  && t2ChainList.includes('cursor-pointer')
+  && timelineSrc.includes('cursor-pointer'),
+  'source check (JSX classes; live keyboard-focus check deferred to the fresh verifier)');
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {
