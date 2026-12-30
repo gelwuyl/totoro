@@ -173,18 +173,60 @@ def logloss(probs, targets):
                           for k, t in enumerate(targets)]))
 
 
+_LOG_2PI = math.log(2.0 * math.pi)
+
+
+def _gamma_corr(m):
+    """Stirling correction logGamma(m+1) - ((m+0.5)ln m - m + 0.5 ln 2pi)."""
+    if m >= 20:
+        inv = 1.0 / m
+        inv2 = inv * inv
+        return inv * (1.0 / 12.0 - inv2 * (1.0 / 360.0 - inv2 * (
+            1.0 / 1260.0 - inv2 * (1.0 / 1680.0 - inv2 / 1188.0))))
+    return math.lgamma(m + 1.0) - ((m + 0.5) * math.log(m) - m + 0.5 * _LOG_2PI)
+
+
+def _log_binom_pmf(k, n, p):
+    """log P(X = k): cancellation-free entropy form of log C(n,k)."""
+    if k == 0:
+        return n * math.log1p(-p)
+    if k == n:
+        return n * math.log(p)
+    log_c = (k * math.log(n / k) + (n - k) * math.log(n / (n - k))
+             + 0.5 * (math.log(n) - _LOG_2PI - math.log(k) - math.log(n - k))
+             + _gamma_corr(n) - _gamma_corr(k) - _gamma_corr(n - k))
+    return log_c + k * math.log(p) + (n - k) * math.log1p(-p)
+
+
 def binomial_sf_ge(k, n, p):
-    """Exact P(X >= k), X~Bin(n,p), via lgamma."""
+    """Exact P(X >= k), X~Bin(n,p), summed relative to the mode in log space
+    (no lgamma cancellation, early break on negligible terms)."""
     if k <= 0:
         return 1.0
     if k > n:
         return 0.0
-    sf = 0.0
-    for i in range(k, n + 1):
-        sf += math.exp(math.lgamma(n + 1) - math.lgamma(i + 1)
-                       - math.lgamma(n - i + 1) + i * math.log(p)
-                       + (n - i) * math.log(1 - p))
-    return min(1.0, sf)
+    mode = min(n, int(math.floor((n + 1) * p)))
+    log_max = _log_binom_pmf(mode, n, p)
+    log_ratio = math.log(p / (1.0 - p))
+    if k > mode:
+        log_t = _log_binom_pmf(k, n, p)
+        rel = 0.0
+        for i in range(k, n + 1):
+            t = math.exp(log_t - log_max)
+            rel += t
+            if i == n or not (t > rel * 1e-17):
+                break
+            log_t += math.log((n - i) / (i + 1)) + log_ratio
+        return min(1.0, math.exp(log_max) * rel)
+    log_t = _log_binom_pmf(k - 1, n, p)
+    tail = 0.0
+    for i in range(k - 1, -1, -1):
+        t = math.exp(log_t - log_max)
+        tail += t
+        if i == 0 or not (t > tail * 1e-17):
+            break
+        log_t += math.log(i / (n - i + 1)) - log_ratio
+    return max(0.0, 1.0 - math.exp(log_max) * tail)
 
 
 def benjamini_hochberg(pvals):

@@ -38,6 +38,9 @@ const PUBLISHER_MAX_MODEL_LOSS_5DP = Number(PUBLISHER_MAX_RAW_LOSS.toFixed(5));
 // caps Frequency/Markov target probability at 151/160, so their model loss
 // cannot go below -ln(151/160), rounded to 5 decimals = 0.05789.
 const PUBLISHER_SMOOTHED_MIN_LOSS_5DP = 0.05789;
+// Laplace smoothing also floors each target probability at 1/160, capping the
+// rounded model loss at round(ln 160, 5) = 5.07517 for those two models.
+const PUBLISHER_SMOOTHED_MAX_LOSS_5DP = Number(Math.log(160).toFixed(5));
 const SMOOTHED_MODELS = ['frequency', 'markov'];
 // Exact fixed-decimal round-trip: rejects values like 1e-10 or 0.0004 that a
 // tolerance-based grid test would treat as 0 while the verdict still reads
@@ -91,7 +94,7 @@ const binomialSfAtLeast = (k, n, p) => {
     for (let i = k; i <= n; i += 1) {
       const t = Math.exp(logT - logMax);
       rel += t;
-      if (i === n || t < rel * 1e-17) break;
+      if (i === n || !(t > rel * 1e-17)) break; // also breaks on underflow to 0
       logT += Math.log((n - i) / (i + 1)) + Math.log(p / (1 - p));
     }
     return Math.min(1, Math.exp(logMax) * rel);
@@ -101,7 +104,7 @@ const binomialSfAtLeast = (k, n, p) => {
   for (let i = k - 1; i >= 0; i -= 1) {
     const t = Math.exp(logT - logMax);
     tail += t;
-    if (i === 0 || t < tail * 1e-17) break;
+    if (i === 0 || !(t > tail * 1e-17)) break; // also breaks on underflow to 0
     logT += Math.log(i / (n - i + 1)) + Math.log((1 - p) / p);
   }
   return Math.max(0, 1 - Math.exp(logMax) * tail);
@@ -215,7 +218,8 @@ export function validateReport(report) {
       need(b.metric.baseline === PUBLISHER_BASELINE_5DP,
         `battery[${i}] ${label}: v2 baseline must equal the publisher's rounded ln(10) (2.30259)`);
       need(onDecimalGrid(b.metric.model, 5) && b.metric.model <= PUBLISHER_MAX_MODEL_LOSS_5DP
-        && (!SMOOTHED_MODELS.includes(label) || b.metric.model >= PUBLISHER_SMOOTHED_MIN_LOSS_5DP),
+        && (!SMOOTHED_MODELS.includes(label)
+          || (b.metric.model >= PUBLISHER_SMOOTHED_MIN_LOSS_5DP && b.metric.model <= PUBLISHER_SMOOTHED_MAX_LOSS_5DP)),
         `battery[${i}] ${label}: v2 model log-loss must be a 5-decimal value within the publisher's probability floor and smoothing bounds`);
       const unroundedBaseline = Math.log(10);
       const rawLossHigh = Math.min(PUBLISHER_MAX_RAW_LOSS, b.metric.model + 0.000005);

@@ -4802,10 +4802,10 @@ const cpythonLargeBattery = (hits, accuracy, model, liftPct, fdrQ, verdict) => V
   metric: { metricName: 'log-loss', model, baseline: 2.30259 },
   liftPct, fdrQ, verdict, accuracy, chanceAccuracy: 0.1, positionHits: [...hits],
 }));
-// CPython: p(20420; 200001, 0.1) = 0.0009123298823807068, BH q = 0.0036493195295228278.
+// CPython (stabilized publisher): p(20420; 200001, 0.1) = 0.0009123298820580032, BH q = 0.003649319528232013.
 const bigTailReport = {
   ...goodReport, reportVersion: 2, drawsAnalyzed: 200061, testSteps: 200001,
-  battery: cpythonLargeBattery([20420, 0, 0, 0], 0.02552, 2.27956, 1, 0.0036493195295228278, 'suspicious'),
+  battery: cpythonLargeBattery([20420, 0, 0, 0], 0.02552, 2.27956, 1, 0.003649319528232013, 'suspicious'),
   overall: { verdict: 'suspicious', note: '' },
 };
 const bigTailForged = validateReport({
@@ -4816,10 +4816,10 @@ check('v2 at 200001 steps near-mode hits matches CPython BH q (0.0036493...) and
   validateReport(bigTailReport).ok && !bigTailForged.ok
   && bigTailForged.errors.some(e => e.includes('fdrQ does not match')),
   JSON.stringify({ valid: validateReport(bigTailReport).errors, forged: bigTailForged.errors }));
-// CPython: p(300008; 3000000, 0.1) = 0.49413963052382887 for all 12 tests, so q = p.
+// CPython (stabilized publisher): p(300008; 3000000, 0.1) = 0.49413962833420866 for all 12 tests, so q = p.
 const threeMillionReport = {
   ...goodReport, reportVersion: 2, drawsAnalyzed: 3000060, testSteps: 3000000,
-  battery: cpythonLargeBattery([300008, 300008, 300008, 300008], 0.1, 2.30259, 0, 0.49413963052382887, 'no-edge'),
+  battery: cpythonLargeBattery([300008, 300008, 300008, 300008], 0.1, 2.30259, 0, 0.4941396283342086, 'no-edge'),
   overall: { verdict: 'no-edge', note: '' },
 };
 const threeMillionDrift = validateReport({
@@ -4830,6 +4830,44 @@ check('v2 at 3000000 steps matches CPython q (0.49413963...) within tolerance an
   validateReport(threeMillionReport).ok && !threeMillionDrift.ok
   && threeMillionDrift.errors.some(e => e.includes('fdrQ does not match')),
   JSON.stringify({ valid: validateReport(threeMillionReport).errors, forged: threeMillionDrift.errors }));
+// Round-11 review: the old lgamma-based publisher drifted beyond the
+// validator tolerance at ~5M steps; with the stabilized tail both agree.
+// CPython (stabilized publisher), steps 5000000: every model q = 0.6174180905475242, accuracy 0.10002.
+const fiveMillionHits = [[500008, 500100, 499800, 500500], [500009, 500102, 499800, 500500], [500008, 500100, 499801, 500500]];
+const fiveMillionReport = {
+  ...goodReport, reportVersion: 2, drawsAnalyzed: 5000060, testSteps: 5000000,
+  battery: V2_NAMES.map((name, i) => ({
+    ...goodReport.battery[0], name,
+    metric: { metricName: 'log-loss', model: 2.30259, baseline: 2.30259 },
+    liftPct: 0, fdrQ: 0.6174180905475242, verdict: 'no-edge',
+    accuracy: 0.10002, chanceAccuracy: 0.1, positionHits: fiveMillionHits[i],
+  })),
+  overall: { verdict: 'no-edge', note: '' },
+};
+const fiveMillionForged = validateReport({
+  ...fiveMillionReport,
+  battery: fiveMillionReport.battery.map((e) => ({ ...e, fdrQ: 0.61742 })),
+});
+check('v2 at 5000000 steps matches the stabilized publisher q (0.61741809...) and rejects a drifted claim',
+  validateReport(fiveMillionReport).ok && !fiveMillionForged.ok
+  && fiveMillionForged.errors.some(e => e.includes('fdrQ does not match')),
+  JSON.stringify({ valid: validateReport(fiveMillionReport).errors, forged: fiveMillionForged.errors }));
+
+// Round-11 review: far-tail terms underflow to 0 relative to the mode; the
+// early-break guard must stop on a zero term (otherwise these loop to n).
+const farTailUpReport = {
+  ...goodReport, reportVersion: 2, drawsAnalyzed: 100000060, testSteps: 100000000,
+  battery: cpythonLargeBattery([50000000, 50000000, 50000000, 50000000], 0.5, 2.30259, 0, 0, 'no-edge'),
+  overall: { verdict: 'no-edge', note: '' },
+};
+const farTailDownReport = {
+  ...goodReport, reportVersion: 2, drawsAnalyzed: 10000000060, testSteps: 10000000000,
+  battery: cpythonLargeBattery([100000000, 100000000, 100000000, 100000000], 0.01, 2.30259, 0, 1, 'no-edge'),
+  overall: { verdict: 'no-edge', note: '' },
+};
+check('v2 validators terminate promptly on underflowing far tails (1e8 steps up-tail q=0; 1e10 steps down-tail q=1)',
+  validateReport(farTailUpReport).ok && validateReport(farTailDownReport).ok,
+  JSON.stringify({ up: validateReport(farTailUpReport).errors, down: validateReport(farTailDownReport).errors }));
 
 // Round-8/9/10 review: accuracy must be round(hits / (4 * testSteps), 5) on
 // the 5-decimal grid, rounding the binary double with Python's half-even rule.
@@ -4913,6 +4951,14 @@ check('v2 rejects model loss 0 for smoothed models (frequency/markov) but accept
   !smoothedZeroModel.ok && smoothedZeroModel.errors.some(e => e.includes('smoothing bounds'))
   && mlpOnlyZeroModel.ok,
   JSON.stringify({ smoothed: smoothedZeroModel.errors, mlp: mlpOnlyZeroModel.errors }));
+// Round-11 review: smoothing also caps published loss at round(ln 160, 5) = 5.07517.
+const smoothedMaxReport = v2MetricFor(5.07517, 2.30259, -120.412);
+const smoothedOverMax = v2MetricFor(5.07518, 2.30259, -120.412);
+check('v2 accepts smoothed model loss at the 5.07517 cap and rejects 5.07518',
+  smoothedMaxReport.ok
+  && !smoothedOverMax.ok && smoothedOverMax.errors.some(e => e.includes('smoothing bounds'))
+  && smoothedOverMax.errors.length === 2, // frequency + markov only; lift remains valid
+  JSON.stringify({ cap: smoothedMaxReport.errors, over: smoothedOverMax.errors }));
 const accuracyAbsent = validateReport({ ...goodReport, reportVersion: 2, drawsAnalyzed: 90, testSteps: 30 });
 check('v2 rejects missing accuracy/chanceAccuracy and positionHits; legacy still passes',
   !accuracyAbsent.ok && accuracyAbsent.errors.some(e => e.includes('accuracy'))
