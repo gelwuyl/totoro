@@ -15,6 +15,9 @@ import {
   validateDrawRecord, shouldAcceptHostedArchive, analyzeDraws, numberContextFromAnalysis,
   deriveLinkedFocusSummary, pairsOfNumber,
 } from '../src/engines/fourd/drawStats.js';
+import {
+  fairnessScopeLabels, formatPValue, inlineDrawerState, isNearUniform, summarizeFairness,
+} from '../src/engines/fourd/insightsHelpers.js';
 import fs from 'node:fs';
 import { plan, MODES } from '../src/engines/fourd/budgetPlanner.js';
 import { replay } from '../src/engines/fourd/testBench.js';
@@ -3219,6 +3222,186 @@ check('buildCoveringWheel(n=14,t=3,m=6) under the workload limit still solves',
   n14Wheel.valid === true && n14Wheel.verified === true && n14Wheel.reason === 'ok'
   && n14Wheel.lineCount > 0 && n14Wheel.lineCount <= 300,
   JSON.stringify({ reason: n14Wheel.reason, lines: n14Wheel.lineCount }));
+
+// ===========================================================================
+// Deferred-minors T1 (#18) — linked focus, fairness display and inline drawers
+// ===========================================================================
+console.log('\n== Deferred-minors T1: Insights coherence and presentation helpers ==');
+
+// The 120_ prefix has 9 hits, but the representative 4-distinct / pair-12 /
+// digit-1 exact is 1234 (5 hits). The window's 4-alike / 777_ leaders are a
+// different subject again (32 hits). Every focused slot must follow 1234.
+const t1FocusAnalysis = analyzeDraws([
+  mkDraw(8501, '01 Nov 2026', false, { all: [
+    ...Array(5).fill('1234'), ...Array(3).fill('1203'),
+    ...Array(3).fill('1204'), ...Array(3).fill('1205'), ...Array(9).fill('7777'),
+  ] }),
+  mkDraw(8502, '04 Nov 2026', false, { all: Array(23).fill('7777') }),
+], { window: 'all' });
+const t1FocusedSelections = [
+  { kind: 'exact', key: '1234' },
+  { kind: 'family', key: '1234' },
+  { kind: 'rollAnchor', key: '123_' },
+  { kind: 'structure', key: '4-distinct' },
+  { kind: 'pair', key: '12' },
+  { kind: 'digit', key: '1' },
+  { kind: 'digitPos', key: '0:1' },
+];
+const t1FocusedSummaries = t1FocusedSelections.map(s => deriveLinkedFocusSummary(s, t1FocusAnalysis));
+check('T1 focused slots follow the representative exact, not independent Roll / structure leaders (all 7 kinds)',
+  t1FocusedSummaries.every(f => f.exact?.number === '1234' && f.family?.familyKey === '1234'
+    && f.roll?.rollKey === '123_' && f.structure?.id === '4-distinct'
+    && f.matchingStructureId === '4-distinct'),
+  JSON.stringify(t1FocusedSummaries.map(f => [f.focusKind, f.exact?.number, f.roll?.rollKey, f.structure?.id, f.matchingStructureId])));
+
+const t1ZeroPosition = deriveLinkedFocusSummary({ kind: 'digitPos', key: '0:7' }, analyzeDraws([
+  mkDraw(8503, '08 Nov 2026', false, { all: Array(23).fill('1237') }),
+]));
+check('T1 zero-hit digitPos clears all linked slots and the badge even when that digit occurs elsewhere',
+  t1ZeroPosition.digit.occurrences === 23 && t1ZeroPosition.digitPos.hits === 0
+    && t1ZeroPosition.exact === null && t1ZeroPosition.family === null && t1ZeroPosition.roll === null
+    && t1ZeroPosition.structure === null && t1ZeroPosition.matchingStructureId === null
+    && t1ZeroPosition.matchingNumbersSet.size === 0 && t1ZeroPosition.matchingFamiliesSet.size === 0
+    && t1ZeroPosition.matchingPrefixesSet.size === 0);
+
+const t1ZeroDigit = deriveLinkedFocusSummary({ kind: 'digit', key: '0' }, analyzeDraws([
+  mkDraw(8505, '16 Nov 2026', false, { all: Array(23).fill('1237') }),
+]));
+check('T1 zero-hit digit focus clears structure and the badge instead of falling back to the window top structure',
+  t1ZeroDigit.digit.matchingNumbers.length === 0
+    && t1ZeroDigit.exact === null && t1ZeroDigit.roll === null && t1ZeroDigit.structure === null
+    && t1ZeroDigit.matchingStructureId === null,
+  JSON.stringify({ exact: t1ZeroDigit.exact, structure: t1ZeroDigit.structure, badge: t1ZeroDigit.matchingStructureId }));
+
+const t1Overview = deriveLinkedFocusSummary(null, t1FocusAnalysis);
+check('T1 overview keeps independent window leaders and no match badge while focused branches use the representative exact',
+  t1Overview.isFocused === false && t1Overview.exact.number === '7777'
+    && t1Overview.family.familyKey === '7777' && t1Overview.roll.rollKey === '777_'
+    && t1Overview.structure.id === '4-alike' && t1Overview.matchingStructureId === null
+    && t1FocusedSummaries.every(f => f.roll.rollKey === '123_' && f.structure.id === '4-distinct'));
+
+const t1NoExactAnalysis = analyzeDraws([
+  mkDraw(8504, '12 Nov 2026', false, { all: [
+    '1203', '1203', '1203',
+    ...Array(20).fill('7777'),
+  ] }),
+], { window: 'all' });
+const t1StructureNoExact = deriveLinkedFocusSummary({ kind: 'structure', key: '1-pair' }, t1NoExactAnalysis);
+const t1StructureNoExactAnalysis = {
+  ...t1NoExactAnalysis,
+  structures: t1NoExactAnalysis.structures.map(s => (s.id === '1-pair' ? { ...s, matchingNumbers: [] } : s)),
+};
+const t1SelectedStructureNoRep = deriveLinkedFocusSummary({ kind: 'structure', key: '1-pair' }, t1StructureNoExactAnalysis);
+check('T1 explicitly selected structure keeps its selection without an exact representative',
+  t1StructureNoExact.structure.id === '1-pair'
+    && t1SelectedStructureNoRep.structure.id === '1-pair'
+    && t1SelectedStructureNoRep.matchingStructureId === '1-pair'
+    && t1SelectedStructureNoRep.exact === null);
+
+// A2 / B6 / B7 / 24th item: pure presentation helpers.
+check('T1 near classifier is inclusive at the 9.8% and 10.2% edges and excludes 9.79% / 10.21%',
+  isNearUniform(0.098 - 0.1) === true && isNearUniform(0.102 - 0.1) === true
+    && isNearUniform(0.002) === true && isNearUniform(-0.002) === true
+    && isNearUniform(0.0979 - 0.1) === false && isNearUniform(0.1021 - 0.1) === false);
+
+const t1Low05 = formatPValue(0.0499, 2);
+const t1High05 = formatPValue(0.0501, 2);
+const t1Low01 = formatPValue(0.0099, 2);
+const t1High01 = formatPValue(0.0101, 2);
+check('T1 p-value formatter stays on the raw side of both thresholds and preserves exact equality',
+  formatPValue(0.05, 2) === '0.05' && formatPValue(0.01, 2) === '0.01'
+    && Number(t1Low05) < 0.05 && Number(t1High05) >= 0.05
+    && Number(t1Low01) < 0.01 && Number(t1High01) >= 0.01
+    && formatPValue(0.0494, 2) === '0.0494',
+  JSON.stringify({ t1Low05, t1High05, t1Low01, t1High01 }));
+
+const t1QCell = formatPValue(0.049996, 3);
+const t1Fallback05 = formatPValue(0.04999999999999999, 2);
+const t1Fallback01 = formatPValue(0.00999999999999999, 2);
+check('T1 p-value formatter escalates the q-cell below 0.05 and keeps final fallbacks round-trippable',
+  t1QCell === '0.049996' && Number(t1QCell) < 0.05
+    && Number(t1Fallback05) < 0.05 && Number(t1Fallback01) < 0.01
+    && !/e/i.test(t1Fallback05) && !/e/i.test(t1Fallback01),
+  JSON.stringify({ t1QCell, t1Fallback05, t1Fallback01 }));
+
+check('T1 p-value formatter uses two-decimal scientific only for tiny values and handles zero/missing',
+  formatPValue(0.0009, 2) === '9.00e-4'
+    && formatPValue(1e-10, 2) === '1.00e-10'
+    && formatPValue(1.234e-10, 2) === '1.23e-10'
+    && formatPValue(0, 2) === '0'
+    && formatPValue(null) === '—' && formatPValue(undefined) === '—' && formatPValue(NaN) === '—'
+    && formatPValue(0.0049, 2) === '0.0049');
+
+const t1Badge = summarizeFairness([{ p: 0.0494, verdict: 'watch' }, { p: 0.3, verdict: 'consistent' }], 400);
+check('T1 fairness badge retains the leading zero (0.0494) matching the rows',
+  t1Badge.kind === 'watch' && t1Badge.shortLabel.includes('p=0.0494')
+    && !t1Badge.shortLabel.includes('p=.0494') && t1Badge.label.includes('min p = 0.0494'),
+  t1Badge.shortLabel);
+
+const t1ScopeAll = fairnessScopeLabels({ allEligibleCount: 300, windowCount: 300, windowIsAll: true });
+const t1ScopeWindow = fairnessScopeLabels({ allEligibleCount: 300, windowCount: 30, windowIsAll: false });
+check('T1 fairness scope pills are textually distinct in every state including window = All eligible',
+  t1ScopeAll.allPill && t1ScopeAll.windowPill
+    && t1ScopeAll.allPill.text !== t1ScopeAll.windowPill.text
+    && t1ScopeAll.windowPill.text.includes('Window')
+    && t1ScopeWindow.allPill && t1ScopeWindow.windowPill
+    && t1ScopeWindow.allPill.text !== t1ScopeWindow.windowPill.text
+    && t1ScopeWindow.windowPill.text.includes('30-draw window'),
+  JSON.stringify({ all: t1ScopeAll, win: t1ScopeWindow }));
+
+const t1DrawerBase = {
+  lens: 'recurrence',
+  mobileSection: 'combos',
+  isExactListMode: true,
+  visibleRows: [{ number: '1234', familyKey: '1234' }, { number: '9999', familyKey: '9999' }],
+  visibleRolls: [{ rollKey: '123_', prefix: '123' }],
+  structures: [{ id: '4-distinct' }],
+};
+const drawerCase = (selection, overrides = {}) => inlineDrawerState({
+  ...t1DrawerBase,
+  selection,
+  ...overrides,
+}).hosts;
+const t1DrawerRecAttached = drawerCase({ kind: 'exact', key: '1234' });
+const t1DrawerRecFallback = drawerCase({ kind: 'exact', key: '8888' });
+const t1DrawerFamFallbackInExactList = drawerCase({ kind: 'family', key: '1234' });
+const t1DrawerFamAttached = drawerCase({ kind: 'family', key: '1234' }, {
+  isExactListMode: false,
+  visibleRows: [{ number: '1234', familyKey: '1234' }],
+});
+const t1DrawerRollAttachedExact = drawerCase({ kind: 'exact', key: '1234' }, { lens: 'roll' });
+const t1DrawerRollAttachedAnchor = drawerCase({ kind: 'rollAnchor', key: '123_' }, { lens: 'roll' });
+const t1DrawerRollFallback = drawerCase({ kind: 'exact', key: '9876' }, { lens: 'roll' });
+const t1DrawerRollGated = drawerCase({ kind: 'exact', key: '1234' }, { lens: 'all', mobileSection: 'combos' });
+check('T1 drawer helper keeps recurrence attached vs fallback and Roll visible-prefix behavior identical',
+  t1DrawerRecAttached.recurrence === 'attached'
+    && t1DrawerRecFallback.recurrence === 'fallback'
+    && t1DrawerFamFallbackInExactList.recurrence === 'fallback'
+    && t1DrawerFamAttached.recurrence === 'attached'
+    && t1DrawerRollAttachedExact.roll === 'attached'
+    && t1DrawerRollAttachedAnchor.roll === 'attached'
+    && t1DrawerRollFallback.roll === 'fallback'
+    && t1DrawerRollGated.roll === null,
+  JSON.stringify({ t1DrawerRecAttached, t1DrawerRecFallback, t1DrawerFamFallbackInExactList, t1DrawerFamAttached, t1DrawerRollAttachedExact, t1DrawerRollAttachedAnchor, t1DrawerRollFallback, t1DrawerRollGated }));
+
+const t1DrawerStructAttached = drawerCase({ kind: 'structure', key: '4-distinct' }, { lens: 'structures' });
+const t1DrawerStructFallback = drawerCase({ kind: 'exact', key: '1234' }, { lens: 'structures' });
+const t1DrawerDigitBlock = drawerCase({ kind: 'digit', key: '1' }, { lens: 'digits' });
+const t1DrawerDigitPosBlock = drawerCase({ kind: 'digitPos', key: '0:1' }, { lens: 'digits' });
+const t1DrawerDigitsFallback = drawerCase({ kind: 'exact', key: '1234' }, { lens: 'digits' });
+const t1DrawerDigitsGated = drawerCase({ kind: 'digit', key: '1' }, { lens: 'all', mobileSection: 'combos' });
+const t1DrawerDigitsAllBlock = drawerCase({ kind: 'digitPos', key: '0:1' }, { lens: 'all', mobileSection: 'digits' });
+const t1DrawerNone = inlineDrawerState({ selection: null, lens: 'all', mobileSection: 'digits' }).hosts;
+check('T1 drawer helper separates structures fallback, digits vs digitPos blocks, and gating',
+  t1DrawerStructAttached.structures === 'attached'
+    && t1DrawerStructFallback.structures === 'fallback'
+    && t1DrawerDigitBlock.digits === 'digit-block'
+    && t1DrawerDigitPosBlock.digits === 'digitpos-block'
+    && t1DrawerDigitsFallback.digits === 'fallback'
+    && t1DrawerDigitsGated.digits === null
+    && t1DrawerDigitsAllBlock.digits === 'digitpos-block'
+    && Object.values(t1DrawerNone).every(v => v === null),
+  JSON.stringify({ t1DrawerStructAttached, t1DrawerStructFallback, t1DrawerDigitBlock, t1DrawerDigitPosBlock, t1DrawerDigitsFallback, t1DrawerDigitsGated, t1DrawerDigitsAllBlock, t1DrawerNone }));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {
