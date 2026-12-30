@@ -50,10 +50,10 @@ const onDecimalGrid = (value, decimals) => Number.isFinite(value) && Math.abs(va
 
 // Binomial tail P(X >= k), X ~ Bin(n, p), in log space. This recomputes the
 // publisher's exact 12-test BH statistics from positionHits (no bounds or
-// large-n fallback). The log pmf uses the cancellation-free entropy form of
-// log C(n,k) plus Stirling corrections, so large n (millions of steps) keeps
-// ~1e-10 relative accuracy; Lanczos lgamma supplies the correction for small
-// arguments only.
+// large-n fallback). The log pmf is in KL form around the mean (one shared
+// log1p offset plus Stirling corrections), matching signal_lab.py, so large n
+// keeps ~1e-11 relative accuracy and Python/V8 agree; Lanczos lgamma supplies
+// the correction for small arguments only.
 const LOG_2PI = Math.log(2 * Math.PI);
 const LANCZOS = [0.99999999999980993, 676.5203681218851, -1259.1392167224028,
   771.32342877765313, -176.61502916214059, 12.507343278686905,
@@ -156,7 +156,7 @@ const MAX_V2_TEST_STEPS = 1_000_000_000;
 export function validateReport(report) {
   const errors = [];
   if (!report || typeof report !== 'object') return { ok: false, errors: ['report is not an object'] };
-  const need = (cond, msg) => { if (!cond) errors.push(msg); };
+  const need = (cond, msg) => { if (!cond) errors.push(typeof msg === 'function' ? msg() : msg); };
   const legacyReport = report.reportVersion === undefined;
   need(legacyReport || report.reportVersion === 2, 'unsupported reportVersion (expected 2 or absent)');
   need(typeof report.generatedAt === 'string', 'missing generatedAt');
@@ -318,12 +318,25 @@ export function validateReport(report) {
     }
     for (const [i, b] of battery.entries()) {
       if (!b || typeof b !== 'object' || Array.isArray(b)) continue;
+      const bhLabel = typeof b.name === 'string' && b.name.trim().length > 0 ? b.name : '?';
       const qOk = Number.isFinite(b.fdrQ) && b.fdrQ >= 0 && b.fdrQ <= 1;
       const expected = bestQ[i];
       if (qOk && Number.isFinite(expected)) {
-        const tol = 1e-12 + 1e-8 * Math.abs(expected);
+        const tol = 1e-12 + 1e-10 * Math.abs(expected);
         need(Math.abs(b.fdrQ - expected) <= tol,
-          `battery[${i}] ${b.name}: fdrQ does not match the BH q-value recomputed from positionHits (expected ${expected})`);
+          () => `battery[${i}] ${bhLabel}: fdrQ does not match the BH q-value recomputed from positionHits (expected ${expected})`);
+        // Verdict must follow the recomputed q, not just the claimed fdrQ:
+        // except within the tolerance band around 0.05, the publisher's
+        // strict rule fixes which verdict is allowed for positive lift.
+        const positiveLift = Number.isFinite(b.liftPct) && b.liftPct > 0;
+        if (positiveLift && VERDICTS.includes(b.verdict)) {
+          const boundaryTol = tol;
+          const allowedByExpected = expected < 0.05 - boundaryTol ? ['suspicious']
+            : expected > 0.05 + boundaryTol ? ['inconclusive']
+              : ['suspicious', 'inconclusive'];
+          need(allowedByExpected.includes(b.verdict),
+            () => `battery[${i}] ${bhLabel}: verdict ${b.verdict} contradicts recomputed fdrQ ${expected} (expected ${allowedByExpected.join(' or ')})`);
+        }
       }
     }
   }

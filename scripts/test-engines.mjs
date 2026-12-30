@@ -4919,6 +4919,35 @@ check('validateReport returns {ok:false} (never throws) on malformed battery arr
   malformedThrows === 0 && malformedResults.every((r) => !r.ok && r.errors.length > 0),
   JSON.stringify({ malformedThrows, results: malformedResults.map((r) => r.errors.slice(0, 2)) }));
 
+// Round-13 review: a JSON-malformed model name (object with poisoned
+// toString) must be rejected, never thrown from the BH error message.
+const poisonedNameV2 = {
+  ...v2Report({ steps: 30, draws: 90 }),
+  battery: v2Report({ steps: 30, draws: 90 }).battery.map((e, i) => (i === 0 ? { ...e, name: { toString: 1 } } : e)),
+};
+let poisonedThrow = null;
+let poisonedResult = null;
+try {
+  poisonedResult = validateReport(poisonedNameV2);
+} catch (err) {
+  poisonedThrow = String(err);
+}
+check('v2 rejects JSON-malformed battery entry name ({toString: 1}) without throwing',
+  poisonedThrow === null && poisonedResult && !poisonedResult.ok
+  && poisonedResult.errors.some(e => e.toLowerCase().includes('name')),
+  JSON.stringify({ poisonedThrow, result: poisonedResult && poisonedResult.errors.slice(0, 3) }));
+// Round-13 review: the q tolerance is tightened to 1e-12 + 1e-10*|q| (JS and
+// Python agree to ~1e-11 relative at 1e9 steps); a 1e-11 absolute drift at
+// the 5e8-step fixture is rejected although the old 1e-8 relative tolerance
+// would have accepted it.
+const tightDrift = validateReport({
+  ...fiveHundredMillionReport,
+  battery: fiveHundredMillionReport.battery.map((e) => ({ ...e, fdrQ: e.fdrQ + 1e-11 })),
+});
+check('v2 rejects a 1e-11 absolute fdrQ drift at the 5e8-step fixture (tightened tolerance 1e-12 + 1e-10*q)',
+  !tightDrift.ok && tightDrift.errors.some(e => e.includes('fdrQ does not match')),
+  JSON.stringify(tightDrift.errors.slice(0, 2)));
+
 // Round-8/9/10 review: accuracy must be round(hits / (4 * testSteps), 5) on
 // the 5-decimal grid, rounding the binary double with Python's half-even rule.
 const accuracyMismatch = validateReport({
