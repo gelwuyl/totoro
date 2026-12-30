@@ -45,10 +45,13 @@ const SMOOTHED_MODELS = ['frequency', 'markov'];
 const onDecimalGrid = (value, decimals) => Number.isFinite(value) && Math.abs(value) <= 1e9
   && value === Number(value.toFixed(decimals));
 
-// Binomial tail P(X >= k), X ~ Bin(n, p), in log space (Lanczos lgamma). Used
-// only as a conservative lower bound on the publisher's BH q-value: a model's
-// fdrQ is at least the smallest per-position p-value, which is at least the
-// tail for the pooled hit count. A single-term pmf fallback bounds huge n.
+// Binomial tail P(X >= k), X ~ Bin(n, p), in log space. This recomputes the
+// publisher's exact 12-test BH statistics from positionHits (no bounds or
+// large-n fallback). The log pmf uses the cancellation-free entropy form of
+// log C(n,k) plus Stirling corrections, so large n (millions of steps) keeps
+// ~1e-10 relative accuracy; Lanczos lgamma supplies the correction for small
+// arguments only.
+const LOG_2PI = Math.log(2 * Math.PI);
 const LANCZOS = [0.99999999999980993, 676.5203681218851, -1259.1392167224028,
   771.32342877765313, -176.61502916214059, 12.507343278686905,
   -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7];
@@ -58,10 +61,25 @@ const logGamma = (z) => {
   let x = LANCZOS[0];
   for (let i = 1; i < LANCZOS.length; i += 1) x += LANCZOS[i] / (x0 + i);
   const t = x0 + LANCZOS.length - 1.5;
-  return 0.5 * Math.log(2 * Math.PI) + (x0 + 0.5) * Math.log(t) - t + Math.log(x);
+  return 0.5 * LOG_2PI + (x0 + 0.5) * Math.log(t) - t + Math.log(x);
 };
-const logBinomPmf = (k, n, p) => logGamma(n + 1) - logGamma(k + 1) - logGamma(n - k + 1)
-  + k * Math.log(p) + (n - k) * Math.log(1 - p);
+const stirlingMain = (m) => (m + 0.5) * Math.log(m) - m + 0.5 * LOG_2PI;
+const gammaCorr = (m) => {
+  if (m >= 20) {
+    const inv = 1 / m;
+    const inv2 = inv * inv;
+    return inv * (1 / 12 - inv2 * (1 / 360 - inv2 * (1 / 1260 - inv2 * (1 / 1680 - inv2 / 1188))));
+  }
+  return logGamma(m + 1) - stirlingMain(m);
+};
+const logBinomPmf = (k, n, p) => {
+  if (k === 0) return n * Math.log1p(-p);
+  if (k === n) return n * Math.log(p);
+  const logC = k * Math.log(n / k) + (n - k) * Math.log(n / (n - k))
+    + 0.5 * (Math.log(n) - LOG_2PI - Math.log(k) - Math.log(n - k))
+    + gammaCorr(n) - gammaCorr(k) - gammaCorr(n - k);
+  return logC + k * Math.log(p) + (n - k) * Math.log1p(-p);
+};
 const binomialSfAtLeast = (k, n, p) => {
   if (k <= 0) return 1;
   if (k > n) return 0;
@@ -89,38 +107,35 @@ const binomialSfAtLeast = (k, n, p) => {
   return Math.max(0, 1 - Math.exp(logMax) * tail);
 };
 
-const bigGcd = (a, b) => {
-  let x = a;
-  let y = b;
-  while (y !== 0n) { const t = x % y; x = y; y = t; }
-  return x;
+// Exact fifth-decimal units of the binary double x = hits / totalN, rounded
+// half-even the way CPython's round(x, 5) does (on the exact IEEE-754 value,
+// not the rational): decompose x = mantissa * 2^exp and round
+// mantissa * 5^5 * 2^(exp + 5) over a BigInt denominator.
+const floatBits = new DataView(new ArrayBuffer(8));
+const exactDoubleUnits5 = (x) => {
+  if (x === 0) return 0n;
+  floatBits.setFloat64(0, x);
+  const hi = floatBits.getUint32(0);
+  const lo = floatBits.getUint32(4);
+  const expBits = (hi >>> 20) & 0x7ff;
+  const frac = (BigInt(hi & 0xfffff) << 32n) | BigInt(lo);
+  const mant = expBits === 0 ? frac : frac | (1n << 52n);
+  const pow2 = (expBits === 0 ? -1074 : expBits - 1075) + 5; // 1e5 = 5^5 * 2^5
+  let num = mant * 3125n;
+  let den = 1n;
+  if (pow2 >= 0) num <<= BigInt(pow2);
+  else den = 1n << BigInt(-pow2);
+  const q = num / den;
+  const rem = num - q * den;
+  const twice = rem * 2n;
+  if (twice > den) return q + 1n;
+  if (twice < den) return q;
+  return (q % 2n === 0n) ? q : q + 1n;
 };
-// Python round(hits / totalN, 5): ties round to the even fifth decimal when
-// the double is exactly the rational (reduced denominator a power of two);
-// otherwise the double sits just off the tie and rounds to its nearer side.
 const matchesPythonRound5 = (accuracy, hits, totalN) => {
   if (!Number.isFinite(accuracy) || accuracy < 0 || accuracy > 1) return false;
   if (!onDecimalGrid(accuracy, 5)) return false;
-  const units = BigInt(Math.round(accuracy * 1e5));
-  const num = BigInt(hits) * 100000n;
-  const den = BigInt(totalN);
-  const q0 = num / den;
-  const rem = num - q0 * den;
-  const twice = rem * 2n;
-  let expected;
-  if (twice < den) expected = q0;
-  else if (twice > den) expected = q0 + 1n;
-  else {
-    const reducedDen = den / bigGcd(BigInt(hits), den);
-    if ((reducedDen & (reducedDen - 1n)) === 0n) {
-      expected = (q0 % 2n === 0n) ? q0 : q0 + 1n;
-    } else {
-      const x = hits / totalN;
-      const tie = (2 * Number(q0) + 1) / 200000;
-      expected = x === tie ? ((q0 % 2n === 0n) ? q0 : q0 + 1n) : (x > tie ? q0 + 1n : q0);
-    }
-  }
-  return expected === units;
+  return exactDoubleUnits5(hits / totalN) === BigInt(Math.round(accuracy * 1e5));
 };
 
 // The publisher always emits these three models (3 models x 4 digit positions).
@@ -302,11 +317,6 @@ export function validateReport(report) {
     need(Number.isSafeInteger(report.testSteps) && report.testSteps > 0,
       'testSteps must be a positive integer when battery results are present');
   }
-  // v2 mirrors the publisher's 30-step cutoff: the full battery runs only when
-  // the walk-forward has at least 30 test steps; below that the publisher
-  // emits the empty-battery low-data report. The publisher always emits
-  // testSteps, so v2 requires it for BOTH shapes (omitting it must not bypass
-  // the cutoff). Legacy v1 reports keep the tolerant shape check.
   // v2 mirrors the publisher's 30-step cutoff: testSteps is
   // max(0, drawsAnalyzed - 60) (TRAIN_MIN = 60 in signal_lab.py); the full
   // battery runs only when that is at least 30, below which the publisher

@@ -4453,6 +4453,9 @@ for (const [reportVersion, label] of [[1, 'number 1'], ['2', 'string'], [null, '
 const refBinomTail = (k, n, p = 0.1) => {
   if (k <= 0) return 1;
   if (k > n) return 0;
+  // Direct probability recurrence: underflows for n above a few thousand, so
+  // large-n cases use CPython-computed ground-truth constants instead.
+  if (n > 5000) throw new Error('refBinomTail test oracle supports n <= 5000');
   let pmf = Math.pow(1 - p, n);
   for (let i = 1; i <= k; i += 1) pmf *= ((n - i + 1) / i) * (p / (1 - p));
   let tail = pmf;
@@ -4480,16 +4483,33 @@ const refPublisherQ = (hitsByModel, steps) => {
   tests.forEach((t, i) => { best[t.mi] = Math.min(best[t.mi], qs[i]); });
   return best;
 };
+// Python round(hits / totalN, 5) rounds the binary double, not the rational:
+// take a long decimal expansion of the double (25 significant digits) and
+// round that to 5 decimals half-even.
 const refAccuracy = (hits, steps) => {
   const totalN = 4 * steps;
   const h = hits.reduce((a, x) => a + x, 0);
-  const num = h * 100000;
-  const q0 = Math.floor(num / totalN);
-  const rem = num - q0 * totalN;
-  let u = q0;
-  if (2 * rem > totalN) u = q0 + 1;
-  else if (2 * rem === totalN) u = q0 % 2 === 0 ? q0 : q0 + 1;
-  return Number((u / 100000).toFixed(5));
+  if (h === 0) return 0;
+  const x = h / totalN;
+  const [mant, expStr] = x.toExponential(24).split('e');
+  const exp = Number(expStr);
+  const frac = mant.split('.')[1]?.length ?? 0;
+  const digits = BigInt(mant.replace(/[.-]/g, ''));
+  const shift = exp + 5 - frac; // units = x * 1e5 = digits * 10^shift
+  let q;
+  let tie = false;
+  if (shift >= 0) {
+    q = digits * (10n ** BigInt(shift));
+  } else {
+    const denom = 10n ** BigInt(-shift);
+    q = digits / denom;
+    const rem = digits - q * denom;
+    const twice = rem * 2n;
+    if (twice > denom) q += 1n;
+    else if (twice === denom) tie = true;
+  }
+  if (tie && q % 2n !== 0n) q += 1n;
+  return Number(q) / 100000;
 };
 const V2_NAMES = ['frequency', 'markov', 'mlp'];
 const v2Battery = (hitsByModel, steps, overrides = {}) => {
@@ -4753,8 +4773,10 @@ check('v2 accepts 12-hit (accuracy 0.1) 30-step models as q < 0.05 suspicious an
   && !hotWrongVerdict.ok && hotWrongVerdict.errors.some(e => e.includes('contradicts liftPct/fdrQ')),
   JSON.stringify({ valid: validateReport(hotHit).errors, wrong: hotWrongVerdict.errors }));
 
-// Round-9 review: large-sample accuracy still checked; recomputed q stays 1
-// for near-zero accuracy at 200001 steps without any tail approximation.
+// Round-9/10 review: large-sample accuracy still checked; recomputed q stays
+// 1 for near-zero accuracy at 200001 steps, and CPython-verified ground truth
+// (computed with scripts/signal_lab.py's binomial_sf_ge + benjamini_hochberg)
+// covers non-trivial tails and multi-million-step precision.
 const largeStepsBattery = (fdrQ, verdict) => [
   { ...goodReport.battery[0], name: 'frequency', metric: { metricName: 'log-loss', model: 2.27956, baseline: 2.30259 },
     liftPct: 1, fdrQ, verdict, accuracy: 0.00001, chanceAccuracy: 0.1, positionHits: [8, 0, 0, 0] },
@@ -4775,32 +4797,92 @@ const largeStepsForged = validateReport({
 check('v2 at 200001 steps accepts accuracy 0.00001 with q=1 and rejects a claimed q=0.01 suspicious (no tail fallback)',
   largeStepsValid.ok && !largeStepsForged.ok && largeStepsForged.errors.some(e => e.includes('fdrQ does not match')),
   JSON.stringify({ valid: largeStepsValid.errors, forged: largeStepsForged.errors }));
+const cpythonLargeBattery = (hits, accuracy, model, liftPct, fdrQ, verdict) => V2_NAMES.map((name) => ({
+  ...goodReport.battery[0], name,
+  metric: { metricName: 'log-loss', model, baseline: 2.30259 },
+  liftPct, fdrQ, verdict, accuracy, chanceAccuracy: 0.1, positionHits: [...hits],
+}));
+// CPython: p(20420; 200001, 0.1) = 0.0009123298823807068, BH q = 0.0036493195295228278.
+const bigTailReport = {
+  ...goodReport, reportVersion: 2, drawsAnalyzed: 200061, testSteps: 200001,
+  battery: cpythonLargeBattery([20420, 0, 0, 0], 0.02552, 2.27956, 1, 0.0036493195295228278, 'suspicious'),
+  overall: { verdict: 'suspicious', note: '' },
+};
+const bigTailForged = validateReport({
+  ...bigTailReport,
+  battery: bigTailReport.battery.map((e) => ({ ...e, fdrQ: 0.0037 })),
+});
+check('v2 at 200001 steps near-mode hits matches CPython BH q (0.0036493...) and rejects a drifted q claim',
+  validateReport(bigTailReport).ok && !bigTailForged.ok
+  && bigTailForged.errors.some(e => e.includes('fdrQ does not match')),
+  JSON.stringify({ valid: validateReport(bigTailReport).errors, forged: bigTailForged.errors }));
+// CPython: p(300008; 3000000, 0.1) = 0.49413963052382887 for all 12 tests, so q = p.
+const threeMillionReport = {
+  ...goodReport, reportVersion: 2, drawsAnalyzed: 3000060, testSteps: 3000000,
+  battery: cpythonLargeBattery([300008, 300008, 300008, 300008], 0.1, 2.30259, 0, 0.49413963052382887, 'no-edge'),
+  overall: { verdict: 'no-edge', note: '' },
+};
+const threeMillionDrift = validateReport({
+  ...threeMillionReport,
+  battery: threeMillionReport.battery.map((e) => ({ ...e, fdrQ: 0.4941406 })),
+});
+check('v2 at 3000000 steps matches CPython q (0.49413963...) within tolerance and rejects a 1e-6 drift',
+  validateReport(threeMillionReport).ok && !threeMillionDrift.ok
+  && threeMillionDrift.errors.some(e => e.includes('fdrQ does not match')),
+  JSON.stringify({ valid: validateReport(threeMillionReport).errors, forged: threeMillionDrift.errors }));
 
-// Round-8/9 review: accuracy must be round(hits / (4 * testSteps), 5) with
-// Python's half-even tie rule, on the 5-decimal grid.
-const accuracyOffGrid = validateReport({
+// Round-8/9/10 review: accuracy must be round(hits / (4 * testSteps), 5) on
+// the 5-decimal grid, rounding the binary double with Python's half-even rule.
+const accuracyMismatch = validateReport({
   ...zeroHitPositive,
   battery: zeroHitPositive.battery.map((e) => ({ ...e, accuracy: 0.0996 })),
 });
-check('v2 rejects an accuracy not equal to round(hits / (4 * testSteps), 5)',
-  !accuracyOffGrid.ok && accuracyOffGrid.errors.some(e => e.includes('accuracy must equal round')),
-  JSON.stringify(accuracyOffGrid.errors));
-const accuracyNotDecimal = validateReport({
-  ...zeroHitPositive,
-  battery: zeroHitPositive.battery.map((e) => ({ ...e, accuracy: 0.100004 })),
+check('v2 rejects an accuracy that differs from round(hits / (4 * testSteps), 5)',
+  !accuracyMismatch.ok && accuracyMismatch.errors.some(e => e.includes('accuracy must equal round')),
+  JSON.stringify(accuracyMismatch.errors));
+const tenthReport = v2Report({ steps: 30, draws: 90, hitsByModel: [[3, 3, 3, 3], [3, 3, 3, 3], [3, 3, 3, 3]] });
+const tenthOffGrid = validateReport({
+  ...tenthReport,
+  battery: tenthReport.battery.map((e) => ({ ...e, accuracy: 0.100004 })),
 });
-check('v2 rejects off-grid accuracy (0.100004) even when within the rounding window',
-  !accuracyNotDecimal.ok && accuracyNotDecimal.errors.some(e => e.includes('accuracy must equal round')),
-  JSON.stringify(accuracyNotDecimal.errors));
+const zeroOffGrid = validateReport({
+  ...zeroHitPositive,
+  battery: zeroHitPositive.battery.map((e) => ({ ...e, accuracy: 0.000004 })),
+});
+check('v2 5-decimal grid check isolates on-grid accuracy: 0.100004 (window of 0.1) and 0.000004 (window of 0) rejected',
+  tenthReport.battery[0].accuracy === 0.1 && validateReport(tenthReport).ok
+  && !tenthOffGrid.ok && tenthOffGrid.errors.some(e => e.includes('accuracy must equal round'))
+  && !zeroOffGrid.ok && zeroOffGrid.errors.some(e => e.includes('accuracy must equal round')),
+  JSON.stringify({ tenth: validateReport(tenthReport).errors, tenthOff: tenthOffGrid.errors, zeroOff: zeroOffGrid.errors }));
 const tieReport = v2Report({ steps: 32, draws: 92, hitsByModel: [[2, 0, 0, 0], [2, 0, 0, 0], [2, 0, 0, 0]] });
 const tieForged = validateReport({
   ...tieReport,
   battery: tieReport.battery.map((e) => ({ ...e, accuracy: 0.01563 })),
 });
-check('v2 accuracy half-even tie: 2/128 = 0.015625 -> 0.01562 accepted, odd 0.01563 rejected',
+check('v2 accuracy binary-exact half-even tie: 2/128 = 0.015625 -> 0.01562 accepted, odd 0.01563 rejected',
   tieReport.battery[0].accuracy === 0.01562 && validateReport(tieReport).ok
   && !tieForged.ok && tieForged.errors.some(e => e.includes('accuracy must equal round')),
   JSON.stringify({ accuracy: tieReport.battery[0].accuracy, valid: validateReport(tieReport).errors, forged: tieForged.errors }));
+// CPython round(1/320, 5) = 0.00313 and round(3/320, 5) = 0.00937: the
+// doubles sit just off the decimal half-ties, so the validator must follow
+// the binary value, not rational half-even.
+const tieNonPowReport = v2Report({ steps: 80, draws: 140, hitsByModel: [[1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0]] });
+const tieNonPowForged = validateReport({
+  ...tieNonPowReport,
+  battery: tieNonPowReport.battery.map((e) => ({ ...e, accuracy: 0.00312 })),
+});
+const tieNonPow3Report = v2Report({ steps: 80, draws: 140, hitsByModel: [[3, 0, 0, 0], [3, 0, 0, 0], [3, 0, 0, 0]] });
+const tieNonPow3Forged = validateReport({
+  ...tieNonPow3Report,
+  battery: tieNonPow3Report.battery.map((e) => ({ ...e, accuracy: 0.00938 })),
+});
+check('v2 accuracy non-power-of-two half-ties follow CPython binary rounding: 1/320 -> 0.00313 (not 0.00312), 3/320 -> 0.00937 (not 0.00938)',
+  tieNonPowReport.battery[0].accuracy === 0.00313 && validateReport(tieNonPowReport).ok
+  && !tieNonPowForged.ok && tieNonPowForged.errors.some(e => e.includes('accuracy must equal round'))
+  && tieNonPow3Report.battery[0].accuracy === 0.00937 && validateReport(tieNonPow3Report).ok
+  && !tieNonPow3Forged.ok && tieNonPow3Forged.errors.some(e => e.includes('accuracy must equal round')),
+  JSON.stringify({ acc1: tieNonPowReport.battery[0].accuracy, acc3: tieNonPow3Report.battery[0].accuracy,
+    forged1: tieNonPowForged.errors, forged3: tieNonPow3Forged.errors }));
 
 // Round-8/9 review: positionHits must be four integers within 0..testSteps.
 for (const [bad, label] of [
