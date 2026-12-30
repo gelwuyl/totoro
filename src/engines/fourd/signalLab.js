@@ -89,8 +89,8 @@ export function validateReport(report) {
     if (!verdictOk) { verdictsAllValid = false; continue; }
     if (qOk) {
       // Publisher rule: no-edge when liftPct <= 0; suspicious when liftPct > 0
-      // and q < 0.05; otherwise inconclusive. fdrQ is rounded to 5 decimals, so
-      // exactly 0.05 may legitimately sit on either side of the threshold.
+      // and q < 0.05; otherwise inconclusive. fdrQ now retains the raw float;
+      // exact 0.05 still allows either verdict for legacy five-decimal reports.
       const positiveLift = Number.isFinite(b.liftPct) && b.liftPct > 0;
       const allowed = positiveLift
         ? (b.fdrQ < 0.05 ? ['suspicious'] : b.fdrQ > 0.05 ? ['inconclusive'] : ['suspicious', 'inconclusive'])

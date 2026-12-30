@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-29T17:06:39Z",
+  "generatedAt": "2026-12-30T10:30:04Z",
   "drawsAnalyzed": 483,
   "sweepDaysExcluded": "schema flag; excluded by loader",
   "trainWindow": 150,
@@ -20,7 +20,7 @@
       "calibration": {
         "ece": 0.04407
       },
-      "fdrQ": 0.94477,
+      "fdrQ": 0.9447715283105445,
       "verdict": "no-edge"
     },
     {
@@ -38,7 +38,7 @@
       "calibration": {
         "ece": 0.09469
       },
-      "fdrQ": 0.94477,
+      "fdrQ": 0.9447715283105445,
       "verdict": "no-edge"
     },
     {
@@ -56,7 +56,7 @@
       "calibration": {
         "ece": 0.03999
       },
-      "fdrQ": 0.94477,
+      "fdrQ": 0.9447715283105445,
       "verdict": "no-edge"
     }
   ],

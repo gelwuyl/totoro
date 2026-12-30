@@ -311,7 +311,7 @@ def main():
         best_q[name] = min(best_q.get(name, 1.0), q)
     for entry in battery:
         q = best_q.get(entry["name"], 1.0)
-        entry["fdrQ"] = round(q, 5)
+        entry["fdrQ"] = float(q)
         beats = entry["liftPct"] > 0
         if not beats:
             entry["verdict"] = "no-edge"
