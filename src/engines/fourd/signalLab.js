@@ -32,8 +32,61 @@ export const UNIFORM_4D_LOG_LOSS = Math.log(10);
 const PUBLISHER_BASELINE_5DP = 2.30259;
 const PUBLISHER_MAX_RAW_LOSS = Math.log(1e12);
 const PUBLISHER_MAX_MODEL_LOSS_5DP = Number(PUBLISHER_MAX_RAW_LOSS.toFixed(5));
-const onDecimalGrid = (value, scale) => Number.isFinite(value)
-  && Math.abs(value * scale - Math.round(value * scale)) <= 1e-6;
+// Laplace smoothing (1 pseudo-count over a 10-digit row, WINDOW = 150 draws)
+// caps Frequency/Markov target probability at 151/160, so their model loss
+// cannot go below -ln(151/160), rounded to 5 decimals = 0.05789.
+const PUBLISHER_SMOOTHED_MIN_LOSS_5DP = 0.05789;
+const SMOOTHED_MODELS = ['frequency', 'markov'];
+// Exact fixed-decimal round-trip: rejects values like 1e-10 or 0.0004 that a
+// tolerance-based grid test would treat as 0 while the verdict still reads
+// their sign.
+const onDecimalGrid = (value, decimals) => Number.isFinite(value) && Math.abs(value) <= 1e9
+  && value === Number(value.toFixed(decimals));
+
+// Binomial tail P(X >= k), X ~ Bin(n, p), in log space (Lanczos lgamma). Used
+// only as a conservative lower bound on the publisher's BH q-value: a model's
+// fdrQ is at least the smallest per-position p-value, which is at least the
+// tail for the pooled hit count. A single-term pmf fallback bounds huge n.
+const LANCZOS = [0.99999999999980993, 676.5203681218851, -1259.1392167224028,
+  771.32342877765313, -176.61502916214059, 12.507343278686905,
+  -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7];
+const logGamma = (z) => {
+  if (z < 0.5) return Math.log(Math.PI / Math.sin(Math.PI * z)) - logGamma(1 - z);
+  const x0 = z - 1;
+  let x = LANCZOS[0];
+  for (let i = 1; i < LANCZOS.length; i += 1) x += LANCZOS[i] / (x0 + i);
+  const t = x0 + LANCZOS.length - 1.5;
+  return 0.5 * Math.log(2 * Math.PI) + (x0 + 0.5) * Math.log(t) - t + Math.log(x);
+};
+const logBinomPmf = (k, n, p) => logGamma(n + 1) - logGamma(k + 1) - logGamma(n - k + 1)
+  + k * Math.log(p) + (n - k) * Math.log(1 - p);
+const binomialSfAtLeast = (k, n, p) => {
+  if (k <= 0) return 1;
+  if (k > n) return 0;
+  if (n > 200000) return Math.exp(logBinomPmf(k, n, p));
+  const mode = Math.min(n, Math.floor((n + 1) * p));
+  const logMax = logBinomPmf(mode, n, p);
+  if (k > mode) {
+    let logT = logBinomPmf(k, n, p);
+    let rel = 0;
+    for (let i = k; i <= n; i += 1) {
+      const t = Math.exp(logT - logMax);
+      rel += t;
+      if (i === n || t < rel * 1e-17) break;
+      logT += Math.log((n - i) / (i + 1)) + Math.log(p / (1 - p));
+    }
+    return Math.min(1, Math.exp(logMax) * rel);
+  }
+  let logT = logBinomPmf(k - 1, n, p);
+  let tail = 0;
+  for (let i = k - 1; i >= 0; i -= 1) {
+    const t = Math.exp(logT - logMax);
+    tail += t;
+    if (i === 0 || t < tail * 1e-17) break;
+    logT += Math.log(i / (n - i + 1)) + Math.log((1 - p) / p);
+  }
+  return Math.max(0, 1 - Math.exp(logMax) * tail);
+};
 
 // The publisher always emits these three models (3 models x 4 digit positions).
 const REQUIRED_MODELS = ['frequency', 'markov', 'mlp'];
@@ -70,6 +123,8 @@ export function validateReport(report) {
       'low-data report needs an explanatory overall.note');
   }
   let verdictsAllValid = battery.length > 0;
+  const v2Steps = !legacyReport && Number.isSafeInteger(report.testSteps) && report.testSteps > 0
+    ? report.testSteps : null;
   for (const [i, b] of battery.entries()) {
     if (!b || typeof b !== 'object' || Array.isArray(b)) {
       errors.push(`battery[${i}] is not an object`);
@@ -108,14 +163,15 @@ export function validateReport(report) {
       // its own 3-decimal rounding half-ulp, never the next decimal value.
       need(b.metric.baseline === PUBLISHER_BASELINE_5DP,
         `battery[${i}] ${label}: v2 baseline must equal the publisher's rounded ln(10) (2.30259)`);
-      need(onDecimalGrid(b.metric.model, 1e5) && b.metric.model <= PUBLISHER_MAX_MODEL_LOSS_5DP,
-        `battery[${i}] ${label}: v2 model log-loss must be a 5-decimal value within the publisher's probability floor`);
+      need(onDecimalGrid(b.metric.model, 5) && b.metric.model <= PUBLISHER_MAX_MODEL_LOSS_5DP
+        && (!SMOOTHED_MODELS.includes(label) || b.metric.model >= PUBLISHER_SMOOTHED_MIN_LOSS_5DP),
+        `battery[${i}] ${label}: v2 model log-loss must be a 5-decimal value within the publisher's probability floor and smoothing bounds`);
       const unroundedBaseline = Math.log(10);
       const rawLossHigh = Math.min(PUBLISHER_MAX_RAW_LOSS, b.metric.model + 0.000005);
       const rawLossLow = Math.max(0, b.metric.model - 0.000005);
       const liftMin = 100 * (1 - rawLossHigh / unroundedBaseline);
       const liftMax = 100 * (1 - rawLossLow / unroundedBaseline);
-      liftOk = Number.isFinite(b.liftPct) && onDecimalGrid(b.liftPct, 1000)
+      liftOk = Number.isFinite(b.liftPct) && onDecimalGrid(b.liftPct, 3)
         && Number.isFinite(liftMin) && Number.isFinite(liftMax)
         && b.liftPct - 0.0005 <= liftMax
         && b.liftPct + 0.0005 >= liftMin;
@@ -151,6 +207,32 @@ export function validateReport(report) {
         : ['no-edge'];
       need(allowed.includes(b.verdict),
         `battery[${i}] ${label}: verdict ${b.verdict} contradicts liftPct/fdrQ (expected ${allowed.join(' or ')})`);
+    }
+    if (v2Steps !== null) {
+      // The publisher emits accuracy = round(hits / (4 * testSteps), 5) with
+      // chanceAccuracy 0.1, and its BH q-value can never fall below the
+      // binomial tail P(X >= k | testSteps, 0.1) for the model's pooled hit
+      // count k (each position's p >= tail for k <= pooled hits, and BH q
+      // >= the model's smallest p). With zero hits that tail is 1, so a
+      // zero-hit model cannot claim q < 0.05 / suspicious.
+      const accOk = Number.isFinite(b.accuracy) && b.accuracy >= 0 && b.accuracy <= 1
+        && b.chanceAccuracy === 0.1;
+      need(accOk, `battery[${i}] ${label}: v2 accuracy/chanceAccuracy missing/invalid`);
+      let hitsMin = null;
+      if (accOk) {
+        const totalN = 4 * v2Steps;
+        const lo = Math.max(0, Math.ceil((b.accuracy - 0.000005) * totalN - 1e-9));
+        for (let h = lo; h <= Math.min(totalN, lo + 2); h += 1) {
+          if (Math.abs(b.accuracy - h / totalN) <= 0.000005 + 1e-9) { hitsMin = h; break; }
+        }
+        need(hitsMin !== null,
+          `battery[${i}] ${label}: v2 accuracy must be round(hits / (4 * testSteps), 5) for a whole hit count`);
+      }
+      if (hitsMin !== null && qOk) {
+        const qFloor = binomialSfAtLeast(hitsMin, v2Steps, 0.1);
+        need(Number.isFinite(qFloor) && b.fdrQ + 1e-9 >= qFloor,
+          `battery[${i}] ${label}: fdrQ below the binomial lower bound implied by its accuracy (${hitsMin} hits in ${v2Steps} steps)`);
+      }
     }
   }
   if (battery.length > 0) {
