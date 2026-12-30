@@ -4477,6 +4477,61 @@ check('unsupported reportVersion also rejects an otherwise-valid low-data report
   !unsupportedLowDataCheck.ok && unsupportedLowDataCheck.errors.some(e => e.includes('unsupported reportVersion')),
   JSON.stringify(unsupportedLowDataCheck));
 
+// Round-4 review: the lift tolerance is derived from the publisher's rounding
+// budget (model/baseline 5 decimals, liftPct 3 decimals), not a fixed 0.001 —
+// a correctly rounded 5-decimal tuple (model 3.69393, baseline 2.30259,
+// liftPct -60.426) sits ~0.0010003 from the recomputed lift.
+const liftRoundingEntry = (liftPct, model = 3.69393, baseline = 2.30259) => ({
+  ...goodReport.battery[0],
+  metric: { metricName: 'log-loss', model, baseline },
+  liftPct, calibration: { ece: 0.001, bins: [] }, fdrQ: 1, verdict: 'no-edge',
+});
+const roundedCornerBattery = (liftPct) => ['frequency', 'markov', 'mlp'].map((name) => ({
+  ...liftRoundingEntry(liftPct), name,
+}));
+for (const [format, base] of [['v2', { ...goodReport, reportVersion: 2 }], ['legacy', goodReport]]) {
+  const result = validateReport({
+    ...base,
+    battery: roundedCornerBattery(-60.426),
+    overall: { verdict: 'no-edge', note: '' },
+  });
+  check(`${format} correctly rounded 5-decimal log-loss tuple inside the derived lift tolerance accepted`,
+    result.ok, JSON.stringify(result.errors));
+}
+const skewBeyondDerived = validateReport({
+  ...goodReport,
+  reportVersion: 2,
+  battery: roundedCornerBattery(-60.416),
+  overall: { verdict: 'no-edge', note: '' },
+});
+check('liftPct beyond the derived rounding tolerance still rejected',
+  !skewBeyondDerived.ok && skewBeyondDerived.errors.some(e => e.includes('liftPct')),
+  JSON.stringify(skewBeyondDerived.errors));
+
+// Round-4 review: v2 mirrors the publisher's 30-step cutoff in both
+// directions; legacy reports keep the tolerant shape check.
+const emptyBatteryShape = { ...lowDataReport, drawsAnalyzed: 400, testSteps: 30 };
+check('v2 enforces the publisher 30-step cutoff: empty battery requires <30 steps and a full battery requires >=30; legacy stays tolerant',
+  !validateReport({ ...emptyBatteryShape, reportVersion: 2 }).ok
+  && validateReport({ ...emptyBatteryShape, reportVersion: 2, testSteps: 29 }).ok
+  && validateReport(emptyBatteryShape).ok
+  && !validateReport({ ...goodReport, reportVersion: 2, testSteps: 1 }).ok
+  && !validateReport({ ...goodReport, reportVersion: 2, testSteps: 29 }).ok
+  && validateReport({ ...goodReport, reportVersion: 2, testSteps: 30 }).ok,
+  JSON.stringify({
+    v2Low30: validateReport({ ...emptyBatteryShape, reportVersion: 2 }).errors,
+    v2Full1: validateReport({ ...goodReport, reportVersion: 2, testSteps: 1 }).errors,
+  }));
+
+// Round-4 review: the dependency-free Node harness cannot execute the Python
+// publisher, so pin its raw-q emission and strict q < 0.05 verdict rule at the
+// source level (live publisher runs — full battery and low-data — are recorded
+// in the stage-b evidence).
+const publisherRulePattern = /entry\["fdrQ"\] = float\(q\)[\s\S]*?if not beats:\s+entry\["verdict"\] = "no-edge"\s+elif q < 0\.05:\s+entry\["verdict"\] = "suspicious"\s+else:\s+entry\["verdict"\] = "inconclusive"/;
+check('publisher emits raw float q and applies the strict q < 0.05 suspicious rule (source check)',
+  publisherRulePattern.test(reportPublisherSrc),
+  'signal_lab.py raw-q/verdict rule source check (live publisher runs covered outside the Node harness)');
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {
   console.log('\nFAILURES:');
