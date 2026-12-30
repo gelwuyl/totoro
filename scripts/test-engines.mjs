@@ -4802,10 +4802,10 @@ const cpythonLargeBattery = (hits, accuracy, model, liftPct, fdrQ, verdict) => V
   metric: { metricName: 'log-loss', model, baseline: 2.30259 },
   liftPct, fdrQ, verdict, accuracy, chanceAccuracy: 0.1, positionHits: [...hits],
 }));
-// CPython (stabilized publisher): p(20420; 200001, 0.1) = 0.0009123298820580032, BH q = 0.003649319528232013.
+// CPython (stabilized publisher): p(20420; 200001, 0.1) = 0.0009123298820693119, BH q = 0.0036493195282772477.
 const bigTailReport = {
   ...goodReport, reportVersion: 2, drawsAnalyzed: 200061, testSteps: 200001,
-  battery: cpythonLargeBattery([20420, 0, 0, 0], 0.02552, 2.27956, 1, 0.003649319528232013, 'suspicious'),
+  battery: cpythonLargeBattery([20420, 0, 0, 0], 0.02552, 2.27956, 1, 0.0036493195282772477, 'suspicious'),
   overall: { verdict: 'suspicious', note: '' },
 };
 const bigTailForged = validateReport({
@@ -4816,10 +4816,10 @@ check('v2 at 200001 steps near-mode hits matches CPython BH q (0.0036493...) and
   validateReport(bigTailReport).ok && !bigTailForged.ok
   && bigTailForged.errors.some(e => e.includes('fdrQ does not match')),
   JSON.stringify({ valid: validateReport(bigTailReport).errors, forged: bigTailForged.errors }));
-// CPython (stabilized publisher): p(300008; 3000000, 0.1) = 0.49413962833420866 for all 12 tests, so q = p.
+// CPython (stabilized publisher): p(300008; 3000000, 0.1) = 0.4941396281438494 for all 12 tests, so q = p.
 const threeMillionReport = {
   ...goodReport, reportVersion: 2, drawsAnalyzed: 3000060, testSteps: 3000000,
-  battery: cpythonLargeBattery([300008, 300008, 300008, 300008], 0.1, 2.30259, 0, 0.4941396283342086, 'no-edge'),
+  battery: cpythonLargeBattery([300008, 300008, 300008, 300008], 0.1, 2.30259, 0, 0.4941396281438493, 'no-edge'),
   overall: { verdict: 'no-edge', note: '' },
 };
 const threeMillionDrift = validateReport({
@@ -4832,14 +4832,14 @@ check('v2 at 3000000 steps matches CPython q (0.49413963...) within tolerance an
   JSON.stringify({ valid: validateReport(threeMillionReport).errors, forged: threeMillionDrift.errors }));
 // Round-11 review: the old lgamma-based publisher drifted beyond the
 // validator tolerance at ~5M steps; with the stabilized tail both agree.
-// CPython (stabilized publisher), steps 5000000: every model q = 0.6174180905475242, accuracy 0.10002.
+// CPython (KL publisher), steps 5000000: every model q = 0.6174180906529615, accuracy 0.10002.
 const fiveMillionHits = [[500008, 500100, 499800, 500500], [500009, 500102, 499800, 500500], [500008, 500100, 499801, 500500]];
 const fiveMillionReport = {
   ...goodReport, reportVersion: 2, drawsAnalyzed: 5000060, testSteps: 5000000,
   battery: V2_NAMES.map((name, i) => ({
     ...goodReport.battery[0], name,
     metric: { metricName: 'log-loss', model: 2.30259, baseline: 2.30259 },
-    liftPct: 0, fdrQ: 0.6174180905475242, verdict: 'no-edge',
+    liftPct: 0, fdrQ: 0.6174180906529615, verdict: 'no-edge',
     accuracy: 0.10002, chanceAccuracy: 0.1, positionHits: fiveMillionHits[i],
   })),
   overall: { verdict: 'no-edge', note: '' },
@@ -4852,22 +4852,72 @@ check('v2 at 5000000 steps matches the stabilized publisher q (0.61741809...) an
   validateReport(fiveMillionReport).ok && !fiveMillionForged.ok
   && fiveMillionForged.errors.some(e => e.includes('fdrQ does not match')),
   JSON.stringify({ valid: validateReport(fiveMillionReport).errors, forged: fiveMillionForged.errors }));
+// Round-12 review: the KL-form log pmf removes the 2e8+ publisher/validator
+// drift. CPython (KL publisher), steps 500000000, hits [50017441 x4] each,
+// models 2.25/2.26/2.27, lifts 2.284/1.849/1.415 (positive -> suspicious):
+// every model q = 0.004664424728641893, accuracy 0.10003.
+const fiveHundredMillionReport = {
+  ...goodReport, reportVersion: 2, drawsAnalyzed: 500000060, testSteps: 500000000,
+  battery: [
+    [2.25, 2.284], [2.26, 1.849], [2.27, 1.415],
+  ].map(([model, liftPct], i) => ({
+    ...cpythonLargeBattery([50017441, 50017441, 50017441, 50017441], 0.10003, model, liftPct, 0.004664424728641893, 'suspicious')[i],
+    liftPct,
+  })),
+  overall: { verdict: 'suspicious', note: '' },
+};
+const fiveHundredMillionDrift = validateReport({
+  ...fiveHundredMillionReport,
+  battery: fiveHundredMillionReport.battery.map((e) => ({ ...e, fdrQ: 0.0046644249 })),
+});
+check('v2 at 500000000 steps matches the KL publisher q (0.0046644247...) and rejects a 1.7e-10 drifted claim',
+  validateReport(fiveHundredMillionReport).ok && !fiveHundredMillionDrift.ok
+  && fiveHundredMillionDrift.errors.some(e => e.includes('fdrQ does not match')),
+  JSON.stringify({ valid: validateReport(fiveHundredMillionReport).errors, forged: fiveHundredMillionDrift.errors }));
 
-// Round-11 review: far-tail terms underflow to 0 relative to the mode; the
-// early-break guard must stop on a zero term (otherwise these loop to n).
+// Round-11/12 review: far-tail terms underflow to 0 relative to the mode; the
+// early-break guard must stop on a zero term (otherwise these loop to n), and
+// absurd step counts are rejected up front by the supported maximum.
 const farTailUpReport = {
   ...goodReport, reportVersion: 2, drawsAnalyzed: 100000060, testSteps: 100000000,
   battery: cpythonLargeBattery([50000000, 50000000, 50000000, 50000000], 0.5, 2.30259, 0, 0, 'no-edge'),
   overall: { verdict: 'no-edge', note: '' },
 };
 const farTailDownReport = {
-  ...goodReport, reportVersion: 2, drawsAnalyzed: 10000000060, testSteps: 10000000000,
-  battery: cpythonLargeBattery([100000000, 100000000, 100000000, 100000000], 0.01, 2.30259, 0, 1, 'no-edge'),
+  ...goodReport, reportVersion: 2, drawsAnalyzed: 900000060, testSteps: 900000000,
+  battery: cpythonLargeBattery([9000000, 9000000, 9000000, 9000000], 0.01, 2.30259, 0, 1, 'no-edge'),
   overall: { verdict: 'no-edge', note: '' },
 };
-check('v2 validators terminate promptly on underflowing far tails (1e8 steps up-tail q=0; 1e10 steps down-tail q=1)',
+check('v2 validators terminate promptly on underflowing far tails (1e8 steps up-tail q=0; 9e8 steps down-tail q=1)',
   validateReport(farTailUpReport).ok && validateReport(farTailDownReport).ok,
   JSON.stringify({ up: validateReport(farTailUpReport).errors, down: validateReport(farTailDownReport).errors }));
+const absurdSteps = validateReport({
+  ...goodReport, reportVersion: 2, drawsAnalyzed: 1e12 + 60, testSteps: 1e12,
+  battery: cpythonLargeBattery([50000000, 50000000, 50000000, 50000000], 0.5, 2.30259, 0, 0, 'no-edge'),
+  overall: { verdict: 'no-edge', note: '' },
+});
+check('v2 rejects testSteps above the supported maximum (1e12) without running tail loops',
+  !absurdSteps.ok && absurdSteps.errors.some(e => e.includes('exceeds the supported maximum')),
+  JSON.stringify(absurdSteps.errors));
+
+// Round-12 review: malformed battery arrays must return {ok:false}, never throw.
+const malformedBatteryCases = [
+  ['null entry followed by valid entries', [null, v2GoodReport.battery[1], v2GoodReport.battery[2]]],
+  ['invalid first verdict then valid entries', [{ ...v2GoodReport.battery[0], verdict: 'bogus' }, v2GoodReport.battery[1], v2GoodReport.battery[2]]],
+  ['sparse null middle entry', [v2GoodReport.battery[0], null, v2GoodReport.battery[2]]],
+];
+let malformedThrows = 0;
+const malformedResults = malformedBatteryCases.map(([, battery]) => {
+  try {
+    return validateReport({ ...v2GoodReport, battery });
+  } catch (err) {
+    malformedThrows += 1;
+    return { ok: true, errors: [String(err)] };
+  }
+});
+check('validateReport returns {ok:false} (never throws) on malformed battery arrays',
+  malformedThrows === 0 && malformedResults.every((r) => !r.ok && r.errors.length > 0),
+  JSON.stringify({ malformedThrows, results: malformedResults.map((r) => r.errors.slice(0, 2)) }));
 
 // Round-8/9/10 review: accuracy must be round(hits / (4 * testSteps), 5) on
 // the 5-decimal grid, rounding the binary double with Python's half-even rule.

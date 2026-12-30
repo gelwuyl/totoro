@@ -187,15 +187,17 @@ def _gamma_corr(m):
 
 
 def _log_binom_pmf(k, n, p):
-    """log P(X = k): cancellation-free entropy form of log C(n,k)."""
+    """log P(X = k): KL form around the mean (log1p on one shared offset),
+    matching the JS validator so the large entropy terms never cancel."""
     if k == 0:
         return n * math.log1p(-p)
     if k == n:
         return n * math.log(p)
-    log_c = (k * math.log(n / k) + (n - k) * math.log(n / (n - k))
-             + 0.5 * (math.log(n) - _LOG_2PI - math.log(k) - math.log(n - k))
-             + _gamma_corr(n) - _gamma_corr(k) - _gamma_corr(n - k))
-    return log_c + k * math.log(p) + (n - k) * math.log1p(-p)
+    d = n * p - k
+    t1 = k * math.log1p(d / k)
+    t2 = (n - k) * math.log1p(-d / (n - k))
+    return (t1 + t2 - 0.5 * math.log(2.0 * math.pi * k * (n - k) / n)
+            + _gamma_corr(n) - _gamma_corr(k) - _gamma_corr(n - k))
 
 
 def binomial_sf_ge(k, n, p):

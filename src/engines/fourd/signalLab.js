@@ -78,16 +78,21 @@ const gammaCorr = (m) => {
 const logBinomPmf = (k, n, p) => {
   if (k === 0) return n * Math.log1p(-p);
   if (k === n) return n * Math.log(p);
-  const logC = k * Math.log(n / k) + (n - k) * Math.log(n / (n - k))
-    + 0.5 * (Math.log(n) - LOG_2PI - Math.log(k) - Math.log(n - k))
+  // KL form: k ln(pn/k) + (n-k) ln((1-p)n/(n-k)) around the mean, via log1p
+  // on one shared offset so the large entropy terms never cancel and Python
+  // and V8 evaluate the same small arguments.
+  const d = n * p - k;
+  const t1 = k * Math.log1p(d / k);
+  const t2 = (n - k) * Math.log1p(-d / (n - k));
+  return t1 + t2 - 0.5 * Math.log(2 * Math.PI * k * (n - k) / n)
     + gammaCorr(n) - gammaCorr(k) - gammaCorr(n - k);
-  return logC + k * Math.log(p) + (n - k) * Math.log1p(-p);
 };
 const binomialSfAtLeast = (k, n, p) => {
   if (k <= 0) return 1;
   if (k > n) return 0;
   const mode = Math.min(n, Math.floor((n + 1) * p));
   const logMax = logBinomPmf(mode, n, p);
+  const logRatio = Math.log(p / (1 - p));
   if (k > mode) {
     let logT = logBinomPmf(k, n, p);
     let rel = 0;
@@ -95,7 +100,7 @@ const binomialSfAtLeast = (k, n, p) => {
       const t = Math.exp(logT - logMax);
       rel += t;
       if (i === n || !(t > rel * 1e-17)) break; // also breaks on underflow to 0
-      logT += Math.log((n - i) / (i + 1)) + Math.log(p / (1 - p));
+      logT += Math.log((n - i) / (i + 1)) + logRatio;
     }
     return Math.min(1, Math.exp(logMax) * rel);
   }
@@ -105,7 +110,7 @@ const binomialSfAtLeast = (k, n, p) => {
     const t = Math.exp(logT - logMax);
     tail += t;
     if (i === 0 || !(t > tail * 1e-17)) break; // also breaks on underflow to 0
-    logT += Math.log(i / (n - i + 1)) + Math.log((1 - p) / p);
+    logT += Math.log(i / (n - i + 1)) - logRatio;
   }
   return Math.max(0, 1 - Math.exp(logMax) * tail);
 };
@@ -143,6 +148,10 @@ const matchesPythonRound5 = (accuracy, hits, totalN) => {
 
 // The publisher always emits these three models (3 models x 4 digit positions).
 const REQUIRED_MODELS = ['frequency', 'markov', 'mlp'];
+// The 4D archive grows about one draw a day (millions of years to reach 1e9
+// test steps), so v2 rejects absurd step counts instead of running unbounded
+// synchronous tail loops in the render path.
+const MAX_V2_TEST_STEPS = 1_000_000_000;
 
 export function validateReport(report) {
   const errors = [];
@@ -177,7 +186,7 @@ export function validateReport(report) {
   }
   let verdictsAllValid = battery.length > 0;
   const v2Steps = !legacyReport && Number.isSafeInteger(report.testSteps) && report.testSteps > 0
-    ? report.testSteps : null;
+    && report.testSteps <= MAX_V2_TEST_STEPS ? report.testSteps : null;
   const v2Hits = [];
   for (const [i, b] of battery.entries()) {
     if (!b || typeof b !== 'object' || Array.isArray(b)) {
@@ -283,14 +292,18 @@ export function validateReport(report) {
       v2Hits[i] = phOk ? [...ph] : null;
     }
   }
+  // Array.from fills holes (entries left unset by a non-object or invalid
+  // verdict) with undefined, so a sparse v2Hits never passes this check.
   if (v2Steps !== null && battery.length > 0 && v2Hits.length === battery.length
-    && v2Hits.every((h) => Array.isArray(h))) {
+    && Array.from(v2Hits).every((h) => Array.isArray(h))) {
     // Recompute the publisher's exact statistics from positionHits: per-
     // position binomial tail p vs chance (p = 0.1), BH across the 12
     // model x position tests, and best (min) q per model.
     const tests = [];
+    const pCache = new Map();
     v2Hits.forEach((hits, mi) => hits.forEach((k) => {
-      tests.push({ mi, p: binomialSfAtLeast(k, v2Steps, 0.1) });
+      if (!pCache.has(k)) pCache.set(k, binomialSfAtLeast(k, v2Steps, 0.1));
+      tests.push({ mi, p: pCache.get(k) });
     }));
     const m = tests.length;
     const order = tests.map((_, idx) => idx).sort((a, b) => tests[a].p - tests[b].p || a - b);
@@ -304,12 +317,13 @@ export function validateReport(report) {
       bestQ[tests[idx].mi] = Math.min(bestQ[tests[idx].mi], q);
     }
     for (const [i, b] of battery.entries()) {
+      if (!b || typeof b !== 'object' || Array.isArray(b)) continue;
       const qOk = Number.isFinite(b.fdrQ) && b.fdrQ >= 0 && b.fdrQ <= 1;
       const expected = bestQ[i];
       if (qOk && Number.isFinite(expected)) {
         const tol = 1e-12 + 1e-8 * Math.abs(expected);
         need(Math.abs(b.fdrQ - expected) <= tol,
-          `battery[${i}] ${b ? b.name : '?'}: fdrQ does not match the BH q-value recomputed from positionHits (expected ${expected})`);
+          `battery[${i}] ${b.name}: fdrQ does not match the BH q-value recomputed from positionHits (expected ${expected})`);
       }
     }
   }
@@ -331,6 +345,9 @@ export function validateReport(report) {
   if (!legacyReport) {
     const stepsOk = Number.isSafeInteger(report.testSteps) && report.testSteps >= 0;
     need(stepsOk, 'v2 reports must include a nonnegative integer testSteps');
+    if (stepsOk && report.testSteps > MAX_V2_TEST_STEPS) {
+      errors.push(`v2 testSteps exceeds the supported maximum (${MAX_V2_TEST_STEPS})`);
+    }
     if (stepsOk && drawsOk) {
       need(report.testSteps === Math.max(0, report.drawsAnalyzed - 60),
         `v2 testSteps must equal max(0, drawsAnalyzed - 60) (publisher walk-forward cutoff); got ${report.testSteps} for ${report.drawsAnalyzed} draws`);
