@@ -1,10 +1,10 @@
 {
-  "generatedAt": "2026-12-30T17:54:41Z",
+  "generatedAt": "2026-12-31T06:52:57Z",
   "reportVersion": 2,
-  "drawsAnalyzed": 483,
+  "drawsAnalyzed": 484,
   "sweepDaysExcluded": "schema flag; excluded by loader",
   "trainWindow": 150,
-  "testSteps": 423,
+  "testSteps": 424,
   "battery": [
     {
       "name": "frequency",
@@ -12,22 +12,22 @@
       "baseline": "uniform",
       "metric": {
         "metricName": "log-loss",
-        "model": 2.33668,
+        "model": 2.33637,
         "baseline": 2.30259
       },
-      "liftPct": -1.481,
-      "accuracy": 0.09338,
+      "liftPct": -1.467,
+      "accuracy": 0.09375,
       "positionHits": [
         42,
         38,
         42,
-        36
+        37
       ],
       "chanceAccuracy": 0.1,
       "calibration": {
-        "ece": 0.04407
+        "ece": 0.04368
       },
-      "fdrQ": 0.9447715283105288,
+      "fdrQ": 0.9484304674054329,
       "verdict": "no-edge"
     },
     {
@@ -36,11 +36,11 @@
       "baseline": "uniform",
       "metric": {
         "metricName": "log-loss",
-        "model": 2.42312,
+        "model": 2.4228,
         "baseline": 2.30259
       },
-      "liftPct": -5.235,
-      "accuracy": 0.08865,
+      "liftPct": -5.221,
+      "accuracy": 0.08844,
       "positionHits": [
         32,
         38,
@@ -49,9 +49,9 @@
       ],
       "chanceAccuracy": 0.1,
       "calibration": {
-        "ece": 0.09469
+        "ece": 0.09487
       },
-      "fdrQ": 0.9447715283105288,
+      "fdrQ": 0.9484304674054329,
       "verdict": "no-edge"
     },
     {
@@ -60,22 +60,22 @@
       "baseline": "uniform",
       "metric": {
         "metricName": "log-loss",
-        "model": 2.32603,
+        "model": 2.32608,
         "baseline": 2.30259
       },
-      "liftPct": -1.018,
-      "accuracy": 0.09693,
+      "liftPct": -1.021,
+      "accuracy": 0.09729,
       "positionHits": [
-        43,
+        44,
         46,
         37,
         38
       ],
       "chanceAccuracy": 0.1,
       "calibration": {
-        "ece": 0.03999
+        "ece": 0.03965
       },
-      "fdrQ": 0.9447715283105288,
+      "fdrQ": 0.9484304674054329,
       "verdict": "no-edge"
     }
   ],
